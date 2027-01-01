@@ -9,4 +9,4 @@ pub use config::*;
 pub use container::*;
 pub use remote::*;
 pub use runtime::*;
-pub use shared::apply_shared_import_map;
+pub use shared::{apply_shared_import_map, shared_provider_version};

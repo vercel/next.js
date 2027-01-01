@@ -83,6 +83,17 @@ pub(crate) async fn resolve_shared_provider(
     Ok(Some(SharedProvider { version, resolved }))
 }
 
+/// The manifest advertises exactly what the container registers.
+pub async fn shared_provider_version(
+    project_path: &FileSystemPath,
+    shared: &ModuleFederationShared,
+    options: ResolvedVc<ResolveOptions>,
+) -> Result<Option<RcStr>> {
+    Ok(resolve_shared_provider(project_path, shared, options)
+        .await?
+        .map(|provider| provider.version))
+}
+
 async fn shared_fallback_location(
     project_path: &FileSystemPath,
     request: &str,
@@ -258,6 +269,15 @@ impl ImportMappingReplacement for ModuleFederationSharedReplacer {
         } else {
             None
         };
+        let (runtime_import, load_share) =
+            if fallback_request.is_some() && !this.shared.strict_version {
+                (
+                    "loadShareWithManifestFallback",
+                    "loadShareWithManifestFallback",
+                )
+            } else {
+                ("instance", "instance.loadShare")
+            };
         let fallback = match fallback_request {
             Some(request) => format!("sharedModule = await import({});", StringifyJs(&request)),
             None => format!(
@@ -270,10 +290,10 @@ impl ImportMappingReplacement for ModuleFederationSharedReplacer {
 if (typeof window === 'undefined' && typeof importScripts === 'undefined') {{
   throw new Error('Shared Module Federation consumption is only supported in browser client code');
 }}
-const {{ instance }} = await import({runtime_request});
+const {{ {runtime_import} }} = await import({runtime_request});
 let factory;
 try {{
-  factory = await instance.loadShare({key}, {{
+  factory = await {load_share}({key}, {{
     customShareInfo: {{
       scope: [{scope}],
       shareConfig: {{requiredVersion: {required_version}, singleton: {singleton}, strictVersion: {strict_version}}}

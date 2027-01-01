@@ -1,4 +1,10 @@
-import { isNextDeploy, nextTestSetup, type NextInstance } from 'e2e-utils'
+import { join } from 'path'
+import {
+  FileRef,
+  isNextDeploy,
+  nextTestSetup,
+  type NextInstance,
+} from 'e2e-utils'
 import { retry } from 'next-test-utils'
 
 const describeTurbopack =
@@ -8,7 +14,17 @@ const describeTurbopack =
 
 describeTurbopack('enhanced federation runtime configuration', () => {
   const { next } = nextTestSetup({
-    files: __dirname,
+    files: {
+      app: new FileRef(join(__dirname, 'app')),
+      // The other fixtures override shared config and can't build this route.
+      'app/manifest-fallback': new FileRef(
+        join(__dirname, 'manifest-fallback')
+      ),
+      'manifest-fallback.d.ts': new FileRef(
+        join(__dirname, 'manifest-fallback.d.ts')
+      ),
+      'next.config.ts': new FileRef(join(__dirname, 'next.config.ts')),
+    },
     packageJson: { name: 'inferred-federation-host' },
     dependencies: { '@module-federation/runtime-tools': '2.9.0' },
   })
@@ -43,6 +59,69 @@ describeTurbopack('enhanced federation runtime configuration', () => {
     for (const params of [undefined, NaN, () => {}, cyclic, new Date()]) {
       expect(valid(params)).toBe(false)
     }
+  })
+
+  it('validates manifest URL objects without changing legacy script remotes', () => {
+    const { configSchema } = require('next/dist/server/config-schema') as {
+      configSchema: { safeParse: (value: unknown) => { success: boolean } }
+    }
+    const valid = (remote: unknown) =>
+      configSchema.safeParse({
+        experimental: {
+          turbopackModuleFederation: { remotes: { catalog: remote } },
+        },
+      }).success
+
+    expect(valid('https://example.com/mf-manifest.json?v=1#hash')).toBe(true)
+    expect(
+      valid({ manifest: 'https://example.com/mf-manifest.json?v=1#hash' })
+    ).toBe(true)
+    expect(valid({ external: 'catalog@/remoteEntry.js' })).toBe(true)
+    for (const remote of [
+      { manifest: 'file:///tmp/manifest.json' },
+      { manifest: 'https://user:pass@example.com/mf.json' },
+      { manifest: 'https://example.com/entry.js' },
+      {
+        manifest: 'https://example.com/mf.json',
+        external: 'catalog@/entry.js',
+      },
+      {},
+    ]) {
+      expect(valid(remote)).toBe(false)
+    }
+  })
+
+  it('uses a non-strict local share when a remote manifest cannot be loaded', async () => {
+    const manifest = 'https://example.invalid/manifest-fallback.json'
+    let requested = false
+    const browser = await next.browser('/manifest-fallback', {
+      beforePageLoad: async (page) => {
+        await page.route(manifest, async (route) => {
+          requested = true
+          await route.abort()
+        })
+      },
+    })
+    await retry(async () => {
+      expect(await browser.elementByCss('#fallback').text()).toBe(
+        'locally loaded provider'
+      )
+      expect(await browser.elementByCss('#strict').text()).toContain(
+        'No satisfying shared module for manifest-strict'
+      )
+      expect(await browser.elementByCss('#strict').text()).toContain(
+        '#RUNTIME-003'
+      )
+      expect(await browser.elementByCss('#disabled').text()).toContain(
+        '#RUNTIME-003'
+      )
+    })
+    expect(requested).toBe(true)
+  })
+
+  it('does not publish a producer manifest for a host-only configuration', async () => {
+    const response = await next.fetch('/_next/static/mf-manifest.json')
+    expect(response.status).toBe(404)
   })
 
   it('infers a host-only name from the project package and initializes one instance', async () => {

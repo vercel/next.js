@@ -16,9 +16,27 @@ const nextConfig: NextConfig = {
               singleton: true,
             },
           }
-        : undefined,
+        : {
+            'manifest-fallback': {
+              import: './app/local-value.js',
+              shareScope: 'manifest-fallback',
+            },
+            'manifest-strict': {
+              import: './app/local-value.js',
+              shareScope: 'manifest-fallback',
+              strictVersion: true,
+            },
+            'manifest-no-fallback': {
+              import: false,
+              shareScope: 'manifest-fallback',
+            },
+          },
       remotes: {
         catalog: 'catalog@https://example.invalid/remoteEntry.js',
+        unavailable: {
+          manifest: 'https://example.invalid/manifest-fallback.json',
+          shareScope: 'manifest-fallback',
+        },
       },
     },
   },

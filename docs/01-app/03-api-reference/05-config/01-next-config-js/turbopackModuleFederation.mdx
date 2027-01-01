@@ -37,7 +37,35 @@ module.exports = {
 }
 ```
 
-The `remotes` key (`catalog` in this example) prefixes imports such as `import('catalog/Product')`. In a `globalName@url` value, the classic script at `url` must publish its container on the named global. Use a list of candidates to specify fallback URLs in order, or `{ external, shareScope }` to configure a remote's share scope. You can also supply `remotes` as an array of strings or objects. ESM and other non-script remote transports are not supported.
+The `remotes` key (`catalog` in this example) prefixes imports such as `import('catalog/Product')`. In a `globalName@url` value, the classic script at `url` must publish its container on the named global. Use a list of candidates to specify fallback URLs in order, or `{ external, shareScope }` to configure a remote's share scope. You can also supply `remotes` as an array of strings or objects. To use a manifest URL instead of a global script, see [Consume a manifest](#consume-a-manifest). ESM script entries are not supported.
+
+## Consume a manifest
+
+You can specify a manifest URL or a `{ manifest, shareScope }` object without knowing the container's global name:
+
+```js filename="next.config.js"
+module.exports = {
+  experimental: {
+    turbopackModuleFederation: {
+      remotes: {
+        catalog:
+          'https://catalog.example.com/_next/static/mf-manifest.json?v=1',
+        checkout: {
+          manifest: 'https://checkout.example.com/mf-manifest.json',
+          shareScope: 'default',
+        },
+        legacy: 'legacy@https://legacy.example.com/remoteEntry.js',
+      },
+    },
+  },
+}
+```
+
+A manifest URL must be absolute `http:` or `https:`, have a pathname ending in `.json`, and not contain credentials. Query strings and fragments are supported. A remote object accepts either `manifest` or `external`, not both. Fallback lists and repeated aliases are for scripts only; do not combine a manifest and a script under the same alias.
+
+When `shareStrategy: 'version-first'` initializes the share scope, a remote's manifest may be unavailable. A non-strict shared import with a local `import` can use that local copy if the manifest cannot be loaded before provider selection. With `strictVersion: true` or `import: false`, the error is reported instead. This fallback does not recover a direct import from the unavailable remote or errors from a selected provider.
+
+The browser fetches the manifest. For cross-origin hosting, configure the remote server or CDN to send `Access-Control-Allow-Origin` for that file, restricted to the host's origin. If an optional remote is unreachable, the default `version-first` strategy can attempt to initialize it during shared selection. Use `loaded-first` if you need to defer that request until the remote is used.
 
 ## Publish a remote from Next.js
 
@@ -59,6 +87,8 @@ module.exports = {
 ```
 
 In development and production, the producer serves the entry at `/_next/static/<filename>`. If you omit `filename`, it defaults to `<name>.js`. Set the host's remote to `catalog@https://catalog.example.com/_next/static/remoteEntry.js`, then import `catalog/Product` using the browser-only pattern below.
+
+The producer also publishes `/_next/static/mf-manifest.json` in development and production. It describes the entry, configured shared modules and remotes, and the synchronous and asynchronous JavaScript and CSS assets for the exposes. A host without exposes does not publish a producer manifest. Serve the manifest and the assets it describes from the same producer deployment.
 
 A producer can also provide shared packages to the applications that consume its exposes.
 
@@ -231,6 +261,19 @@ export async function loadCatalog(url) {
 When several federated apps share a page, use `getInstance((instance) => instance.name === 'storefront')` to select the intended instance. If you configured `implementation`, import the API from that implementation's `/runtime` entry. Script entries work with `registerRemotes()` and `loadRemote()`, but the upstream `preloadRemote()` API requires a manifest.
 
 For generated imports the `onLoad` hook receives `exposeModuleFactory` rather than `exposeModule`. The caller executes the selected factory outside the runtime load call, so a factory execution error does not invoke `errorLoadRemote`. Direct runtime API calls keep the upstream defaults.
+
+### Preload manifest assets
+
+A manifest-backed remote can preload the selected expose's assets before loading the module. In browser-only code, use the instance from the previous example with a configured manifest remote:
+
+```js
+await instance.preloadRemote([
+  { nameOrAlias: 'catalog', exposes: ['./Product'], resourceCategory: 'all' },
+])
+const product = await instance.loadRemote('catalog/Product')
+```
+
+You can also register a manifest URL as `entry` in `registerRemotes()` without `entryGlobalName` or `type: 'var'`. Preloading does not replace `loadRemote()` or the subsequent import.
 
 ## Refresh a remote during development
 
