@@ -960,38 +960,26 @@ export function createWebInlinedDataStream(
   return webToReadable(webResult)
 }
 
-export type InlineRuntimePrefetchResult = Array<Uint8Array> | 'shell' | null
-
-export type InlineRuntimePrefetch =
-  | ReadableStream<Uint8Array>
-  | Promise<InlineRuntimePrefetchResult>
-  | {
-      promise: Promise<InlineRuntimePrefetchResult>
-      cancel: () => void
-    }
-
 export function createNodeInlinedDataStream(
   source: AnyStream,
   nonce: string | undefined,
   formState: unknown | null,
-  externalBrowserRuntime: boolean = false,
-  runtimePrefetch?: InlineRuntimePrefetch
+  externalBrowserRuntime: boolean = false
 ): AnyStream {
   const markup = createFlightMarkup(nonce, externalBrowserRuntime)
 
   const dataStream = webToReadable(source)
   const pt = new PassThrough()
 
-  pt.push(Buffer.from(markup.initial(formState, runtimePrefetch !== undefined)))
+  pt.push(Buffer.from(markup.initial(formState)))
 
-  pullFlightData(dataStream, pt, nonce, externalBrowserRuntime, runtimePrefetch)
+  pullFlightData(dataStream, pt, nonce, externalBrowserRuntime)
 
   return pt
 }
 
 const INLINE_FLIGHT_PAYLOAD_DATA = 1
 const INLINE_FLIGHT_PAYLOAD_BINARY = 3
-const INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH = 4
 const INLINE_FLIGHT_DATA_SCRIPT_END = Buffer.from('"])</script>')
 const INLINE_FLIGHT_DATA_TEMPLATE_END = Buffer.from('&quot;]"></template>')
 
@@ -1066,8 +1054,7 @@ async function pullFlightData(
   dataStream: Readable,
   output: PassThrough,
   nonce: string | undefined,
-  externalBrowserRuntime: boolean,
-  runtimePrefetch?: InlineRuntimePrefetch
+  externalBrowserRuntime: boolean
 ): Promise<void> {
   const start = externalBrowserRuntime
     ? `<template ${FLIGHT_DATA_ATTRIBUTE}="[`
@@ -1080,11 +1067,7 @@ async function pullFlightData(
   let binaryStart: Buffer | undefined
 
   function waitForReadableOrEnd(): Promise<void> {
-    if (
-      output.destroyed ||
-      dataStream.readableLength > 0 ||
-      dataStream.readableEnded
-    ) {
+    if (dataStream.readableLength > 0 || dataStream.readableEnded) {
       return Promise.resolve()
     }
     return new Promise<void>((resolve, reject) => {
@@ -1092,7 +1075,6 @@ async function pullFlightData(
         dataStream.removeListener('readable', onDone)
         dataStream.removeListener('end', onDone)
         dataStream.removeListener('error', onError)
-        output.removeListener('close', onDone)
       }
       function onDone() {
         cleanup()
@@ -1105,72 +1087,11 @@ async function pullFlightData(
       dataStream.on('readable', onDone)
       dataStream.on('end', onDone)
       dataStream.on('error', onError)
-      output.once('close', onDone)
     })
   }
 
-  // Normalize Promise-based runtimePrefetch immediately so an early rejection
-  // while `dataStream` is still open never triggers an unhandledRejection.
-  let normalizedRuntimePrefetch: InlineRuntimePrefetch | undefined =
-    runtimePrefetch
-  let cancelDeferredRuntimePrefetch: (() => void) | undefined
-  if (
-    runtimePrefetch !== undefined &&
-    !(runtimePrefetch instanceof ReadableStream)
-  ) {
-    if (runtimePrefetch instanceof Promise) {
-      normalizedRuntimePrefetch = runtimePrefetch.catch(() => null)
-    } else {
-      cancelDeferredRuntimePrefetch = runtimePrefetch.cancel
-      normalizedRuntimePrefetch = {
-        promise: runtimePrefetch.promise.catch(() => null),
-        cancel: runtimePrefetch.cancel,
-      }
-    }
-  }
-
-  let runtimePrefetchTask: Promise<void> | undefined
-  const ensureRuntimePrefetchStarted = () => {
-    if (
-      normalizedRuntimePrefetch !== undefined &&
-      runtimePrefetchTask === undefined
-    ) {
-      runtimePrefetchTask = pullRuntimePrefetchData(
-        normalizedRuntimePrefetch,
-        output,
-        start,
-        quote,
-        end,
-        externalBrowserRuntime
-      )
-    }
-  }
-
-  const cancelRuntimePrefetchIfNeeded = () => {
-    if (cancelDeferredRuntimePrefetch) {
-      cancelDeferredRuntimePrefetch()
-    } else if (
-      normalizedRuntimePrefetch instanceof ReadableStream &&
-      runtimePrefetchTask === undefined
-    ) {
-      void normalizedRuntimePrefetch.cancel().catch(() => {})
-    }
-  }
-
-  const onOutputClose =
-    normalizedRuntimePrefetch !== undefined
-      ? () => {
-          if (!output.writableEnded) {
-            cancelRuntimePrefetchIfNeeded()
-          }
-        }
-      : undefined
-  if (onOutputClose) {
-    output.once('close', onOutputClose)
-  }
-
   try {
-    while (!output.destroyed) {
+    while (true) {
       const chunk = readInlineFlightData(dataStream)
       if (chunk !== null) {
         let fragments: string[]
@@ -1206,243 +1127,14 @@ async function pullFlightData(
       }
 
       if (dataStream.readableEnded) {
-        break
-      }
-
-      // Main stream is idle waiting for async chunks: start pumping runtime
-      // prefetch concurrently so it can flush without waiting for main EOF.
-      ensureRuntimePrefetchStarted()
-      await waitForReadableOrEnd()
-    }
-
-    if (output.destroyed) {
-      if (!output.writableEnded) {
-        cancelRuntimePrefetchIfNeeded()
-      }
-    } else {
-      ensureRuntimePrefetchStarted()
-      if (runtimePrefetchTask !== undefined) {
-        await runtimePrefetchTask
-      }
-      if (!output.destroyed) {
         output.end()
-      } else if (!output.writableEnded) {
-        cancelRuntimePrefetchIfNeeded()
-      }
-    }
-  } catch (err) {
-    cancelRuntimePrefetchIfNeeded()
-    output.destroy(err as Error)
-  } finally {
-    if (onOutputClose) {
-      output.removeListener('close', onOutputClose)
-    }
-  }
-}
-
-function pushInlineRuntimePrefetchBytes(
-  bytes: Buffer,
-  output: PassThrough,
-  start: string,
-  quote: string,
-  end: Buffer,
-  externalBrowserRuntime: boolean,
-  starts: { text?: Buffer; binary?: Buffer }
-): void {
-  if (bytes.byteLength === 0) {
-    return
-  }
-  if (isUtf8(bytes)) {
-    let fragment = htmlEscapeJsonString(
-      JSON.stringify(bytes.toString('utf8')).slice(1, -1)
-    )
-    if (externalBrowserRuntime) {
-      fragment = htmlEscapeAttributeString(fragment)
-    }
-    starts.text ??= Buffer.from(
-      `${start}${INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH},${INLINE_FLIGHT_PAYLOAD_DATA},${quote}`
-    )
-    output.push(encodeInlineFlightData([fragment], starts.text, end))
-  } else {
-    const base64 = bytes.toString('base64')
-    starts.binary ??= Buffer.from(
-      `${start}${INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH},${INLINE_FLIGHT_PAYLOAD_BINARY},${quote}`
-    )
-    output.push(encodeInlineFlightData([base64], starts.binary, end))
-  }
-}
-
-async function pullRuntimePrefetchData(
-  runtimePrefetch: InlineRuntimePrefetch,
-  output: PassThrough,
-  start: string,
-  quote: string,
-  end: Buffer,
-  externalBrowserRuntime: boolean
-): Promise<void> {
-  const closeSuffix = externalBrowserRuntime ? ']"></template>' : '])</script>'
-
-  if (!(runtimePrefetch instanceof ReadableStream)) {
-    const runtimePrefetchPromise =
-      runtimePrefetch instanceof Promise
-        ? runtimePrefetch
-        : runtimePrefetch.promise
-    if (output.destroyed) {
-      return
-    }
-    let result: InlineRuntimePrefetchResult = null
-    try {
-      result = await runtimePrefetchPromise
-    } catch {
-      // Runtime prefetch failures are non-fatal for initial HTML hydration.
-    }
-    if (output.destroyed) {
-      return
-    }
-    if (result === 'shell') {
-      output.push(
-        Buffer.from(
-          `${start}${INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH},2${closeSuffix}`
-        )
-      )
-      return
-    }
-    if (result !== null && result.length > 0) {
-      const starts: { text?: Buffer; binary?: Buffer } = {}
-      if (result.length === 1) {
-        pushInlineRuntimePrefetchBytes(
-          Buffer.from(
-            result[0].buffer,
-            result[0].byteOffset,
-            result[0].byteLength
-          ),
-          output,
-          start,
-          quote,
-          end,
-          externalBrowserRuntime,
-          starts
-        )
-      } else {
-        const combined = Buffer.concat(result)
-        if (isUtf8(combined)) {
-          pushInlineRuntimePrefetchBytes(
-            combined,
-            output,
-            start,
-            quote,
-            end,
-            externalBrowserRuntime,
-            starts
-          )
-        } else {
-          // Mixed UTF-8 and binary chunks: coalesce adjacent UTF-8 runs while
-          // keeping binary chunks isolated so a small binary row doesn't force
-          // base64 encoding across the entire payload.
-          let utf8Run: Array<Buffer> = []
-          const flushUtf8Run = () => {
-            if (utf8Run.length === 0) return
-            const merged =
-              utf8Run.length === 1 ? utf8Run[0] : Buffer.concat(utf8Run)
-            utf8Run = []
-            pushInlineRuntimePrefetchBytes(
-              merged,
-              output,
-              start,
-              quote,
-              end,
-              externalBrowserRuntime,
-              starts
-            )
-          }
-          for (let i = 0; i < result.length; i++) {
-            const chunk = result[i]
-            if (chunk.byteLength === 0) continue
-            const buf = Buffer.from(
-              chunk.buffer,
-              chunk.byteOffset,
-              chunk.byteLength
-            )
-            if (isUtf8(buf)) {
-              utf8Run.push(buf)
-            } else {
-              flushUtf8Run()
-              pushInlineRuntimePrefetchBytes(
-                buf,
-                output,
-                start,
-                quote,
-                end,
-                externalBrowserRuntime,
-                starts
-              )
-            }
-          }
-          flushUtf8Run()
-        }
-      }
-    }
-    output.push(
-      Buffer.from(
-        `${start}${INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH},0${closeSuffix}`
-      )
-    )
-    return
-  }
-
-  if (output.destroyed) {
-    void runtimePrefetch.cancel().catch(() => {})
-    return
-  }
-
-  const starts: { text?: Buffer; binary?: Buffer } = {}
-  const reader = runtimePrefetch.getReader()
-  const onOutputClose = () => {
-    void reader.cancel().catch(() => {})
-  }
-  output.once('close', onOutputClose)
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) {
-        break
-      }
-      if (output.destroyed) {
-        void reader.cancel().catch(() => {})
         return
       }
-      if (value.byteLength === 0) {
-        continue
-      }
-      const bytes = Buffer.from(
-        value.buffer,
-        value.byteOffset,
-        value.byteLength
-      )
-      pushInlineRuntimePrefetchBytes(
-        bytes,
-        output,
-        start,
-        quote,
-        end,
-        externalBrowserRuntime,
-        starts
-      )
-    }
-  } catch {
-    // Runtime prefetch failures are non-fatal for initial HTML hydration:
-    // close the client runtime prefetch stream so the page still completes.
-  } finally {
-    output.removeListener('close', onOutputClose)
-    reader.releaseLock()
-  }
 
-  if (!output.destroyed) {
-    output.push(
-      Buffer.from(
-        `${start}${INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH},0${closeSuffix}`
-      )
-    )
+      await waitForReadableOrEnd()
+    }
+  } catch (err) {
+    output.destroy(err as Error)
   }
 }
 
