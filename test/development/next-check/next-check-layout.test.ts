@@ -60,6 +60,45 @@ describe('next experimental-check layout', () => {
     expect(layout('/steady')).toEqual([])
   }, 240_000)
 
+  it('waits for slow data, and follows what is pushed out of the window', async () => {
+    const result = await check('/slow', '/pushed', '--width', '390', '--json')
+    const { routes } = JSON.parse(result.cliOutput)
+    const button = (down: number) => [
+      expect.objectContaining({
+        elements: [{ element: '<button#save> "Save" in Page', down, right: 0 }],
+      }),
+    ]
+    expect(routes[0].layoutUnsettled).toBeUndefined()
+    expect(routes[0].layout).toEqual(button(40))
+    expect(routes[1].layout).toEqual(button(2980))
+  }, 240_000)
+
+  it('loads pages that share a static shell at the same time', async () => {
+    const result = await check('/story/a', '/story/b', '--json')
+    for (const { layout, layoutUnsettled } of JSON.parse(result.cliOutput)
+      .routes) {
+      expect(layoutUnsettled).toBeUndefined()
+      expect(layout.map(({ width }: { width: number }) => width)).toEqual([
+        390, 1280,
+      ])
+    }
+  }, 240_000)
+
+  it('says that what a page shows with cookies was not checked', async () => {
+    const without = await check('/profile', '/steady', '--width', '390')
+    expect(without.cliOutput).toMatch(
+      /INFO +layout +Nothing moves while the page loads without cookies, at 390 px wide\. The page reads cookies/
+    )
+    expect(without.cliOutput).toMatch(
+      /OK +layout +Nothing moves while the page loads, at 390 px wide\./
+    )
+
+    const given = await check('/profile', '--width', '390', '--cookie', 'a=b')
+    expect(given.cliOutput).toMatch(
+      /OK +layout +Nothing moves while the page loads, at 390 px wide\./
+    )
+  }, 240_000)
+
   it('leaves out what moves on another origin', async () => {
     const result = await check('/leaves', '--width', '390', '--json')
     const [leaves] = JSON.parse(result.cliOutput).routes

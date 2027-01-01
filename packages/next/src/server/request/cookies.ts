@@ -39,6 +39,13 @@ export function cookies(): Promise<ReadonlyRequestCookies> {
   const workUnitStore = workUnitAsyncStorage.getStore()
 
   if (workStore) {
+    if (process.env.__NEXT_DEV_SERVER) {
+      const { recordCookieRead } =
+        require('../mcp/tools/route-rendering-state') as typeof import('../mcp/tools/route-rendering-state')
+      // Its `Date.now()` is not the page's.
+      workUnitAsyncStorage.exit(recordCookieRead, workStore.route)
+    }
+
     if (workUnitStore && !isRequestApiAllowedInCurrentPhase(workUnitStore)) {
       throw new Error(
         `Route ${workStore.route} used \`cookies()\` inside \`after()\` while rendering. This is not supported. If you need this data inside an \`after()\` callback, use \`cookies()\` outside of the callback. See more info here: https://nextjs.org/docs/app/api-reference/functions/after`
