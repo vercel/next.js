@@ -1417,6 +1417,37 @@ describe('isOpenTelemetryEnabled', () => {
       )
       getTracer().trace(NodeSpan.runHandler, { spanName: 'second' }, () => {})
       expect(startedSpans.at(-1)).toEqual({ name: 'p2:second', ended: true })
+
+      // Patching provider.getTracer in place (as instrumentation extensions do)
+      // also invalidates the cached tracer so wrappers apply.
+      const provider = trace.getTracerProvider()
+      const origGetTracer = provider.getTracer
+      let wrappedCalls = 0
+      provider.getTracer = (...args) => {
+        const inner = origGetTracer.apply(provider, args)
+        return {
+          startSpan: (...sArgs: unknown[]) => {
+            wrappedCalls++
+            return (inner.startSpan as (...a: unknown[]) => unknown)(...sArgs)
+          },
+          startActiveSpan: (...sArgs: unknown[]) => {
+            wrappedCalls++
+            return (inner.startActiveSpan as (...a: unknown[]) => unknown)(
+              ...sArgs
+            )
+          },
+        } as unknown as ReturnType<TracerProvider['getTracer']>
+      }
+      try {
+        getTracer().trace(
+          NodeSpan.runHandler,
+          { spanName: 'wrapped' },
+          () => {}
+        )
+        expect(wrappedCalls).toBe(1)
+      } finally {
+        provider.getTracer = origGetTracer
+      }
     } finally {
       context.disable()
       trace.disable()
