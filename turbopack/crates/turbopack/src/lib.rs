@@ -476,7 +476,9 @@ impl ModuleAssetContext {
         )
     }
 
-    async fn process_default(
+    /// Processes a source with the module rules of this context, without applying transition
+    /// rules.
+    pub async fn process_default(
         self: Vc<Self>,
         source: ResolvedVc<Box<dyn Source>>,
         reference_type: ReferenceType,

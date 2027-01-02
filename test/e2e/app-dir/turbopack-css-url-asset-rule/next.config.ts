@@ -7,6 +7,10 @@ const nextConfig: NextConfig = {
         condition: { query: '?marker' },
         type: 'asset',
       },
+      '*.css': {
+        condition: { query: '?marker' },
+        type: 'asset',
+      },
     },
   },
 }
