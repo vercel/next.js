@@ -5,6 +5,7 @@ import type {
 import type { AssetBinding } from './webpack/loaders/get-module-build-info'
 import type { ServerRuntime } from '../types'
 import type { BuildManifest } from '../server/get-page-files'
+import type { MappedPages } from './build-context'
 import {
   normalizeRouteRegex,
   type CustomRoutes,
@@ -192,17 +193,12 @@ export function isInstrumentationHookFilename(file?: string | null) {
 export const filterAndSortList = (
   list: ReadonlyArray<string>,
   routeType: ROUTER_TYPE,
-  hasCustomApp: boolean
+  hasCustomApp: boolean,
+  hiddenAppRoutes: ReadonlySet<string>
 ) => {
   let pages: string[]
   if (routeType === 'app') {
-    // filter out static app route of /favicon.ico and /_global-error
-    pages = list.filter((e) => {
-      if (e === '/favicon.ico') return false
-      // Hide static /_global-error from build output
-      if (e === '/_global-error') return false
-      return true
-    })
+    pages = list.filter((route) => !hiddenAppRoutes.has(route))
   } else {
     // filter built-in pages
     pages = list
@@ -308,6 +304,8 @@ export async function printTreeView(
   {
     pagesDir,
     pageExtensions,
+    mappedAppPages,
+    debugOutput,
     middlewareManifest,
     functionsConfigManifest,
     useStaticPages404,
@@ -315,6 +313,8 @@ export async function printTreeView(
   }: {
     pagesDir?: string
     pageExtensions: PageExtensions
+    mappedAppPages: MappedPages | undefined
+    debugOutput: boolean
     buildManifest: BuildManifest
     middlewareManifest: MiddlewareManifest
     functionsConfigManifest: FunctionsConfigManifest
@@ -347,6 +347,22 @@ export async function printTreeView(
 
   const messages: string[][] = []
 
+  const hiddenAppRoutes = new Set<string>([UNDERSCORE_GLOBAL_ERROR_ROUTE])
+  if (!debugOutput && mappedAppPages) {
+    for (const [appPath, source] of Object.entries(mappedAppPages)) {
+      // Use the source filename so icon.png/route.ts and generated icons stay visible.
+      const filename = path.basename(source)
+      if (
+        (filename === 'favicon.ico' ||
+          filename.startsWith('icon') ||
+          filename.startsWith('apple-icon')) &&
+        isStaticMetadataFile('/' + filename)
+      ) {
+        hiddenAppRoutes.add(normalizeAppPath(appPath))
+      }
+    }
+  }
+
   const printFileTree = async ({
     list,
     routerType,
@@ -354,7 +370,12 @@ export async function printTreeView(
     list: ReadonlyArray<string>
     routerType: ROUTER_TYPE
   }) => {
-    const filteredPages = filterAndSortList(list, routerType, hasCustomApp)
+    const filteredPages = filterAndSortList(
+      list,
+      routerType,
+      hasCustomApp,
+      hiddenAppRoutes
+    )
     if (filteredPages.length === 0) {
       return
     }

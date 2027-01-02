@@ -82,7 +82,7 @@ The following options are available when running `next dev`:
 
 ### `next build` options
 
-`next build` creates an optimized production build of your application. The output displays information about each route. For example:
+`next build` creates an optimized production build of your application. The output summarizes the routes in your build. For example:
 
 ```bash filename="Terminal"
 Route (app)
@@ -94,6 +94,8 @@ Route (app)
 ```
 
 See the [Building guide](/docs/app/guides/building) to learn how to read the output, prerender dynamic routes, and debug build errors.
+
+In the App Router, run `next build --debug` to include static [app icon files](/docs/app/api-reference/file-conventions/metadata/app-icons) in the route table. Code-generated icons appear by default.
 
 The following options are available for the `next build` command:
 
