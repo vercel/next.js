@@ -75,6 +75,7 @@ export function restoreReducer(
     FreshnessPolicy.HistoryTraversal,
     restoreSeed.dynamicStaleAt,
     false,
+    false,
     accumulation,
     // A history-traversal restore is bound to the shared map.
     segmentCacheMap,
