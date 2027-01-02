@@ -132,6 +132,7 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 // #[case::ffmpeg_installer("ffmpeg-installer")]
 #[case::file_folder_slash("file-folder-slash")]
 #[case::file_url_to_path("file-url-to-path")]
+#[case::file_url_to_path_import_meta("file-url-to-path-import-meta")]
 #[case::filter_asset_base("filter-asset-base")]
 // #[case::fs_emission("fs-emission")]
 // #[case::glob_dot("glob-dot")]
@@ -449,7 +450,7 @@ fn node_file_trace(input_path: &str) -> Result<()> {
         "jsx-input" => &["input.jsx"],
         "tsx-input" => &["input.tsx"],
         "ts-input-esm" => &["input.ts"],
-        "file-url-to-path" => &["input.mjs"],
+        "file-url-to-path" | "file-url-to-path-import-meta" => &["input.mjs"],
         "module-create-require-no-mixed"
         | "module-create-require-named-require"
         | "module-create-require-named-import"

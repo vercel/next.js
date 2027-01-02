@@ -1,0 +1,1 @@
+require('./dirname-dep.cjs')

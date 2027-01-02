@@ -1,0 +1,9 @@
+;[
+  'test/unit/file-url-to-path-import-meta/dirname-dep.cjs',
+  'test/unit/file-url-to-path-import-meta/dirname.cjs',
+  'test/unit/file-url-to-path-import-meta/filename-dep.cjs',
+  'test/unit/file-url-to-path-import-meta/filename.cjs',
+  'test/unit/file-url-to-path-import-meta/inline-dep.cjs',
+  'test/unit/file-url-to-path-import-meta/inline.cjs',
+  'test/unit/file-url-to-path-import-meta/input.mjs',
+]

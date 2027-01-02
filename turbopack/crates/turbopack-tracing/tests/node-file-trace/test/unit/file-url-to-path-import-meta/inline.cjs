@@ -1,0 +1,1 @@
+require('./inline-dep.cjs')
