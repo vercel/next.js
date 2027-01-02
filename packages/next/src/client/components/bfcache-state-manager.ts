@@ -3,15 +3,42 @@ import type {
   CacheNode,
   FlightRouterState,
 } from '../../shared/lib/app-router-types'
+import type { Params } from '../../server/request/params'
+import type { NavigationPromises } from '../../shared/lib/hooks-client-context.shared-runtime'
 import { useState } from 'react'
 
 // When the flag is disabled, only track the currently active tree
 const MAX_BF_CACHE_ENTRIES = process.env.__NEXT_CACHE_COMPONENTS ? 3 : 1
 
+/**
+ * The values that `useParams()`, `usePathname()` and `useSearchParams()` read
+ * in the subtree of a bfcache entry.
+ *
+ * The active entry gets the router's current values. An inactive entry keeps
+ * the values it had when it was last active. Inactive trees then see the
+ * navigation state of their own route, not the active one, and don't re-render
+ * when the active route changes.
+ *
+ * An entry that becomes active again gets the router's current values, and the
+ * components in its tree that read them re-render, with their state preserved.
+ * The values can differ from the ones the entry was hidden with, because an
+ * entry is identified by its own segment only, not by the search params or the
+ * segments below it: after `/a`, `/b`, `/a?x=1`, the entry for `a` is shown
+ * again with new search params.
+ */
+export type RouterNavigationState = {
+  params: Params | null
+  pathname: string | null
+  searchParams: URLSearchParams | null
+  // Dev only. The Suspense DevTools promises the same hooks read in dev.
+  navigationPromises: NavigationPromises | null
+}
+
 export type RouterBFCacheEntry = {
   tree: FlightRouterState
   renderTree: RouteTree<CacheNode>
   stateKey: string
+  navigationState: RouterNavigationState | null
   // The entries form a linked list, sorted in order of most recently active.
   next: RouterBFCacheEntry | null
 }
@@ -38,7 +65,8 @@ export type RouterBFCacheEntry = {
 export function useRouterBFCache(
   activeTree: FlightRouterState,
   activeRenderTree: RouteTree<CacheNode>,
-  activeStateKey: string
+  activeStateKey: string,
+  activeNavigationState: RouterNavigationState | null
 ): RouterBFCacheEntry {
   // The currently active entry. The entries form a linked list, sorted in
   // order of most recently active. This allows us to reuse parts of the list
@@ -55,15 +83,22 @@ export function useRouterBFCache(
         tree: activeTree,
         renderTree: activeRenderTree,
         stateKey: activeStateKey,
+        navigationState: activeNavigationState,
         next: null,
       }
       return initialEntry
     }
   )
 
-  if (prevActiveEntry.tree === activeTree) {
-    // Fast path. The active tree hasn't changed, so we can reuse the
-    // existing state.
+  if (
+    prevActiveEntry.tree === activeTree &&
+    isNavigationStateEqual(
+      prevActiveEntry.navigationState,
+      activeNavigationState
+    )
+  ) {
+    // Fast path. The active tree and its navigation state haven't changed, so
+    // we can reuse the existing state.
     return prevActiveEntry
   }
 
@@ -80,6 +115,7 @@ export function useRouterBFCache(
     tree: activeTree,
     renderTree: activeRenderTree,
     stateKey: activeStateKey,
+    navigationState: activeNavigationState,
     next: null,
   }
 
@@ -107,6 +143,7 @@ export function useRouterBFCache(
         tree: oldEntry.tree,
         renderTree: oldEntry.renderTree,
         stateKey: oldEntry.stateKey,
+        navigationState: oldEntry.navigationState,
         next: null,
       }
       clonedEntry.next = entry
@@ -117,4 +154,24 @@ export function useRouterBFCache(
 
   setPrevActiveEntry(newActiveEntry)
   return newActiveEntry
+}
+
+// Compares the values by identity. The router keeps them stable for as long as
+// the URL and the route tree don't change.
+function isNavigationStateEqual(
+  a: RouterNavigationState | null,
+  b: RouterNavigationState | null
+): boolean {
+  if (a === b) {
+    return true
+  }
+  if (a === null || b === null) {
+    return false
+  }
+  return (
+    a.params === b.params &&
+    a.pathname === b.pathname &&
+    a.searchParams === b.searchParams &&
+    a.navigationPromises === b.navigationPromises
+  )
 }
