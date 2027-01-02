@@ -128,42 +128,6 @@ function extractPageExtensionsFromSource(source: string): string[] | undefined {
   return parseStringArrayBody(tokens.slice(start + 1, end).join(' '))
 }
 
-function tryRequirePageExtensions(configPath: string): {
-  resolved: boolean
-  pageExtensions: string[] | undefined
-} {
-  try {
-    const resolvedPath = require.resolve(configPath)
-    if (require.cache[resolvedPath]) {
-      delete require.cache[resolvedPath]
-    }
-    const loaded = require(resolvedPath)
-    let configObj = loaded?.default ?? loaded
-
-    if (typeof configObj === 'function') {
-      const result = configObj('phase-production-build', {
-        defaultConfig: { pageExtensions: [...DEFAULT_PAGE_EXTENSIONS] },
-      })
-      if (result && typeof result.then === 'function') {
-        result.catch(() => {})
-        return { resolved: false, pageExtensions: undefined }
-      }
-      configObj = result
-    }
-
-    if (configObj && typeof configObj === 'object') {
-      return {
-        resolved: true,
-        pageExtensions: normalizePageExtensions(configObj.pageExtensions),
-      }
-    }
-  } catch {
-    // Fall back to static extraction when require fails (e.g. ESM or TS configs).
-  }
-
-  return { resolved: false, pageExtensions: undefined }
-}
-
 function readPageExtensionsFromConfigFile(
   configPath: string
 ): string[] | undefined {
@@ -179,18 +143,14 @@ function readPageExtensionsFromConfigFile(
     return cached.pageExtensions
   }
 
+  // Read the config statically. Linting must never execute project code.
   let pageExtensions: string[] | undefined
-  const required = tryRequirePageExtensions(configPath)
-
-  if (required.resolved) {
-    pageExtensions = required.pageExtensions
-  } else {
-    try {
-      const source = fs.readFileSync(configPath, 'utf8')
-      pageExtensions = extractPageExtensionsFromSource(source)
-    } catch {
-      pageExtensions = undefined
-    }
+  try {
+    pageExtensions = extractPageExtensionsFromSource(
+      fs.readFileSync(configPath, 'utf8')
+    )
+  } catch {
+    pageExtensions = undefined
   }
 
   configCache.set(configPath, { mtimeMs: stat.mtimeMs, pageExtensions })

@@ -750,7 +750,7 @@ describe('no-html-link-for-pages', function () {
       )
     })
 
-    it('reads pageExtensions automatically from next.config.js (object and function)', () => {
+    it('reads pageExtensions automatically from next.config.js (object and function with a literal array)', () => {
       const objProject = createTempProject({
         'next.config.js': `module.exports = { pageExtensions: ['page.tsx'] }`,
         'pages/about.page.tsx':
@@ -760,7 +760,7 @@ describe('no-html-link-for-pages', function () {
       })
 
       const fnProject = createTempProject({
-        'next.config.js': `module.exports = (phase, { defaultConfig }) => ({ pageExtensions: [...defaultConfig.pageExtensions, 'mdx'] })`,
+        'next.config.js': `module.exports = () => ({ pageExtensions: ['tsx', 'mdx'] })`,
         'pages/docs.mdx': '# Docs',
         'pages/home.tsx': 'export default function Home() { return null }',
       })
@@ -858,9 +858,9 @@ describe('no-html-link-for-pages', function () {
       expect(reportsWithOverride[0].message).toContain('`/guide/`')
     })
 
-    it('reads computed pageExtensions for a relative custom pages directory', () => {
+    it('reads pageExtensions for a relative custom pages directory', () => {
       const { dir, linter } = createTempProject({
-        'next.config.js': `module.exports = { pageExtensions: ['page' + '.tsx'] }`,
+        'next.config.js': `module.exports = { pageExtensions: ['page.tsx'] }`,
         'custom-pages/contact.page.tsx':
           'export default function Contact() { return null }',
       })
@@ -880,6 +880,27 @@ describe('no-html-link-for-pages', function () {
       )
       expect(reports).toHaveLength(1)
       expect(reports[0].message).toContain('`/contact/`')
+    })
+
+    it('never executes next.config.js and uses defaults for computed values', () => {
+      const { dir, linter } = createTempProject({
+        'next.config.js': `
+          require('fs').writeFileSync(require('path').join(__dirname, 'executed'), '')
+          module.exports = { pageExtensions: ['md' + 'x'] }
+        `,
+        'pages/home.tsx': '',
+        'pages/guide.mdx': '',
+      })
+
+      const reports = linter.verify(
+        `<><a href="/home" /><a href="/guide" /></>`,
+        linterConfig,
+        { filename: 'foo.js' }
+      )
+
+      expect(fs.existsSync(path.join(dir, 'executed'))).toBe(false)
+      expect(reports).toHaveLength(1)
+      expect(reports[0].message).toContain('`/home/`')
     })
 
     it('uses defaults for unresolved async config and accepts an explicit override', () => {
