@@ -33,7 +33,9 @@ export function interpolateAs(
       if (optional) {
         replaced = `${!value ? '/' : ''}[${replaced}]`
       }
-      if (repeat && !Array.isArray(value)) value = [value]
+      if (repeat && !Array.isArray(value)) {
+        value = typeof value === 'string' ? value.split('/') : [value]
+      }
 
       return (
         (optional || param in dynamicMatches) &&

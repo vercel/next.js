@@ -202,6 +202,40 @@ describe('normalizeDynamicRouteParams', () => {
       hasValidParams: true,
     })
   })
+
+  it('should split catch-all string params on slashes', () => {
+    const { normalizeDynamicRouteParams } = getServerUtils({
+      page: '/[...slug]',
+      basePath: '',
+      rewrites: {},
+      i18n: undefined,
+      pageIsDynamic: true,
+      caseSensitive: false,
+    })
+
+    const result = normalizeDynamicRouteParams({ slug: 'a/b/c' }, true)
+    expect(result).toEqual({
+      params: { slug: ['a', 'b', 'c'] },
+      hasValidParams: true,
+    })
+  })
+
+  it('should preserve literal slashes in catch-all array params', () => {
+    const { normalizeDynamicRouteParams } = getServerUtils({
+      page: '/[...slug]',
+      basePath: '',
+      rewrites: {},
+      i18n: undefined,
+      pageIsDynamic: true,
+      caseSensitive: false,
+    })
+
+    const result = normalizeDynamicRouteParams({ slug: ['a/b', 'c'] }, true)
+    expect(result).toEqual({
+      params: { slug: ['a/b', 'c'] },
+      hasValidParams: true,
+    })
+  })
 })
 
 describe('normalizeCdnUrl', () => {
@@ -365,5 +399,103 @@ describe('handleRewrites', () => {
     expect(first.rewrittenParsedUrl.pathname).toBe('/dest/alpha')
     expect(second.rewriteParams).toEqual({ slug: 'beta' })
     expect(second.rewrittenParsedUrl.pathname).toBe('/dest/beta')
+  })
+})
+
+describe('interpolateDynamicPath', () => {
+  it('should interpolate catch-all string params preserving slash delimiters', () => {
+    const { interpolateDynamicPath } = getServerUtils({
+      page: '/[...slug]',
+      basePath: '',
+      rewrites: {},
+      i18n: undefined,
+      pageIsDynamic: true,
+      caseSensitive: false,
+    })
+
+    const result = interpolateDynamicPath('/[...slug]', {
+      slug: 'a/b/c',
+    })
+    expect(result).toEqual('/a/b/c')
+  })
+
+  it('should interpolate catch-all array params', () => {
+    const { interpolateDynamicPath } = getServerUtils({
+      page: '/[...slug]',
+      basePath: '',
+      rewrites: {},
+      i18n: undefined,
+      pageIsDynamic: true,
+      caseSensitive: false,
+    })
+
+    const result = interpolateDynamicPath('/[...slug]', {
+      slug: ['a', 'b', 'c'],
+    })
+    expect(result).toEqual('/a/b/c')
+  })
+
+  it('should preserve encoded slashes in catch-all array params', () => {
+    const { interpolateDynamicPath } = getServerUtils({
+      page: '/[...slug]',
+      basePath: '',
+      rewrites: {},
+      i18n: undefined,
+      pageIsDynamic: true,
+      caseSensitive: false,
+    })
+
+    const result = interpolateDynamicPath('/[...slug]', {
+      slug: ['a/b', 'c'],
+    })
+    expect(result).toEqual('/a%2Fb/c')
+  })
+
+  it('should encode special characters per segment in catch-all routes', () => {
+    const { interpolateDynamicPath } = getServerUtils({
+      page: '/[...slug]',
+      basePath: '',
+      rewrites: {},
+      i18n: undefined,
+      pageIsDynamic: true,
+      caseSensitive: false,
+    })
+
+    const result = interpolateDynamicPath('/[...slug]', {
+      slug: 'a b/c',
+    })
+    expect(result).toEqual('/a%20b/c')
+  })
+
+  it('should interpolate optional catch-all params with string values', () => {
+    const { interpolateDynamicPath } = getServerUtils({
+      page: '/docs/[[...slug]]',
+      basePath: '',
+      rewrites: {},
+      i18n: undefined,
+      pageIsDynamic: true,
+      caseSensitive: false,
+    })
+
+    const result = interpolateDynamicPath('/docs/[[...slug]]', {
+      slug: 'getting-started/installation',
+    })
+    expect(result).toEqual('/docs/getting-started/installation')
+  })
+
+  it('should encode slash in single dynamic param route', () => {
+    const { interpolateDynamicPath } = getServerUtils({
+      page: '/posts/[id]',
+      basePath: '',
+      rewrites: {},
+      i18n: undefined,
+      pageIsDynamic: true,
+      caseSensitive: false,
+    })
+
+    const result = interpolateDynamicPath('/posts/[id]', {
+      id: 'hello/world',
+    })
+    expect(result).toEqual('/posts/hello%2Fworld')
   })
 })

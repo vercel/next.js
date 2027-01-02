@@ -230,7 +230,7 @@ export function interpolateDynamicPath(
   const metas =
     groupMeta ?? buildPrecomputedGroupMeta(defaultRouteRegex, undefined)
   for (let i = 0; i < metas.length; i++) {
-    const { key: param, optional, builtParam } = metas[i]
+    const { key: param, optional, repeat, builtParam } = metas[i]
 
     let paramValue: string
     const value = params[param]
@@ -238,7 +238,12 @@ export function interpolateDynamicPath(
     if (Array.isArray(value)) {
       paramValue = value.map((v) => v && encodeURIComponent(v)).join('/')
     } else if (value) {
-      paramValue = encodeURIComponent(value)
+      paramValue = repeat
+        ? value
+            .split('/')
+            .map((v) => encodeURIComponent(v))
+            .join('/')
+        : encodeURIComponent(value)
     } else {
       paramValue = ''
     }
