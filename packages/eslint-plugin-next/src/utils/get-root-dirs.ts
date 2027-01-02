@@ -4,9 +4,11 @@ import type { Rule } from 'eslint'
 /**
  * Process a Next.js root directory glob.
  */
-const processRootDir = (rootDir: string): string[] => {
+const processRootDir = (rootDir: string, cwd: string): string[] => {
   return globSync(rootDir.replace(/\\/g, '/'), {
+    cwd,
     onlyDirectories: true,
+    absolute: true,
   })
 }
 
@@ -21,10 +23,12 @@ export const getRootDirs = (context: Rule.RuleContext) => {
   let rootDir = nextSettings.rootDir
 
   if (typeof rootDir === 'string') {
-    rootDirs = processRootDir(rootDir)
+    rootDirs = processRootDir(rootDir, context.cwd)
   } else if (Array.isArray(rootDir)) {
     rootDirs = rootDir
-      .map((dir) => (typeof dir === 'string' ? processRootDir(dir) : []))
+      .map((dir) =>
+        typeof dir === 'string' ? processRootDir(dir, context.cwd) : []
+      )
       .flat()
   }
 

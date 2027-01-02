@@ -1,9 +1,110 @@
 import { defineRule } from '../utils/define-rule'
 import NodeAttributes from '../utils/node-attributes'
-import { sep, posix } from 'path'
-import type { AST } from 'eslint'
+import { getRootDirs } from '../utils/get-root-dirs'
+import { realpathSync } from 'fs'
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  resolve,
+  sep,
+} from 'path'
+import type { AST, Rule } from 'eslint'
 
 const url = 'https://nextjs.org/docs/messages/no-page-custom-font'
+
+function tryRealpath(filePath: string): string {
+  try {
+    return realpathSync(filePath)
+  } catch {
+    const parent = dirname(filePath)
+    if (parent === filePath) {
+      return filePath
+    }
+    const realParent = tryRealpath(parent)
+    return realParent === parent
+      ? filePath
+      : join(realParent, basename(filePath))
+  }
+}
+
+function isAppRouterRelativePath(
+  pathFromRoot: string,
+  hasConfiguredRootDir: boolean
+): boolean {
+  if (pathFromRoot.startsWith('src/app/')) {
+    return true
+  }
+
+  if (!pathFromRoot.startsWith('app/')) {
+    return false
+  }
+
+  // Without `settings.next.rootDir`, `app/pages/...` or `app/src/pages/...`
+  // may be a nested Pages Router project in a folder named `app` linted from
+  // a parent dir, so keep its diagnostics. When `rootDir` is configured,
+  // `app/` is known to be the App Router directory even for a `pages` segment.
+  if (!hasConfiguredRootDir) {
+    const pathFromApp = pathFromRoot.slice('app/'.length)
+    if (
+      pathFromApp.startsWith('pages/') ||
+      pathFromApp.startsWith('src/pages/')
+    ) {
+      return false
+    }
+  }
+
+  return true
+}
+
+/**
+ * Whether the linted file is inside the App Router `app` (or `src/app`)
+ * directory of a Next.js root dir (`settings.next.rootDir`, or the ESLint cwd).
+ */
+function isInAppDir(context: Rule.RuleContext) {
+  const filename = resolve(context.cwd, context.filename)
+  const nextSettings: { rootDir?: string | string[] } =
+    context.settings.next || {}
+  const hasConfiguredRootDir =
+    typeof nextSettings.rootDir === 'string' ||
+    Array.isArray(nextSettings.rootDir)
+
+  let realFilename: string | undefined
+
+  return getRootDirs(context).some((rootDir) => {
+    const resolvedRoot = resolve(context.cwd, rootDir)
+    const rawRelative = relative(resolvedRoot, filename)
+    // Normalize Windows separators.
+    const pathFromRoot = rawRelative.replace(/\\/g, '/')
+
+    if (isAppRouterRelativePath(pathFromRoot, hasConfiguredRootDir)) {
+      return true
+    }
+
+    // If the direct comparison landed outside `resolvedRoot`, retry after
+    // resolving symlinks (e.g. `/var/...` vs `/private/var/...` on macOS).
+    if (
+      rawRelative === '..' ||
+      pathFromRoot.startsWith('../') ||
+      isAbsolute(rawRelative)
+    ) {
+      const realRoot = tryRealpath(resolvedRoot)
+      realFilename ??= tryRealpath(filename)
+      if (realRoot !== resolvedRoot || realFilename !== filename) {
+        const realPathFromRoot = relative(realRoot, realFilename).replace(
+          /\\/g,
+          '/'
+        )
+        return isAppRouterRelativePath(realPathFromRoot, hasConfiguredRootDir)
+      }
+    }
+
+    return false
+  })
+}
 
 function isIdentifierMatch(id1, id2) {
   return (id1 === null && id2 === null) || (id1 && id2 && id1.name === id2.name)
@@ -24,7 +125,6 @@ export default defineRule({
     const paths = context.filename.split('pages')
     const page = paths[paths.length - 1]
 
-    // outside of a file within `pages`, bail
     if (!page) {
       return {}
     }
@@ -33,6 +133,7 @@ export default defineRule({
       page.startsWith(`${sep}_document`) ||
       page.startsWith(`${posix.sep}_document`)
 
+    let inAppDir: boolean | undefined
     let documentImportName
     let localDefaultExportId
     let exportDeclarationType
@@ -154,6 +255,15 @@ export default defineRule({
           hrefValue.startsWith('https://fonts.googleapis.com/css')
 
         if (isGoogleFont) {
+          // Defer `isInAppDir` until a Google Fonts `<link>` is found so files
+          // without font links never run `getRootDirs` (`fast-glob`).
+          if (inAppDir === undefined) {
+            inAppDir = isInAppDir(context)
+          }
+          if (inAppDir) {
+            return
+          }
+
           const end = `This is discouraged. See: ${url}`
 
           const message = is_Document
