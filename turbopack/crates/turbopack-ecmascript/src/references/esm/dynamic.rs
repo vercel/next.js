@@ -27,7 +27,9 @@ use crate::{
     chunk::EcmascriptChunkPlaceable,
     code_gen::{CodeGen, CodeGeneration, IntoCodeGenReference},
     create_visitor,
-    references::pattern_mapping::{PatternMapping, ResolveType, pattern_mapping_uses_module_context},
+    references::pattern_mapping::{
+        PatternMapping, ResolveType, pattern_mapping_uses_module_context,
+    },
     runtime_functions::EcmascriptRuntimeCapabilities,
 };
 

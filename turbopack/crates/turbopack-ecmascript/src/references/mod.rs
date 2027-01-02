@@ -344,7 +344,8 @@ impl AnalyzeEcmascriptModuleResultBuilder {
         call_path: AstPathId,
         capability: EcmascriptRuntimeCapabilities,
     ) {
-        self.require_callee_capabilities.push((call_path, capability));
+        self.require_callee_capabilities
+            .push((call_path, capability));
     }
 
     pub fn record_replaced_require_call(&mut self, call_path: AstPathId) {

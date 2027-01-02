@@ -26,7 +26,9 @@ use crate::{
     ast_path_trie::{AstPathId, AstPathTrie},
     code_gen::{CodeGen, CodeGeneration},
     create_visitor,
-    references::pattern_mapping::{PatternMapping, ResolveType, pattern_mapping_uses_module_context},
+    references::pattern_mapping::{
+        PatternMapping, ResolveType, pattern_mapping_uses_module_context,
+    },
     runtime_functions::{EcmascriptRuntimeCapabilities, TURBOPACK_EXPORT_VALUE, TURBOPACK_REQUIRE},
 };
 
