@@ -676,7 +676,7 @@ program
   )
   .argument(
     '[check]',
-    'Run one check only, to iterate on a finding. Without it, every check runs except instant.'
+    'Run one check only, to iterate on a finding. Without it, every check runs except instant and requests.'
   )
   .argument(
     '[paths...]',
@@ -790,6 +790,9 @@ Checks:
              to the page, with what the link prefetched, then what comes later and
              what that waits for. It describes the page, and is never an error.
              To keep it as a test, use instant() from @next/playwright.
+  requests   Only when named. What the page fetches on the server, how long it takes,
+             what starts after what, and what a second visit fetches again.
+             Needs experimental.requestInsights in next.config.
   lint       The project's own ESLint, and the React and Next.js rules that comments
              turn off. By default on the files changed in git. Named, on every file.
 
@@ -914,6 +917,21 @@ const requestInsights = program
   .description(
     'Diagnose slow or intermittent requests in a running Next.js dev server.'
   )
+
+function parseRequestInsightsDuration(value: string): number {
+  const match = /^(\d+(?:\.\d+)?)(ms|s|m)$/.exec(value)
+  const duration = match
+    ? Number(match[1]) *
+      (match[2] === 'm' ? 60_000 : match[2] === 's' ? 1000 : 1)
+    : NaN
+  if (!Number.isFinite(duration) || duration <= 0) {
+    throw new InvalidArgumentError(
+      'Expected a positive duration such as 500ms, 2s, or 1m.'
+    )
+  }
+  return duration
+}
+
 requestInsights
   .command('legacy', { isDefault: true, hidden: true })
   .argument('[directory]')
@@ -949,6 +967,12 @@ requestInsights
   .option('--url <url>', 'Override automatic dev server discovery.')
   .option('--json', 'Output request summaries as JSON.')
   .option('--route <route>', 'Match a route template or request URL pathname.')
+  .addOption(
+    new Option(
+      '--longer-than <duration>',
+      'Only show requests exceeding this duration (e.g. 2s).'
+    ).argParser(parseRequestInsightsDuration)
+  )
   .addOption(
     new Option('--sort <order>', 'Sort requests by newest or start time.')
       .choices(['newest', 'start'])
