@@ -64,6 +64,7 @@ export type NextCheckOptions = {
 /** What can be checked, each on its own with `next experimental-check <name> <paths...>`. */
 export const CHECKS = {
   errors: 'errors',
+  rendering: 'rendering',
   browser: 'browser',
   layout: 'layout',
   lint: 'lint',
@@ -108,6 +109,16 @@ type CheckError = {
   source?: 'browser'
 }
 
+type RouteRendering = 'static' | 'partial-prerender' | 'dynamic'
+
+type RouteInfo = {
+  pathname: string
+  route: string | null
+  rendering: RouteRendering
+  /** When the dev server recorded it, as an ISO date. */
+  timestamp: string
+}
+
 /**
  * - `passed`: the page rendered, and nothing that was checked failed.
  * - `failed`: an error was found.
@@ -135,6 +146,11 @@ type RouteResult = {
   servedBy?: string
   errors: CheckError[]
   validation?: DevValidationStatus
+  /**
+   * How the page rendered, in the terms of the `next build` route table.
+   * Absent when the dev server could not classify the render.
+   */
+  rendering?: RouteRendering
   /** Set when rendering the page called `cookies()`. */
   readsCookies?: true
   /** Set when the page was loaded in the browser. */
@@ -810,12 +826,46 @@ async function checkRoutes(
     done.catch(() => {})
     layouts.set(result, done)
   }
+  // How each page rendered. The dev server keeps the latest render of a path,
+  // and the loads in a browser render it again, so it is read before those.
+  const readRenderings = async () =>
+    (await callTool<{ routes?: RouteInfo[] }>(devServerUrl, 'get_route_info'))
+      .routes ?? []
+  const renderingOf = (
+    { result, started }: (typeof requests)[0],
+    renderings: RouteInfo[]
+  ) => {
+    // Without the final slash a `trailingSlash` redirect adds: the dev server
+    // records the pathname without it.
+    const pathname = pathnameOf(result.path ?? result.route)
+    // An entry from before the request says nothing about the code now.
+    return renderings.find(
+      (r) =>
+        (r.pathname === pathname || r.pathname === basePath + pathname) &&
+        Date.parse(r.timestamp) >= started
+    )
+  }
+  const rendered = new Map<RouteResult, RouteInfo | undefined>()
+  const early: Promise<void>[] = []
+  const watchLayoutAfterRendering = async (each: (typeof requests)[0]) => {
+    if (!browser || !runs(only, 'layout')) return
+    if (runs(only, 'rendering')) {
+      // Recorded while the request is validated.
+      await settledErrors(devServerUrl, [each.requestId])
+      rendered.set(each.result, renderingOf(each, await readRenderings()))
+    }
+    watchLayout(each.result)
+  }
   // Pages whose layout waits for another request of the same route.
   const heldBack: (typeof requests)[0][] = []
   const watchLayoutEarly = () => {
     for (const each of heldBack.splice(0)) {
       if (unanswered.get(each.key)) heldBack.push(each)
-      else watchLayout(each.result)
+      else {
+        const started = watchLayoutAfterRendering(each)
+        started.catch(() => {})
+        early.push(started)
+      }
     }
   }
 
@@ -966,6 +1016,17 @@ async function checkRoutes(
   doing = 'waiting for validation'
   let errors = await settledErrors(devServerUrl, validationRequestIds)
   const cookieReads = errors.cookieReads ?? {}
+  await Promise.all(early)
+  if (
+    runs(only, 'rendering') &&
+    requests.some((r) => !rendered.has(r.result))
+  ) {
+    const renderings = await readRenderings()
+    for (const each of requests) {
+      if (!rendered.has(each.result))
+        rendered.set(each.result, renderingOf(each, renderings))
+    }
+  }
   const browserStarted = Date.now()
   // The server already says why these fail. A browser would only repeat it,
   // and the answer would come later.
@@ -1237,6 +1298,28 @@ async function checkRoutes(
         pathnameOf(unlocalized(result.path ?? result.route)),
         appRoutes
       )
+    const entry = rendered.get(result)
+    // A response that failed is not a rendering of the page, and a route that
+    // failed validation does not build, so it has none to name.
+    if (
+      entry &&
+      result.redirect === undefined &&
+      result.status !== null &&
+      result.status < 500 &&
+      result.validation !== 'failed'
+    ) {
+      result.rendering = entry.rendering
+      if (
+        entry.route &&
+        result.servedBy === undefined &&
+        // The not-found page is no route of the app.
+        known.has(entry.route)
+      ) {
+        const pathname = pathnameOf(result.path ?? result.route)
+        if (entry.route !== pathname && !matchesPattern(entry.route, pathname))
+          result.servedBy = entry.route
+      }
+    }
     if (route === undefined) continue
     if (result.layout?.length && route.includes('['))
       result.layoutHasParams = true
@@ -2205,6 +2288,13 @@ const label = (r: RouteResult) =>
   (r.path === undefined ? r.route : `${r.route} (${r.path})`) +
   (r.servedBy === undefined ? '' : ` (rewritten to ${r.servedBy})`)
 
+// The symbols and names of the `next build` route table.
+const RENDERINGS: Record<RouteRendering, string> = {
+  static: '○ Static',
+  'partial-prerender': '◐ Partial Prerender',
+  dynamic: 'ƒ Dynamic',
+}
+
 function errorText(error: CheckError): string {
   const message = `${error.name}: ${error.message}`
   if (!error.stack) return message
@@ -2339,7 +2429,9 @@ function formatResult(
   const signedOut: string[] = []
   let afterBlock = false
   for (const r of result.routes) {
-    const head = `${bold(label(r))}  ${r.status ?? 'request failed'}`
+    const head =
+      `${bold(label(r))}  ${r.status ?? 'request failed'}` +
+      (r.rendering ? `  ${RENDERINGS[r.rendering]}` : '')
     if (r.redirect !== undefined && r.errors.length === 0) {
       if (afterBlock) print('')
       afterBlock = false

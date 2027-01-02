@@ -5,6 +5,10 @@ import {
   type DevValidationStatus,
 } from '../mcp/tools/next-instance-error-state'
 import { getValidatedDevRequestId } from '../lib/dev-request-id'
+import {
+  forgetRouteRendering,
+  recordRouteRendering,
+} from '../mcp/tools/route-rendering-state'
 import type { PartialTransportData } from '../../shared/lib/rsc-transport'
 import type { RenderOpts, PreloadCallbacks } from './types'
 import type {
@@ -2934,7 +2938,21 @@ async function renderAppPage(
     !isPrefetchRequest &&
     runtimePrefetchStage === null &&
     !isRouteTreePrefetchRequest
-      ? setIsrStatus
+      ? (pathname: string, isStatic: boolean | undefined) => {
+          setIsrStatus(pathname, isStatic)
+          // The MCP `get_route_info` tool names the rendering the way the
+          // route table of `next build` does, where a dynamic segment without
+          // `generateStaticParams` is rendered on demand.
+          if (isStatic !== undefined) {
+            recordRouteRendering(
+              pathname,
+              workStore.route,
+              isStatic && !renderOpts.devHasNoStaticParams
+                ? 'static'
+                : 'dynamic'
+            )
+          }
+        }
       : undefined
 
   if (setDevIsrStatus) {
@@ -2944,6 +2962,9 @@ async function renderAppPage(
     } else {
       // The indicator remains pending until the output has finished rendering.
       setDevIsrStatus(url.pathname, undefined)
+      // So does the rendering `get_route_info` reports: what an earlier
+      // request recorded says nothing about this one.
+      forgetRouteRendering(url.pathname)
     }
   }
 
@@ -3142,6 +3163,11 @@ async function renderAppPage(
               url.pathname,
               !requestStore.usedDynamic && !workStore.forceDynamic
             )
+            // An error document is not a render of the page: the page has
+            // no rendering to report until it renders again.
+            if ((res.statusCode ?? 200) >= 500) {
+              forgetRouteRendering(url.pathname)
+            }
           },
         })
       )
@@ -4924,6 +4950,9 @@ function runDevValidationInBackground(
           staticInputs === VALIDATION_BAILOUT
         ) {
           // Preparing validation inputs already surfaced a validation error.
+          // What an earlier render recorded is no longer how the page
+          // renders.
+          forgetRouteRendering(ctx.url.pathname)
           validationStatus = 'failed'
           return
         }
@@ -4933,6 +4962,25 @@ function runDevValidationInBackground(
         if (validationAbortSignal.aborted) {
           logValidationAborted(ctx)
           return
+        }
+
+        // The render validation works from is representative of a
+        // production prerender. When its static stage produced the same
+        // output as the whole render, nothing is left to stream at request
+        // time: the route table of `next build` would call the page static.
+        // The MCP `get_route_info` tool reads this. A render that errored says nothing about how the page renders.
+        if (!devRenderDidError) {
+          recordRouteRendering(
+            ctx.url.pathname,
+            ctx.workStore.route,
+            staticInputs.accumulatedChunks[RenderStage.NavigationStatic]
+              .length <
+              staticInputs.accumulatedChunks[RenderStage.Dynamic].length
+              ? 'partial-prerender'
+              : 'static'
+          )
+        } else {
+          forgetRouteRendering(ctx.url.pathname)
         }
 
         return runSpan(
@@ -5004,7 +5052,25 @@ function runDevValidationInBackground(
                   )
                 }
 
+                // Nothing of the page is in the static shell.
+                // A blocking route has no static shell either, and is an
+                // error, not a rendering.
+                if (
+                  workerResult.staticShellIsEmpty &&
+                  !devRenderDidError &&
+                  !workerResult.errors?.length
+                ) {
+                  recordRouteRendering(
+                    ctx.url.pathname,
+                    ctx.workStore.route,
+                    'dynamic'
+                  )
+                }
+
                 if (workerResult.completed) {
+                  if (workerResult.errors?.length) {
+                    forgetRouteRendering(ctx.url.pathname)
+                  }
                   validationStatus = workerResult.errors?.length
                     ? 'failed'
                     : 'passed'
@@ -5036,21 +5102,42 @@ function runDevValidationInBackground(
                 ctx,
                 validationAbortSignal,
                 async () => {
+                  const validationCtx = toValidationRenderContext(ctx)
                   const validationErrors = await runValidationInDev(
                     prefetchMode,
                     instantInputs,
                     staticInputs,
-                    toValidationRenderContext(ctx),
+                    validationCtx,
                     fallbackRouteParams,
                     devRenderDidError,
                     validationAbortSignal
                   )
+                  // A blocking route has no static shell either, and is an
+                  // error, not a rendering.
+                  if (
+                    validationCtx.facts.staticShellIsEmpty &&
+                    !devRenderDidError &&
+                    !validationAbortSignal.aborted &&
+                    !validationErrors?.some(
+                      (finding) => finding instanceof Error
+                    )
+                  ) {
+                    recordRouteRendering(
+                      ctx.url.pathname,
+                      ctx.workStore.route,
+                      'dynamic'
+                    )
+                  }
+
                   if (!validationAbortSignal.aborted) {
                     validationStatus = validationErrors?.some(
                       (finding) => finding instanceof Error
                     )
                       ? 'failed'
                       : 'passed'
+                    if (validationStatus === 'failed') {
+                      forgetRouteRendering(ctx.url.pathname)
+                    }
                   }
 
                   if (
@@ -6403,6 +6490,7 @@ async function stagedRenderWithCachesInDev({
         }
 
         if (hadInvalidDynamicUsage || validationGeneration.signal.aborted) {
+          if (hadInvalidDynamicUsage) forgetRouteRendering(ctx.url.pathname)
           if (validationGeneration.signal.aborted) {
             logValidationAborted(ctx)
           }
@@ -6919,6 +7007,21 @@ export type ValidationRenderContext = Pick<
   >
   reactBrowserBailout: boolean
   isDebugChannelEnabled: boolean
+  /** What validation learned about the page besides its errors. */
+  facts: DevValidationFacts
+}
+
+/**
+ * What dev validation learns about a page that is not an error. The MCP
+ * `get_route_info` tool reports it.
+ */
+export type DevValidationFacts = {
+  /**
+   * The static prerender produced no shell: the whole page waits for request
+   * time. A page may allow that with `export const instant = false`, and the
+   * route table of `next build` then calls it dynamic.
+   */
+  staticShellIsEmpty: boolean
 }
 
 /**
@@ -6931,6 +7034,7 @@ export function toValidationRenderContext(
   ctx: AppRenderContext
 ): ValidationRenderContext {
   return {
+    facts: { staticShellIsEmpty: false },
     componentMod: ctx.componentMod,
     getDynamicParamFromSegment: ctx.getDynamicParamFromSegment,
     query: ctx.query,
@@ -7033,7 +7137,9 @@ function toDevValidationInputs(
 export async function runValidationInDevFromSnapshot(
   message: DevValidationWorkerMessage,
   componentMod: AppPageModule,
-  abortSignal: AbortSignal
+  abortSignal: AbortSignal,
+  /** Filled in with what validation learned besides errors. */
+  facts: DevValidationFacts = { staticShellIsEmpty: false }
 ): Promise<Array<unknown> | undefined> {
   // Expose the reloaded route's bundler `require` / `loadChunk` on `globalThis`
   // so `react-server-dom-*` can resolve client references during the validation
@@ -7066,6 +7172,7 @@ export async function runValidationInDevFromSnapshot(
   const workStore = buildDevValidationWorkStore(message)
 
   const ctx: ValidationRenderContext = {
+    facts,
     componentMod,
     getDynamicParamFromSegment,
     query: message.query,
@@ -7733,6 +7840,12 @@ async function validateStaticShellAtStage(
 
     const { preludeIsEmpty } = await processPreludeOp(unprocessedPrelude)
     const preludeState = preludeIsEmpty ? PreludeState.Empty : PreludeState.Full
+    debug?.(
+      `Static shell at ${RenderStage[stage]}: ${preludeIsEmpty ? 'empty' : 'not empty'}`
+    )
+    if (preludeIsEmpty && stage === RenderStage.NavigationStatic) {
+      ctx.facts.staticShellIsEmpty = true
+    }
     if (ensureStaticLevel === EnsureStaticLevel.Navigation) {
       return getDisallowedReasonsInStaticRoute(
         workStore,
@@ -8644,13 +8757,21 @@ async function validateInstantConfigsInBuild(
     const requestId = String(Date.now())
     const route = ctx.workStore.route
     console.error(
-      formatValidationEvent({ type: 'validation_start', requestId, url: route })
+      formatValidationEvent({
+        type: 'validation_start',
+        requestId,
+        url: route,
+      })
     )
     try {
       return await run()
     } finally {
       console.error(
-        formatValidationEvent({ type: 'validation_end', requestId, url: route })
+        formatValidationEvent({
+          type: 'validation_end',
+          requestId,
+          url: route,
+        })
       )
     }
   } else {

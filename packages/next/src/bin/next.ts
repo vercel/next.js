@@ -772,6 +772,7 @@ program
     `
 Checks:
   errors     Server errors, and Cache Components validation. Part of every check.
+  rendering  Whether the page is static, partially prerendered or dynamic.
   browser    Hydration errors, client errors and console warnings, in a headless browser.
   layout     What moves while a page loads, on a phone and on a laptop, and pages
              that show nothing until their data arrives.
