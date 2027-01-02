@@ -25,13 +25,13 @@ export function resolveRequestInsightsIdentity({
   requestIdHeader,
   htmlRequestIdHeader,
   url,
-  createRequestId,
+  createRequestId = () => crypto.randomUUID(),
 }: {
   previousIdentity: RequestInsightsIdentity | undefined
   requestIdHeader: string | string[] | undefined
   htmlRequestIdHeader: string | string[] | undefined
   url: string | undefined
-  createRequestId: () => string
+  createRequestId?: () => string
 }): RequestInsightsIdentity {
   if (previousIdentity) {
     return previousIdentity
