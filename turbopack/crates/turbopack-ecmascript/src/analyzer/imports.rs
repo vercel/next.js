@@ -378,7 +378,7 @@ impl ProgramDeclUsage {
         // Fold re-exports (`export { x } from "foo"`) into `import_usage` for tree-shaking.
         for (reference, names) in &self.named_reexports {
             let usage = match import_usage.get(reference) {
-                Some(ImportUsage::TopLevel) => continue,
+                Some(ImportUsage::TopLevel | ImportUsage::Namespace) => continue,
                 // Used locally and re-exported, e.g.
                 // `import {foo} from 'm'; export function w(){foo()} export {foo} from 'm'`
                 // → union: Exports({"w"}) ∪ {"foo"}.

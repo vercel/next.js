@@ -367,9 +367,15 @@ pub async fn compute_binding_usage_info(
                     // If this is an evaluation reference and the target has no side effects
                     // then we can drop it. NOTE: many `imports` create parallel Evaluation
                     // and Named/All references. Required edges are kept, see
-                    // `BindingUsage::required`.
+                    // `BindingUsage::required`, as are namespace edges of a module that is used as
+                    // a whole, see `ImportUsage::Namespace`.
                     if matches!(&ref_data.binding_usage.export, ExportUsage::Evaluation)
                         && !ref_data.binding_usage.required
+                        && !(matches!(ref_data.binding_usage.import, ImportUsage::Namespace)
+                            && matches!(
+                                used_exports.get(&parent),
+                                Some(ModuleExportUsageInfo::All)
+                            ))
                         && side_effect_free_modules
                             .as_ref()
                             .expect("this must be present if `remove_unused_imports` is true")
@@ -434,7 +440,7 @@ pub async fn compute_binding_usage_info(
                                 // Continue, add export
                             }
                         }
-                        ImportUsage::TopLevel => {
+                        ImportUsage::TopLevel | ImportUsage::Namespace => {
                             #[cfg(debug_assertions)]
                             debug_unused_references_name.remove(&(
                                 parent,
