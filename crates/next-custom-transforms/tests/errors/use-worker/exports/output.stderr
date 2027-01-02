@@ -1,0 +1,36 @@
+  x Only async functions can be exported from a "use worker" module, because calling them from another thread is always asynchronous. "notAsync" is not an async function.
+   ,-[input.js:5:1]
+ 4 | 
+ 5 | export function notAsync() {}
+   :                 ^^^^^^^^
+   `----
+  x Only async functions can be exported from a "use worker" module, because calling them from another thread is always asynchronous. "value" is not an async function.
+   ,-[input.js:7:1]
+ 6 | 
+ 7 | export const value = 1
+   :              ^^^^^
+   `----
+  x Only async functions can be exported from a "use worker" module, because calling them from another thread is always asynchronous. "generator" is not an async function.
+   ,-[input.js:9:1]
+ 8 | 
+ 9 | export async function* generator() {}
+   :                        ^^^^^^^^^
+   `----
+  x Only async functions can be exported from a "use worker" module, because calling them from another thread is always asynchronous. Re-exports are not supported.
+    ,-[input.js:11:1]
+ 10 | 
+ 11 | export { helper } from './helper'
+    :          ^^^^^^
+    `----
+  x Only async functions can be exported from a "use worker" module, because calling them from another thread is always asynchronous. Re-exports are not supported.
+    ,-[input.js:13:1]
+ 12 | 
+ 13 | export * from './all'
+    : ^^^^^^^^^^^^^^^^^^^^^
+    `----
+  x Only async functions can be exported from a "use worker" module, because calling them from another thread is always asynchronous. The default export is not an async function.
+    ,-[input.js:15:1]
+ 14 | 
+ 15 | export default function () {}
+    : ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    `----

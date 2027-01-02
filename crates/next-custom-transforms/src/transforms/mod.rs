@@ -19,6 +19,7 @@ pub mod server_actions;
 pub mod shake_exports;
 pub mod strip_page_exports;
 pub mod track_dynamic_imports;
+pub mod use_worker;
 pub mod warn_for_edge_runtime;
 
 //[TODO] PACK-1564: need to decide reuse vs. turbopack specific

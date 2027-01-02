@@ -22,6 +22,7 @@ use next_custom_transforms::transforms::{
     shake_exports::{Config as ShakeExportsConfig, shake_exports},
     strip_page_exports::{ExportFilter, next_transform_strip_page_exports},
     track_dynamic_imports::track_dynamic_imports,
+    use_worker::{self, use_worker},
     warn_for_edge_runtime::warn_for_edge_runtime,
 };
 use rustc_hash::FxHashSet;
@@ -1045,6 +1046,45 @@ fn track_dynamic_imports_fixture(input: PathBuf) {
             ..Default::default()
         },
     );
+}
+
+#[fixture("tests/fixture/use-worker/**/input.js")]
+fn use_worker_fixture(input: PathBuf) {
+    // The variants of the module in the browser, and the module on the server.
+    for (output, is_client, resource_query) in [
+        ("output-caller.js", true, ""),
+        ("output-entry.js", true, "?__next_use_worker_entry__"),
+        ("output-module.js", true, "?__next_use_worker_module__"),
+        ("output-server.js", false, ""),
+    ] {
+        let output = input.parent().unwrap().join(output);
+        test_fixture(
+            syntax(),
+            &|_tr| {
+                let unresolved_mark = Mark::new();
+                let top_level_mark = Mark::new();
+                (
+                    resolver(unresolved_mark, top_level_mark, false),
+                    use_worker(
+                        use_worker::Config {
+                            is_client,
+                            is_development: true,
+                            resource_query: resource_query.to_string(),
+                        },
+                        "input.js",
+                        "content-hash",
+                        unresolved_mark,
+                    ),
+                )
+            },
+            &input,
+            &output,
+            FixtureTestConfig {
+                module: Some(true),
+                ..Default::default()
+            },
+        );
+    }
 }
 
 fn lint_to_fold<R>(r: R) -> impl Pass

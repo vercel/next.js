@@ -1,0 +1,10 @@
+import { createWorkerProxy as createWorkerProxy } from "next/dist/client/use-worker/proxy";
+const $$worker_proxy = /*#__PURE__*/ createWorkerProxy(()=>new Worker(new URL("./input.js?__next_use_worker_entry__", import.meta.url)));
+const $$worker_export_0 = /*#__PURE__*/ $$worker_proxy("add");
+const $$worker_export_1 = /*#__PURE__*/ $$worker_proxy("multiply");
+const $$worker_export_2 = /*#__PURE__*/ $$worker_proxy("renamedSubtract");
+const $$worker_export_3 = /*#__PURE__*/ $$worker_proxy("default");
+const $$worker_export_4 = /*#__PURE__*/ $$worker_proxy("nestedMethod");
+export { $$worker_export_0 as add, $$worker_export_1 as multiply, $$worker_export_2 as renamedSubtract, $$worker_export_3 as default, $$worker_export_4 as nestedMethod };
+const $$worker_hot = import.meta.webpackHot || import.meta.turbopackHot;
+if ($$worker_hot) $$worker_hot.dispose(()=>$$worker_proxy.terminate(), "content-hash");

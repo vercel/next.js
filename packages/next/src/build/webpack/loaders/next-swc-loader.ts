@@ -81,7 +81,7 @@ export interface SWCLoaderOptions {
 // these are exact code conditions checked
 // for to force transpiling a `node_module`
 const FORCE_TRANSPILE_CONDITIONS =
-  /next\/font|next\/dynamic|use server|use client|use cache/
+  /next\/font|next\/dynamic|use server|use client|use cache|use worker/
 // same as above, but including `import(...)`.
 // (note the optional whitespace: `import  (...)` is also syntactically valid)
 const FORCE_TRANSPILE_CONDITIONS_WITH_IMPORT = new RegExp(
@@ -172,6 +172,7 @@ async function loaderTransform(
     taintEnabled: nextConfig.experimental?.taint,
     trackDynamicImports,
     pageExtensions: nextConfig.pageExtensions,
+    resourceQuery: this.resourceQuery,
   })
 
   const programmaticOptions = {

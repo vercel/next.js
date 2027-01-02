@@ -424,6 +424,7 @@ export function getLoaderSWCOptions({
   taintEnabled,
   trackDynamicImports,
   pageExtensions,
+  resourceQuery,
 }: {
   filename: string
   development: boolean
@@ -455,6 +456,7 @@ export function getLoaderSWCOptions({
   taintEnabled?: boolean
   trackDynamicImports?: boolean
   pageExtensions?: string[]
+  resourceQuery?: string
 }) {
   let baseOptions: any = getBaseSWCOptions({
     filename,
@@ -483,6 +485,14 @@ export function getLoaderSWCOptions({
   baseOptions.fontLoaders = {
     fontLoaders: ['next/font/local', 'next/font/google'],
     relativeFilePathFromRoot,
+  }
+  // The `"use worker"` directive. Functions only move to a Web Worker in the
+  // browser. The query tells the variants of a module that uses the directive
+  // apart: what the main thread imports, and what the worker evaluates.
+  baseOptions.useWorker = {
+    isClient: !isServer,
+    isDevelopment: development,
+    resourceQuery: resourceQuery ?? '',
   }
   baseOptions.cjsRequireOptimizer = {
     packages: {

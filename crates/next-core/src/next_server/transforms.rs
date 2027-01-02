@@ -15,7 +15,8 @@ use crate::{
         get_next_empty_gsp_rule, get_next_font_transform_rule, get_next_image_rule,
         get_next_lint_transform_rule, get_next_modularize_imports_rule,
         get_next_pages_transforms_rule, get_next_track_dynamic_imports_transform_rule,
-        get_server_actions_transform_rule, next_cjs_optimizer::get_next_cjs_optimizer_rule,
+        get_next_use_worker_transform_rule, get_server_actions_transform_rule,
+        next_cjs_optimizer::get_next_cjs_optimizer_rule,
         next_disallow_re_export_all_in_page::get_next_disallow_export_all_in_page_rule,
         next_edge_node_api_assert::next_edge_node_api_assert,
         next_middleware_dynamic_assert::get_middleware_dynamic_assert_rule,
@@ -39,6 +40,9 @@ pub async fn get_next_server_transforms_rules(
 
     let modularize_imports_config = next_config.modularize_imports();
     let mdx_rs: bool = next_config.mdx_rs().await?.is_some();
+
+    // On the server, the functions with the directive run in place.
+    rules.push(get_next_use_worker_transform_rule(mdx_rs, false, false).await?);
 
     if !foreign_code {
         rules.push(get_next_lint_transform_rule(mdx_rs).await?);

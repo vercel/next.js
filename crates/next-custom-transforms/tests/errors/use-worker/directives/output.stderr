@@ -1,0 +1,6 @@
+  x The "use worker" directive can't be combined with "use client" in the same module.
+   ,-[input.js:2:1]
+ 1 | 'use client'
+ 2 | 'use worker'
+   : ^^^^^^^^^^^^
+   `----

@@ -1,0 +1,21 @@
+  x Only async functions can use the "use worker" directive, because calling them from another thread is always asynchronous.
+   ,-[input.js:3:1]
+ 2 |   function notAsync() {
+ 3 |     'use worker'
+   :     ^^^^^^^^^^^^
+ 4 |   }
+   `----
+  x Only async functions can use the "use worker" directive, because calling them from another thread is always asynchronous.
+   ,-[input.js:7:1]
+ 6 |   const arrow = () => {
+ 7 |     'use worker'
+   :     ^^^^^^^^^^^^
+ 8 |   }
+   `----
+  x The "use worker" directive is not supported in methods. Use a function declaration, a function expression or an arrow function.
+    ,-[input.js:12:1]
+ 11 |     async method() {
+ 12 |       'use worker'
+    :       ^^^^^^^^^^^^
+ 13 |     },
+    `----
