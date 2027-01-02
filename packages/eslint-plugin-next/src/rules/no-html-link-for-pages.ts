@@ -10,6 +10,7 @@ import {
 import type { Rule, SourceCode } from 'eslint'
 
 import {
+  DEFAULT_PAGE_EXTENSIONS,
   getUrlFromPagesDirectories,
   normalizeURL,
   execOnce,
@@ -127,6 +128,32 @@ export default defineRule({
               type: 'string',
             },
           },
+          {
+            type: 'object',
+            properties: {
+              pagesDirectory: {
+                oneOf: [
+                  {
+                    type: 'string',
+                  },
+                  {
+                    type: 'array',
+                    uniqueItems: true,
+                    items: {
+                      type: 'string',
+                    },
+                  },
+                ],
+              },
+              pageExtensions: {
+                type: 'array',
+                items: {
+                  type: 'string',
+                },
+              },
+            },
+            additionalProperties: false,
+          },
         ],
       },
     ],
@@ -136,8 +163,26 @@ export default defineRule({
    * Creates an ESLint rule listener.
    */
   create(context) {
-    const ruleOptions: (string | string[])[] = context.options
-    const [customPagesDirectory] = ruleOptions
+    const ruleOptions: (string | string[] | Record<string, unknown>)[] =
+      context.options
+    const firstOption = ruleOptions[0]
+
+    let customPagesDirectory: string | string[] | undefined
+    let pageExtensions: string[] = [...DEFAULT_PAGE_EXTENSIONS]
+
+    if (firstOption !== undefined) {
+      if (typeof firstOption === 'string' || Array.isArray(firstOption)) {
+        customPagesDirectory = firstOption
+      } else if (firstOption && typeof firstOption === 'object') {
+        customPagesDirectory = firstOption.pagesDirectory as
+          | string
+          | string[]
+          | undefined
+        if (Array.isArray(firstOption.pageExtensions)) {
+          pageExtensions = firstOption.pageExtensions
+        }
+      }
+    }
 
     const rootDirs = getRootDirs(context)
 
@@ -174,8 +219,16 @@ export default defineRule({
       return {}
     }
 
-    const pageUrls = cachedGetUrlFromPagesDirectories('/', foundPagesDirs)
-    const appDirUrls = cachedGetUrlFromAppDirectory('/', foundAppDirs)
+    const pageUrls = cachedGetUrlFromPagesDirectories(
+      '/',
+      foundPagesDirs,
+      pageExtensions
+    )
+    const appDirUrls = cachedGetUrlFromAppDirectory(
+      '/',
+      foundAppDirs,
+      pageExtensions
+    )
     const allUrlRegex = [...pageUrls, ...appDirUrls]
 
     return {
