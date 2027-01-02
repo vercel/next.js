@@ -511,7 +511,8 @@ export async function handleLog(
   entries: ServerLogEntry[],
   ctx: MappingContext,
   distDir: string,
-  config: BrowserLogConfig
+  config: BrowserLogConfig,
+  checkId?: string
 ): Promise<void> {
   // Determine the source based on the context
   const isServerLog = ctx.isServer || ctx.isEdgeServer
@@ -535,7 +536,7 @@ export async function handleLog(
         if (isServerLog) {
           fileLogger.logServer(entry.method.toUpperCase(), message)
         } else {
-          fileLogger.logBrowser(entry.method.toUpperCase(), message)
+          fileLogger.logBrowser(entry.method.toUpperCase(), message, checkId)
         }
       } catch {
         // noop
@@ -703,6 +704,7 @@ export async function handleLog(
 // the data is used later when we need to get sourcemaps for error stacks
 export async function receiveBrowserLogsWebpack(opts: {
   entries: ServerLogEntry[]
+  checkId?: string
   router: 'app' | 'pages'
   sourceType?: 'server' | 'edge-server'
   clientStats: () => any
@@ -738,11 +740,12 @@ export async function receiveBrowserLogsWebpack(opts: {
     rootDirectory,
   }
 
-  await handleLog(entries, ctx, distDir, opts.config)
+  await handleLog(entries, ctx, distDir, opts.config, opts.checkId)
 }
 
 export async function receiveBrowserLogsTurbopack(opts: {
   entries: ServerLogEntry[]
+  checkId?: string
   router: 'app' | 'pages'
   sourceType?: 'server' | 'edge-server'
   project: Project
@@ -765,5 +768,5 @@ export async function receiveBrowserLogsTurbopack(opts: {
     isAppDirectory,
   }
 
-  await handleLog(entries, ctx, distDir, opts.config)
+  await handleLog(entries, ctx, distDir, opts.config, opts.checkId)
 }

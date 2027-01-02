@@ -1,0 +1,55 @@
+---
+title: agentVerification
+description: Tell AI coding agents to verify changes with next check on the development server.
+version: experimental
+related:
+  links:
+    - app/guides/ai-agents
+    - app/api-reference/cli/next
+    - app/api-reference/config/next-config-js/agentRules
+---
+
+The `experimental.agentVerification` option controls whether Next.js tells AI coding agents to verify a change with [`next check route`](/docs/app/api-reference/cli/next#next-check-options) on the development server, and to run `next build` once when they finish. It is disabled by default. The `next check` command works whether or not the option is set.
+
+```ts filename="next.config.ts" switcher highlight={5}
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  experimental: {
+    agentVerification: true,
+  },
+}
+
+export default nextConfig
+```
+
+```js filename="next.config.js" switcher highlight={4}
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  experimental: {
+    agentVerification: true,
+  },
+}
+
+module.exports = nextConfig
+```
+
+## Generated agent instructions
+
+When `experimental.agentVerification` is enabled, `next dev` creates or updates this managed block in `AGENTS.md`:
+
+```md filename="AGENTS.md"
+<!-- BEGIN:nextjs-agent-verification -->
+
+## Verify changes on the dev server
+
+To verify a change, run `next check route` with the paths it affects, such as `next check route /dashboard /settings`. It checks them on the dev server, so run `next build` once before you finish, not after each change.
+
+<!-- END:nextjs-agent-verification -->
+```
+
+Next.js updates only the content between the markers and preserves the rest of the file. Setting the option to `false`, or removing it, removes the block the next time `next dev` starts.
+
+## Build reminder
+
+When the option is enabled and a coding agent runs `next build`, the build ends with one line saying that a build is not needed to test each change, naming `next check`, and saying that interactions can be tested on `next dev`. The line is not printed for a person or in CI.

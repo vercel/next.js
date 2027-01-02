@@ -19,6 +19,7 @@
  *   combined with global errors → formatted output.
  */
 import { inspect } from 'util'
+import z from 'next/dist/compiled/zod'
 import isError from '../../../lib/is-error'
 import type { McpServer } from 'next/dist/compiled/@modelcontextprotocol/sdk/server/mcp'
 import type { OverlayState } from '../../../next-devtools/dev-overlay/shared'
@@ -36,6 +37,8 @@ import {
 import {
   NextInstanceErrorState,
   getServerRuntimeErrors,
+  getDevValidationStatus,
+  type DevValidationStatus,
 } from './next-instance-error-state'
 import { mcpTelemetryTracker } from '../mcp-telemetry-tracker'
 
@@ -52,6 +55,7 @@ interface FormattedServerError {
   stack: string | null
   timestamp: string
   route: string | null
+  requestId?: string
 }
 
 interface GetErrorsOutput extends FormattedErrorsOutput {
@@ -61,7 +65,15 @@ interface GetErrorsOutput extends FormattedErrorsOutput {
   error?: string
   buildErrors: FormattedBuildError[]
   serverErrors: FormattedServerError[]
+  validation?: Record<string, DevValidationStatus>
+  /**
+   * The connected pages whose document has finished loading, as path, search
+   * and hash. Absent when no page reported it.
+   */
+  loadedPages?: string[]
 }
+
+type PageErrorState = { errorState: OverlayState | null; loaded?: boolean }
 
 async function getBuildErrors(
   getCompilationErrors: () => Promise<unknown[]>
@@ -94,7 +106,7 @@ function formatValue(value: unknown): string {
 
 function getServerErrors(): FormattedServerError[] {
   return getServerRuntimeErrors().map(
-    ({ error, timestamp, route, formattedStack }) => {
+    ({ error, timestamp, route, formattedStack, requestId }) => {
       // `isError` also matches errors created in another realm (e.g. the edge
       // runtime sandbox), which fail an `instanceof Error` check.
       if (isError(error)) {
@@ -114,6 +126,7 @@ function getServerErrors(): FormattedServerError[] {
           stack,
           timestamp: new Date(timestamp).toISOString(),
           route,
+          requestId,
         }
       }
       return {
@@ -122,6 +135,7 @@ function getServerErrors(): FormattedServerError[] {
         stack: null,
         timestamp: new Date(timestamp).toISOString(),
         route,
+        requestId,
       }
     }
   )
@@ -138,16 +152,38 @@ export function registerGetErrorsTool(
     {
       description:
         'Get build errors of compiled routes, up to 20 server errors since the last code change (including Cache Components validation errors) with the route they came from, and warnings from loading next.config. Includes dev overlay errors for pages open in a browser.',
-      inputSchema: {},
+      inputSchema: {
+        scope: z.enum(['server', 'validation']).optional(),
+        validationRequestIds: z
+          .array(z.string().regex(/^[0-9a-f]{1,8}$/))
+          .optional(),
+      },
     },
-    async (_request) => {
+    async ({ validationRequestIds, scope }) => {
       // Track telemetry
       mcpTelemetryTracker.recordToolCall('mcp/get_errors')
 
       try {
+        const readValidation = () =>
+          Object.fromEntries(
+            (validationRequestIds ?? []).flatMap((id) => {
+              const status = getDevValidationStatus(id)
+              return status === undefined ? [] : [[id, status] as const]
+            })
+          )
+        if (scope === 'validation') {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({ validation: readValidation() }),
+              },
+            ],
+          }
+        }
         const browserConnected = getActiveConnectionCount() > 0
         const notes: string[] = []
-        const [buildErrors, routesErrorState] = await Promise.all([
+        const [buildErrors, pages] = await Promise.all([
           getBuildErrors(getCompilationErrors).catch((error: unknown) => {
             // Still report the other errors.
             notes.push(
@@ -157,7 +193,7 @@ export function registerGetErrorsTool(
             )
             return []
           }),
-          browserConnected
+          browserConnected && scope !== 'server'
             ? getRoutesErrorState(
                 sendHmrMessage,
                 getActiveConnectionCount,
@@ -169,10 +205,11 @@ export function registerGetErrorsTool(
                     error instanceof Error ? error.message : formatValue(error)
                   } Errors from their dev overlay are not included.`
                 )
-                return new Map<string, OverlayState>()
+                return NO_PAGES
               })
-            : new Map<string, OverlayState>(),
+            : NO_PAGES,
         ])
+        const { routesErrorState, loadedPages } = pages
 
         const { configErrors, sessionErrors } = await formatErrors(
           routesErrorState,
@@ -182,11 +219,15 @@ export function registerGetErrorsTool(
         const output: GetErrorsOutput = {
           browserConnected,
           ...(notes.length > 0 ? { note: notes.join(' ') } : {}),
-          ...(browserConnected ? {} : { error: NO_BROWSER_CONNECTED_ERROR }),
+          ...(browserConnected || scope
+            ? {}
+            : { error: NO_BROWSER_CONNECTED_ERROR }),
           configErrors,
           buildErrors,
           serverErrors: getServerErrors(),
           sessionErrors,
+          ...(loadedPages && { loadedPages }),
+          ...(validationRequestIds && { validation: readValidation() }),
         }
 
         return {
@@ -217,9 +258,12 @@ async function getRoutesErrorState(
   sendHmrMessage: (message: HmrMessageSentToBrowser) => void,
   getActiveConnectionCount: () => number,
   notes: string[]
-): Promise<Map<string, OverlayState>> {
+): Promise<{
+  routesErrorState: Map<string, OverlayState>
+  loadedPages?: string[]
+}> {
   const { responses, expectedCount } =
-    await createBrowserRequest<OverlayState | null>(
+    await createBrowserRequest<PageErrorState>(
       HMR_MESSAGE_SENT_TO_BROWSER.REQUEST_CURRENT_ERROR_STATE,
       sendHmrMessage,
       getActiveConnectionCount,
@@ -236,12 +280,33 @@ async function getRoutesErrorState(
   // The error state for each route
   // key is the route path, value is the error state
   const routesErrorState = new Map<string, OverlayState>()
+  let loadedPages: string[] | undefined
   for (const response of responses) {
-    if (response.data) {
-      routesErrorState.set(response.url, response.data)
+    const { errorState, loaded } = response.data
+    if (errorState) {
+      routesErrorState.set(response.url, errorState)
+    }
+    // A page of an older client does not say.
+    if (loaded !== undefined) {
+      loadedPages ??= []
+      if (loaded) loadedPages.push(displayUrl(response.url))
     }
   }
-  return routesErrorState
+  return { routesErrorState, loadedPages }
+}
+
+const NO_PAGES: Awaited<ReturnType<typeof getRoutesErrorState>> = {
+  routesErrorState: new Map(),
+}
+
+/** The same form as a session error's `url`. */
+function displayUrl(url: string): string {
+  try {
+    const { pathname, search, hash } = new URL(url)
+    return pathname + search + hash
+  } catch {
+    return url
+  }
 }
 
 // Browser will first receive an HMR message from server to send back its error state.
@@ -250,11 +315,12 @@ async function getRoutesErrorState(
 export function handleErrorStateResponse(
   requestId: string,
   errorState: OverlayState | null,
-  url: string | undefined
+  url: string | undefined,
+  loaded?: boolean
 ) {
-  handleBrowserPageResponse<OverlayState | null>(
+  handleBrowserPageResponse<PageErrorState>(
     requestId,
-    errorState,
+    { errorState, loaded },
     url || ''
   )
 }

@@ -252,6 +252,12 @@ export async function getGuide(id: string) {
 }
 ```
 
+<AgentsOnly>
+
+> **For coding agents**: This guide reads how each route renders from the `next build` route table. While you are still changing code, [`next check`](/docs/app/api-reference/cli/next#next-check-options) with a route's path reports the same for that route on `next dev`, without a build.
+
+</AgentsOnly>
+
 `next build` currently produces partial prerenders for the store routes and the buying guides:
 
 ```text filename="Terminal"

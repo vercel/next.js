@@ -9,10 +9,13 @@ import {
   removeAgentUpgradeFiles,
   writeAgentUpgradeFiles,
   hasCurrentAgentFeedback,
+  hasCurrentAgentVerification,
   hasCurrentAgentRules,
   removeAgentFeedbackFiles,
+  removeAgentVerificationFiles,
   removeAgentRulesFiles,
   writeAgentFeedbackFiles,
+  writeAgentVerificationFiles,
   writeAgentFiles,
   type AgentFilesResult,
 } from './generate-agent-files'
@@ -146,6 +149,20 @@ export async function syncAgentFeedbackForDev(
   if (hasCurrentAgentFeedback(dir)) return null
 
   return writeAgentFeedbackFiles(dir)
+}
+
+/**
+ * Keep the opt-in verification block in sync with next.config.
+ * Disabling it removes only that managed block.
+ */
+export async function syncAgentVerificationForDev(
+  dir: string,
+  enabled: boolean
+): Promise<AgentFilesResult | null> {
+  if (!enabled) return removeAgentVerificationFiles(dir)
+  if (hasCurrentAgentVerification(dir)) return null
+
+  return writeAgentVerificationFiles(dir)
 }
 
 /**

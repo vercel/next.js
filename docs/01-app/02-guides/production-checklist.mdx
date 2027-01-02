@@ -126,10 +126,17 @@ While building your application, we recommend using the following features to en
 
 ## Before going to production
 
+<AgentsOnly>
+
+> **For coding agents**: While you are still making changes, [`next check`](/docs/app/api-reference/cli/next#next-check-options) on the routes you changed is the faster check. Run `next build` once, after your last change. [Development or a production build](/docs/app/api-reference/cli/next#development-or-a-production-build) lists what each one shows.
+
+</AgentsOnly>
+
 Before going to production, you can run `next build` to build your application locally and catch any build errors, then run `next start` to measure the performance of your application in a production-like environment.
 
 ### Core Web Vitals
 
+- **Layout stability:** Record a cold page load at mobile and desktop widths in the Chrome Performance panel. Use the **Layout shifts** track to see which elements move as fonts, images, or streamed content load.
 - **[Lighthouse](https://developers.google.com/web/tools/lighthouse):** Run lighthouse in incognito to gain a better understanding of how your users will experience your site, and to identify areas for improvement. This is a simulated test and should be paired with looking at field data (such as Core Web Vitals).
 
 <AppOnly>

@@ -577,6 +577,12 @@ export interface ExperimentalConfig {
    */
   agentFeedback?: boolean
   /**
+   * Tells AI coding agents to verify a change with `next check route` on the
+   * dev server and to build once at the end. `next dev` writes a managed
+   * block to AGENTS.md, and `next build` reminds an agent that runs it.
+   */
+  agentVerification?: boolean
+  /**
    * Additional filesystem roots that symlinked dependencies may resolve into.
    * Relative paths are resolved from the current working directory.
    *
@@ -2623,6 +2629,7 @@ export const defaultConfig = Object.freeze({
   deprecated: {} as DeprecatedConfig,
   experimental: {
     agentUpgrade: 'security',
+    agentVerification: false,
     coldCacheBadge: false,
     devValidationWorker: true,
     useSkewCookie: false,
@@ -2820,6 +2827,7 @@ export interface NextConfigRuntime {
     NextConfigComplete['experimental'],
     | 'goRoutes'
     | 'taint'
+    | 'agentVerification'
     | 'serverActions'
     | 'staleTimes'
     | 'dynamicOnHover'
@@ -2893,6 +2901,7 @@ export function getNextConfigRuntime(
 
   const experimental = {
     taint: ex.taint,
+    agentVerification: ex.agentVerification,
     serverActions: ex.serverActions,
     staleTimes: ex.staleTimes,
     dynamicOnHover: ex.dynamicOnHover,

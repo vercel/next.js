@@ -157,11 +157,18 @@ export type DevValidationWorkerError = {
 
 export type DevValidationWorkerResult = {
   chunks: Uint8Array[] | null
+  /** Absent when the pool could not return a validation result. */
+  completed?: boolean
   /**
    * The same errors in plain form, for consumers on the server that have no
    * browser to decode `chunks` in (the MCP `get_errors` tool).
    */
   errors?: DevValidationWorkerError[]
+  /**
+   * The static prerender produced no shell, so the whole page waits for
+   * request time (the MCP `get_route_info` tool reports the page as dynamic).
+   */
+  staticShellIsEmpty?: boolean
   localSpans: LocalSpanBatch | null
 }
 
