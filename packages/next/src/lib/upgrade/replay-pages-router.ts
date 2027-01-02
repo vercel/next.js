@@ -1468,9 +1468,10 @@ function stripComments(node: HtmlNode) {
 }
 
 // Inspect the server response, not the Flight payload. For Cache Components
-// PPR streams, apply only exact React $RC("B:...","S:...") swaps present in
-// the same HTTP response so server-streamed SSR content is verified directly
-// without executing scripts or hiding client-only fetch regressions.
+// PPR streams, apply only exact React $RC/$RR/$RS swaps present in the same
+// HTTP response so server-streamed SSR content (including stylesheet-gated
+// boundaries and nested segments) is verified directly without executing
+// scripts or hiding client-only fetch regressions.
 function serverDocument(body: Buffer, resolveStreaming = false) {
   const raw = body.toString('utf8')
   const doc = parseHtml(raw, {
@@ -1478,17 +1479,50 @@ function serverDocument(body: Buffer, resolveStreaming = false) {
   })
   let streamed = false
   if (resolveStreaming) {
-    const swaps: [string, string][] = []
+    type StreamSwap =
+      | { kind: 'boundary'; boundaryId: string; sourceId: string }
+      | { kind: 'segment'; sourceId: string; placeholderId: string }
+    const swaps: StreamSwap[] = []
     for (const script of doc.querySelectorAll('script')) {
       for (const match of script.textContent.matchAll(
-        /\$RC\("(B:[A-Za-z0-9:_-]+)","(S:[A-Za-z0-9:_-]+)"\)/g
+        /\$(R[CRS])\("([BPS]:[A-Za-z0-9:_-]+)","([BPS]:[A-Za-z0-9:_-]+)"(?:\)|,)/g
       )) {
-        swaps.push([match[1], match[2]])
+        const [, fn, firstId, secondId] = match
+        if (fn === 'RS') {
+          if (firstId.startsWith('S:') && secondId.startsWith('P:')) {
+            swaps.push({
+              kind: 'segment',
+              sourceId: firstId,
+              placeholderId: secondId,
+            })
+          }
+        } else if (firstId.startsWith('B:') && secondId.startsWith('S:')) {
+          swaps.push({
+            kind: 'boundary',
+            boundaryId: firstId,
+            sourceId: secondId,
+          })
+        }
       }
     }
-    for (const [boundaryId, sourceId] of swaps) {
-      const template = doc.querySelector(`template[id="${boundaryId}"]`)
-      const source = doc.querySelector(`div[id="${sourceId}"]`)
+    for (const swap of swaps) {
+      if (swap.kind === 'segment') {
+        const source = doc.querySelector(`[id="${swap.sourceId}"]`)
+        const placeholder = doc.querySelector(`[id="${swap.placeholderId}"]`)
+        if (!source || !placeholder || !placeholder.parentNode) continue
+        const parent = placeholder.parentNode
+        const start = parent.childNodes.indexOf(placeholder)
+        if (start < 0) continue
+        source.remove()
+        source.removeAttribute('hidden')
+        const replacement = source.childNodes
+        for (const child of replacement) child.parentNode = parent
+        parent.childNodes.splice(start, 1, ...replacement)
+        streamed = true
+        continue
+      }
+      const template = doc.querySelector(`template[id="${swap.boundaryId}"]`)
+      const source = doc.querySelector(`[id="${swap.sourceId}"]`)
       if (!template || !source || !template.parentNode) continue
       const parent = template.parentNode
       const start = parent.childNodes.indexOf(template)
@@ -1505,6 +1539,7 @@ function serverDocument(body: Buffer, resolveStreaming = false) {
           } else if (
             marker === '$' ||
             marker === '$?' ||
+            marker === '$~' ||
             marker === '$!' ||
             marker === '&'
           ) {

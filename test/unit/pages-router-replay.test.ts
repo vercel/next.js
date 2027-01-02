@@ -262,15 +262,22 @@ describe('Pages Router production replay', () => {
       const revision = published ? 'rev-2 &amp; done' : 'rev-1 &amp; ready'
       if (
         regression === 'rich-streamed' ||
-        regression === 'rich-streamed-wrong'
+        regression === 'rich-streamed-wrong' ||
+        regression === 'rich-streamed-styles'
       ) {
         const chapter =
           regression === 'rich-streamed-wrong'
             ? 'Chapter 1 &lt; 3'
             : 'Chapter 1 &lt; 2'
-        res.end(
-          `<!DOCTYPE html><html><head><title>Books &amp; Notes &#x2014; O&#39;Reilly</title><meta name="description" content="Tom &amp; Jerry&#39;s list"><link rel="canonical" href="/rich"></head><body><main><section class="card"><h1>Books &amp; Notes</h1><!--$?--><template id="B:0"></template><!--$--><p>Loading</p><!--/$--><!--/$--></section><!--$?--><template id="B:1"></template><p>Loading rev</p><!--/$--></main><div hidden id="S:0"><p>${chapter}</p></div><div hidden id="S:1"><output id="rev" data-kind="live-v1">${revision}</output></div><script>if (1 < 2 && 3 > 1) { $RC("B:0","S:0"); $RC("B:1","S:1") }</script></body></html>`
-        )
+        if (regression === 'rich-streamed-styles') {
+          res.end(
+            `<!DOCTYPE html><html><head><title>Books &amp; Notes &#x2014; O&#39;Reilly</title><meta name="description" content="Tom &amp; Jerry&#39;s list"><link rel="canonical" href="/rich"></head><body><main><section class="card"><h1>Books &amp; Notes</h1><!--$?--><template id="B:0"></template><p>Loading</p><!--/$--></section><!--$?--><template id="B:1"></template><p>Loading rev</p><!--/$--></main><div hidden id="S:0"><template id="P:0"></template></div><div hidden id="S:2"><p>${chapter}</p></div><div hidden id="S:1"><output id="rev" data-kind="live-v1">${revision}</output></div><script>$RR("B:0","S:0",[["/_next/static/css/card.css","next"]]);$RS("S:2","P:0");$RR("B:1","S:1",[["/_next/static/css/rev.css","next"]])</script></body></html>`
+          )
+        } else {
+          res.end(
+            `<!DOCTYPE html><html><head><title>Books &amp; Notes &#x2014; O&#39;Reilly</title><meta name="description" content="Tom &amp; Jerry&#39;s list"><link rel="canonical" href="/rich"></head><body><main><section class="card"><h1>Books &amp; Notes</h1><!--$?--><template id="B:0"></template><!--$--><p>Loading</p><!--/$--><!--/$--></section><!--$?--><template id="B:1"></template><p>Loading rev</p><!--/$--></main><div hidden id="S:0"><p>${chapter}</p></div><div hidden id="S:1"><output id="rev" data-kind="live-v1">${revision}</output></div><script>if (1 < 2 && 3 > 1) { $RC("B:0","S:0"); $RC("B:1","S:1") }</script></body></html>`
+          )
+        }
       } else {
         res.end(
           `<!DOCTYPE html><html><head><title>Books &amp; Notes &#x2014; O&#39;Reilly</title><meta name="description" content="Tom &amp; Jerry&#39;s list"><link rel="canonical" href="/rich"></head><body><main><section class="card"><h1>Books &amp; Notes</h1><p>Chapter 1 &lt; 2</p></section><output id="rev" data-kind="live-v1">${revision}</output></main></body></html>`
@@ -1658,6 +1665,19 @@ describe('Pages Router production replay', () => {
     expect(verify.code).toBe(0)
     expect(
       JSON.parse(verify.output.slice(verify.output.indexOf('{')))
+    ).toMatchObject({
+      pagesVerified: true,
+      scopeVerified: true,
+      fullMigration: true,
+      changes: [],
+      freshnessChecks: 4,
+    })
+    published = false
+    regression = 'rich-streamed-styles'
+    const verifyStyles = await run('--verify', port)
+    expect(verifyStyles.code).toBe(0)
+    expect(
+      JSON.parse(verifyStyles.output.slice(verifyStyles.output.indexOf('{')))
     ).toMatchObject({
       pagesVerified: true,
       scopeVerified: true,
