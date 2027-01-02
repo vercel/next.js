@@ -544,6 +544,114 @@ function createNotFoundLoaderTree(loaderTree: LoaderTree): LoaderTree {
   ]
 }
 
+function hasNonChildrenParallelRoute(loaderTree: LoaderTree): boolean {
+  const [, parallelRoutes] = loaderTree
+  for (const [key, child] of parallelRoutes) {
+    if (key !== 'children' || hasNonChildrenParallelRoute(child)) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Returns candidate LoaderTrees for statically server-rendering a `not-found`
+ * boundary inside its layout hierarchy, ordered from deepest boundary to root.
+ *
+ * Each candidate replaces the boundary's `children` subtree with a canonical
+ * `_not-found` -> `__PAGE__` leaf so client navigations away from the rendered
+ * 404 (including `<Link href="/">`) see a distinct leaf segment and preserve
+ * shared layouts.
+ *
+ * Routes with non-`children` parallel slots return no candidates so sibling
+ * slot content from the original Flight stream is preserved by the recovery
+ * shell.
+ */
+function buildNotFoundBoundaryLoaderTrees(
+  loaderTree: LoaderTree
+): LoaderTree[] {
+  if (hasNonChildrenParallelRoute(loaderTree)) {
+    return []
+  }
+
+  const path: LoaderTree[] = []
+  let current: LoaderTree | undefined = loaderTree
+  while (current) {
+    path.push(current)
+    const parallelRoutes: LoaderTree[1] = current[1]
+    const childrenEntry = parallelRoutes.find(([key]) => key === 'children')
+    current = childrenEntry?.[1]
+  }
+
+  const candidates: LoaderTree[] = []
+  for (let i = path.length - 1; i >= 0; i--) {
+    const [boundarySegment, , boundaryModules] = path[i]
+    if (boundarySegment === PAGE_SEGMENT_KEY) {
+      continue
+    }
+    const notFoundModule = boundaryModules['not-found']
+    if (!notFoundModule) {
+      continue
+    }
+
+    // Only consider boundaries enclosed by a layout so the rendered document
+    // includes `<html>` and `<body>`.
+    let hasLayoutAtOrAbove = false
+    for (let j = 0; j <= i; j++) {
+      if (path[j][2].layout) {
+        hasLayoutAtOrAbove = true
+        break
+      }
+    }
+    if (!hasLayoutAtOrAbove) {
+      continue
+    }
+
+    let subtree: LoaderTree = [
+      '_not-found',
+      [
+        [
+          'children',
+          [
+            PAGE_SEGMENT_KEY,
+            [],
+            {
+              page: notFoundModule,
+            },
+            null,
+          ],
+        ],
+      ],
+      {},
+      null,
+    ]
+
+    for (let j = i; j >= 0; j--) {
+      const [segment, , modules, staticSiblings] = path[j]
+      const {
+        page: _page,
+        defaultPage: _defaultPage,
+        loading: _loading,
+        'global-not-found': _globalNotFound,
+        'not-found': segmentNotFound,
+        ...restModules
+      } = modules
+      const cleanedModules: LoaderTree[2] =
+        j === i ? { ...restModules, 'not-found': segmentNotFound } : restModules
+      subtree = [
+        segment,
+        [['children', subtree]],
+        cleanedModules,
+        staticSiblings,
+      ]
+    }
+
+    candidates.push(subtree)
+  }
+
+  return candidates
+}
+
 /**
  * Returns a function that parses the dynamic segment and return the associated value.
  */
@@ -10635,6 +10743,492 @@ async function prerenderToStream(
       const originalCollectedStale = selectStaleTime(
         originalPrerenderStore.stale
       )
+
+      // When a concrete route statically invokes `notFound()` under Cache
+      // Components, try to statically prerender the nearest `not-found`
+      // boundary inside its layout hierarchy so the initial 404 HTML includes
+      // `<html lang/dir>`, metadata, stylesheets, and visible recovery UI for
+      // no-JS visitors and crawlers. If the boundary is dynamic, postpones, or
+      // fails to produce a complete static document, fall back to the generic
+      // recovery shell below.
+      if (
+        errorType === 'not-found' &&
+        !originalFlightPrerenderResultIsDynamic &&
+        fallbackRouteParams === null
+      ) {
+        const notFoundCandidates = buildNotFoundBoundaryLoaderTrees(tree)
+        for (const candidateTree of notFoundCandidates) {
+          const prevInvalidDynamicUsageError =
+            workStore.invalidDynamicUsageError
+          const notFoundServerReactController = new AbortController()
+          const notFoundServerRenderController = new AbortController()
+          const notFoundVaryParamsAccumulator =
+            createResponseVaryParamsAccumulator()
+          const notFoundStageController = new StagedRenderingController({
+            abortSignal: notFoundServerRenderController.signal,
+            abandonController: null,
+            syncIO: SyncIOMode.AllowedInDynamic,
+            finalStage: RenderStage.NavigationStatic,
+          })
+          const notFoundPrerenderDataTracking = createPrerenderDataTracking()
+          const notFoundServerPayloadStore: PrerenderStoreModernServer = {
+            type: 'prerender',
+            phase: 'render',
+            rootParams,
+            fallbackRouteParams: null,
+            implicitTags,
+            renderSignal: notFoundServerRenderController.signal,
+            controller: new AbortController(),
+            stagedRendering: notFoundStageController,
+            cacheSignal: null,
+            dynamicTracking: null,
+            revalidate: INFINITE_CACHE,
+            expire: INFINITE_CACHE,
+            stale: INFINITE_CACHE,
+            tags: [...implicitTags.tags],
+            resumeDataCache: originalResumeDataCache,
+            hmrRefreshHash: undefined,
+            varyParamsAccumulator: notFoundVaryParamsAccumulator,
+            ensureStaticLevel: null,
+            prerenderDataTracking: notFoundPrerenderDataTracking,
+            isFallbackUpgradeable: renderOpts.isFallbackUpgradeable === true,
+          }
+
+          let notFoundServerResult: ReactServerPrerenderResult | null = null
+          try {
+            const notFoundStageByteLengthsDeferred =
+              createPromiseWithResolvers<Array<number>>()
+            const notFoundServerPayload = await workUnitAsyncStorage.run(
+              notFoundServerPayloadStore,
+              getRSCPayload,
+              candidateTree,
+              ctx,
+              {
+                is404: true,
+                isPrerendering: true,
+                stageByteLengthsPromise:
+                  notFoundStageByteLengthsDeferred.promise,
+              }
+            )
+            const notFoundStaleTimeIterable = new StaleTimeIterable()
+            notFoundServerPayload.s = notFoundStaleTimeIterable
+            notFoundServerPayload.u =
+              notFoundPrerenderDataTracking.runtimeDataAccessed.promise
+
+            const notFoundServerDynamicTracking = createDynamicTrackingState(
+              isDebugDynamicAccesses
+            )
+            let notFoundResultIsPartial = false
+            let notFoundServerError: unknown = null
+
+            const notFoundServerPrerenderStore: PrerenderStoreModernServer = {
+              type: 'prerender',
+              phase: 'render',
+              rootParams,
+              fallbackRouteParams: null,
+              implicitTags,
+              renderSignal: notFoundServerRenderController.signal,
+              controller: notFoundServerReactController,
+              stagedRendering: notFoundStageController,
+              cacheSignal: null,
+              dynamicTracking: notFoundServerDynamicTracking,
+              revalidate: INFINITE_CACHE,
+              expire: INFINITE_CACHE,
+              stale: INFINITE_CACHE,
+              tags: [...implicitTags.tags],
+              resumeDataCache: originalResumeDataCache,
+              hmrRefreshHash: undefined,
+              varyParamsAccumulator: notFoundVaryParamsAccumulator,
+              ensureStaticLevel: null,
+              prerenderDataTracking: notFoundPrerenderDataTracking,
+              isFallbackUpgradeable: renderOpts.isFallbackUpgradeable === true,
+            }
+
+            trackStaleTime(
+              notFoundServerPrerenderStore,
+              notFoundStaleTimeIterable,
+              selectStaleTime
+            )
+
+            const notFoundStreamState = createStreamPendingState()
+            const notFoundCollectedChunks =
+              createPrerenderChunksAccumulator(false)
+            const notFoundCollectedChunksByStage =
+              createStageChunksAccumulator()
+            const collectNotFoundChunk = (chunk: Uint8Array) => {
+              collectPrerenderChunk(
+                notFoundCollectedChunks,
+                notFoundServerReactController.signal,
+                chunk
+              )
+              collectStageChunk(
+                notFoundCollectedChunksByStage,
+                notFoundStageController.currentStage,
+                chunk
+              )
+            }
+            const checkNotFoundUnexpectedAbort = (): boolean => {
+              if (notFoundServerReactController.signal.aborted) {
+                notFoundResultIsPartial = true
+                return true
+              }
+              return false
+            }
+
+            await runInSequentialTasks(
+              async () => {
+                notFoundStageController.advanceStage(RenderStage.ShellStatic)
+
+                const stream = workUnitAsyncStorage.run(
+                  notFoundServerPrerenderStore,
+                  ComponentMod.renderToReadableStream,
+                  notFoundServerPayload,
+                  clientModules,
+                  {
+                    filterStackFrame,
+                    onError: (rscError: unknown) => {
+                      if (!notFoundServerReactController.signal.aborted) {
+                        notFoundServerError ??= rscError
+                      }
+                      return getDigestForWellKnownError(rscError)
+                    },
+                    signal: notFoundServerReactController.signal,
+                  }
+                )
+
+                notFoundServerReactController.signal.addEventListener(
+                  'abort',
+                  () => {
+                    notFoundServerRenderController.abort()
+                  },
+                  { once: true }
+                )
+
+                await iterateStreamingPrerenderChunks(
+                  stream,
+                  notFoundServerReactController.signal,
+                  collectNotFoundChunk,
+                  notFoundStreamState,
+                  false
+                )
+              },
+              () => {
+                if (checkNotFoundUnexpectedAbort()) return
+                notFoundStageController.advanceStage(RenderStage.PrefetchStatic)
+              },
+              () => {
+                if (checkNotFoundUnexpectedAbort()) return
+                notFoundStageController.advanceStage(
+                  RenderStage.NavigationStatic
+                )
+              },
+              () => {
+                if (checkNotFoundUnexpectedAbort()) return
+                const stageByteLengths: Array<number> = []
+                if (
+                  notFoundCollectedChunksByStage[RenderStage.NavigationStatic]
+                    .length >
+                  notFoundCollectedChunksByStage[RenderStage.ShellStatic].length
+                ) {
+                  stageByteLengths.push(
+                    getTotalByteLength(
+                      notFoundCollectedChunksByStage[RenderStage.ShellStatic]
+                    )
+                  )
+                  if (
+                    notFoundCollectedChunksByStage[RenderStage.NavigationStatic]
+                      .length >
+                    notFoundCollectedChunksByStage[RenderStage.PrefetchStatic]
+                      .length
+                  ) {
+                    stageByteLengths.push(
+                      getTotalByteLength(
+                        notFoundCollectedChunksByStage[
+                          RenderStage.PrefetchStatic
+                        ]
+                      )
+                    )
+                  }
+                }
+                notFoundStaleTimeIterable.close()
+                finishPrerenderDataTracking(notFoundPrerenderDataTracking)
+                finishAccumulatingVaryParams(notFoundVaryParamsAccumulator)
+                notFoundStageByteLengthsDeferred.resolve(stageByteLengths)
+              },
+              () => {
+                if (checkNotFoundUnexpectedAbort()) return
+                if (notFoundStreamState.isPending) {
+                  notFoundResultIsPartial = true
+                }
+                workUnitAsyncStorage.run(
+                  notFoundServerPrerenderStore,
+                  notFoundServerReactController.abort.bind(
+                    notFoundServerReactController
+                  )
+                )
+              }
+            )
+
+            if (notFoundServerError !== null) {
+              workStore.invalidDynamicUsageError = prevInvalidDynamicUsageError
+              if (isHTTPAccessFallbackError(notFoundServerError)) {
+                // A layout below a higher boundary threw `notFound()`. Try the
+                // next enclosing boundary.
+                continue
+              }
+              break
+            }
+
+            if (
+              notFoundResultIsPartial ||
+              notFoundServerDynamicTracking.syncDynamicErrorWithStack !== null
+            ) {
+              workStore.invalidDynamicUsageError = prevInvalidDynamicUsageError
+              // This boundary is dynamic; keep the existing recovery shell
+              // rather than escalating to a different boundary.
+              break
+            }
+
+            notFoundServerResult = new ReactServerPrerenderResult(
+              notFoundCollectedChunks.prerenderChunks
+            )
+
+            const {
+              ServerInsertedHTMLProvider: NotFoundServerInsertedHTMLProvider,
+              renderServerInsertedHTML: notFoundRenderServerInsertedHTML,
+            } = createServerInsertedHTML()
+            const notFoundClientReactController = new AbortController()
+            const notFoundClientRenderController = new AbortController()
+            const notFoundClientDynamicTracking = createDynamicTrackingState(
+              isDebugDynamicAccesses
+            )
+            const notFoundDynamicValidation = createDynamicValidationState()
+            let notFoundClientError: unknown = null
+            const bufferedHeaders: Array<[string, string]> = []
+            const notFoundClientOnHeaders = createOnHeadersCallback(
+              (name, value) => {
+                bufferedHeaders.push([name, value])
+              }
+            )
+
+            const notFoundClientPrerenderStore: PrerenderStore = {
+              type: 'prerender-client',
+              phase: 'render',
+              rootParams,
+              fallbackRouteParams: null,
+              implicitTags,
+              renderSignal: notFoundClientRenderController.signal,
+              controller: notFoundClientReactController,
+              cacheSignal: null,
+              dynamicTracking: notFoundClientDynamicTracking,
+              revalidate: notFoundServerPrerenderStore.revalidate,
+              expire: notFoundServerPrerenderStore.expire,
+              stale: notFoundServerPrerenderStore.stale,
+              tags: [
+                ...(notFoundServerPrerenderStore.tags || implicitTags.tags),
+              ],
+              resumeDataCache: originalResumeDataCache,
+              hmrRefreshHash: undefined,
+              varyParamsAccumulator: null,
+            }
+
+            const {
+              prelude: unprocessedNotFoundPrelude,
+              postponed: notFoundPostponed,
+            } = await runInSequentialTasks(
+              () => {
+                const pendingNotFoundHtmlResult = workUnitAsyncStorage.run(
+                  notFoundClientPrerenderStore,
+                  getClientPrerender,
+                  // eslint-disable-next-line @next/internal/no-ambiguous-jsx
+                  <App
+                    reactServerStream={notFoundServerResult!.asUnclosingStream()}
+                    reactDebugStream={undefined}
+                    debugEndTime={undefined}
+                    preinitScripts={preinitScripts}
+                    ServerInsertedHTMLProvider={
+                      NotFoundServerInsertedHTMLProvider
+                    }
+                    nonce={nonce}
+                    images={ctx.renderOpts.images}
+                  />,
+                  {
+                    signal: notFoundClientReactController.signal,
+                    onError: (clientError: unknown, errorInfo: ErrorInfo) => {
+                      if (
+                        isPrerenderInterruptedError(clientError) ||
+                        notFoundClientReactController.signal.aborted
+                      ) {
+                        const componentStack = errorInfo.componentStack
+                        if (typeof componentStack === 'string') {
+                          trackAllowedDynamicAccess(
+                            clientError,
+                            workStore,
+                            componentStack,
+                            notFoundDynamicValidation,
+                            notFoundClientDynamicTracking
+                          )
+                        }
+                        return
+                      }
+                      notFoundClientError ??= clientError
+                      return getDigestForWellKnownError(clientError)
+                    },
+                    onHeaders: notFoundClientOnHeaders,
+                    maxHeadersLength: reactMaxHeadersLength,
+                    bootstrapScriptContent,
+                    bootstrapScripts: [bootstrapScript],
+                    unstable_externalRuntimeSrc: externalRuntimeSrc,
+                    formState,
+                    nonce,
+                  }
+                )
+
+                notFoundClientReactController.signal.addEventListener(
+                  'abort',
+                  () => {
+                    notFoundClientRenderController.abort()
+                  },
+                  { once: true }
+                )
+
+                return pendingNotFoundHtmlResult
+              },
+              () => {
+                workUnitAsyncStorage.run(
+                  notFoundClientPrerenderStore,
+                  notFoundClientReactController.abort.bind(
+                    notFoundClientReactController
+                  )
+                )
+              }
+            )
+
+            const {
+              prelude: notFoundPrelude,
+              preludeIsEmpty: notFoundPreludeIsEmpty,
+            } = await processPreludeOp(unprocessedNotFoundPrelude)
+
+            if (notFoundClientError !== null) {
+              notFoundServerResult.consume()
+              workStore.invalidDynamicUsageError = prevInvalidDynamicUsageError
+              if (isHTTPAccessFallbackError(notFoundClientError)) {
+                continue
+              }
+              break
+            }
+
+            if (
+              notFoundPostponed != null ||
+              notFoundPreludeIsEmpty ||
+              notFoundDynamicValidation.hasDynamicMetadata
+            ) {
+              notFoundServerResult.consume()
+              workStore.invalidDynamicUsageError = prevInvalidDynamicUsageError
+              break
+            }
+
+            for (const [name, value] of bufferedHeaders) {
+              appendHeader(name, value)
+            }
+
+            metadata.hasPendingUi = false
+            metadata.flightData = Buffer.concat(
+              prependIsPartialByteToChunks(
+                notFoundServerResult.asChunks(),
+                false
+              )
+            )
+            const existingPrefetchHints = metadata.prefetchHints
+            await collectSegmentData(
+              metadata.flightData.subarray(1),
+              notFoundServerPrerenderStore,
+              ComponentMod,
+              renderOpts,
+              ctx.pagePath,
+              metadata
+            )
+            if (isBuildTimePrerendering) {
+              metadata.prefetchHints = existingPrefetchHints
+            }
+
+            const notFoundGetServerInsertedHTML = makeGetServerInsertedHTML({
+              polyfills,
+              renderServerInsertedHTML: notFoundRenderServerInsertedHTML,
+              serverCapturedErrors: [],
+              basePath,
+              tracingMetadata: tracingMetadata,
+            })
+
+            const stream = await continueStaticPrerenderWithInlinedData(
+              notFoundPrelude,
+              notFoundServerResult,
+              null,
+              createInlinedDataStream,
+              externalBrowserRuntime,
+              formState,
+              nonce,
+              notFoundGetServerInsertedHTML,
+              getServerInsertedMetadata,
+              ctx.sharedContext.deploymentId,
+              ComponentMod,
+              renderFlightStream,
+              clientModules,
+              filterStackFrame,
+              serverComponentsErrorHandler,
+              turbopackBootstrap
+            )
+
+            originalFlightPrerenderResult.consume()
+
+            const combinedRevalidate = Math.min(
+              originalPrerenderStore.revalidate,
+              notFoundServerPrerenderStore.revalidate
+            )
+            const combinedExpire = Math.min(
+              originalPrerenderStore.expire,
+              notFoundServerPrerenderStore.expire
+            )
+            const combinedStale = selectStaleTime(
+              Math.min(
+                originalPrerenderStore.stale,
+                notFoundServerPrerenderStore.stale
+              )
+            )
+            const combinedTags = Array.from(
+              new Set([
+                ...(originalPrerenderStore.tags || implicitTags.tags),
+                ...(notFoundServerPrerenderStore.tags || implicitTags.tags),
+              ])
+            )
+
+            return {
+              error: undefined,
+              digestErrorsMap: renderErrorsByDigest,
+              ssrErrors: allCapturedErrors,
+              stream,
+              dynamicAccess: consumeDynamicAccess(
+                notFoundServerDynamicTracking,
+                notFoundClientDynamicTracking
+              ),
+              collectedRevalidate: combinedRevalidate,
+              collectedExpire: combinedExpire,
+              collectedStale: combinedStale,
+              collectedTags: combinedTags,
+              renderResumeDataCache: createRenderResumeDataCache(
+                originalResumeDataCache
+              ),
+            }
+          } catch (candidateErr) {
+            notFoundServerResult?.consume()
+            workStore.invalidDynamicUsageError = prevInvalidDynamicUsageError
+            if (isHTTPAccessFallbackError(candidateErr)) {
+              continue
+            }
+            break
+          }
+        }
+      }
 
       // The final recovery still belongs to Cache Components. Render the error
       // payload with the same prerender APIs as the normal path so not-found
