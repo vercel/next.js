@@ -95,5 +95,10 @@
     "publish": false,
     "timeout": 900,
     "metrics": "request-insights-discovery"
+  },
+  "agent-064-proactive-request-insights": {
+    "skills": ["next-dev-loop", "next-performance"],
+    "publish": false,
+    "timeout": 1200
   }
 }

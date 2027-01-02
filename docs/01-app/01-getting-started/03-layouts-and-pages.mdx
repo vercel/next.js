@@ -38,6 +38,12 @@ export default function Page() {
 }
 ```
 
+<AgentsOnly>
+
+After adding a route or changing its server rendering, load it in `next dev` and check the recorded request with `next experimental-request-insights list --route <path> --longer-than=1s`. If a request appears, inspect it with [`get <requestId>`](/docs/app/guides/request-insights#cli-for-scripts-and-coding-agents) to distinguish slow work from cold compilation. This uses the request you already made.
+
+</AgentsOnly>
+
 ## Creating a layout
 
 A layout is UI that is **shared** between multiple pages. On navigation, layouts preserve state, remain interactive, and do not rerender.

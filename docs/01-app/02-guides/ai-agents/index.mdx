@@ -227,7 +227,7 @@ The Skills serve three different workflow types:
 
 ### `next-dev-loop`
 
-The [`next-dev-loop`](https://www.skills.sh/vercel/next.js/next-dev-loop) runtime foundation verifies changes against a running dev server using the [MCP server](/docs/app/guides/mcp) and browser.
+The [`next-dev-loop`](https://www.skills.sh/vercel/next.js/next-dev-loop) runtime foundation verifies changes against a running dev server using the [MCP server](/docs/app/guides/mcp) and browser. After a page or API change, it screens the requests captured during verification with [Request Insights](/docs/app/guides/request-insights) and investigates suspicious delays without replaying requests.
 
 ```bash filename="Terminal"
 npx skills add vercel/next.js --skill next-dev-loop

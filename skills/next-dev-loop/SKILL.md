@@ -132,6 +132,23 @@ Four failure modes. Check each:
 Pick the specific tool from `tools/list` or the agent-browser
 manual rather than from memory.
 
+### after the edit — screen request time
+
+After ordinary verification of changes to server rendering (including layouts
+and metadata), server-side data fetching, route handlers, Server Actions, or
+Proxy, run from the app directory for the verified route:
+
+```bash
+npx --no-install next experimental-request-insights list --route '<path>' --longer-than=1s --limit 5
+```
+
+Use `--url <dev-server-url>` if discovery fails. If a request from the verification
+visit appears, run the `get` command it prints. When `get` reports that the delay
+is cold compilation, stop. Otherwise investigate the
+slow fetch or span, handing the `get` output to `next-performance` when
+installed. Report the measured bottleneck or unavailable recording. Never print
+`--json` output, and never replay solely for measurement.
+
 ## gotchas
 
 - **Preserve `.next` while the development server is running.** Moving or
