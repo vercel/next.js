@@ -1,65 +1,32 @@
 import { IPC } from './index'
 import type { Ipc as GenericIpc } from './index'
 
-import type { Channel as Ipc } from '../types'
+import type { Channel } from '../types'
+import {
+  createEvaluationQueue,
+  dispatchIncomingMessage,
+  endMessage,
+  infoMessage,
+  PendingRequests,
+  requestMessage,
+  type EvaluateIncomingMessage,
+  type EvaluateModule,
+  type EvaluateModuleFactory,
+  type EvaluateOutgoingMessage,
+} from '../evaluate-core'
 
-type IpcIncomingMessage =
-  | {
-      type: 'evaluate'
-      args: string[]
-    }
-  | {
-      type: 'result'
-      id: number
-      error: string | null
-      data: any | null
-    }
-
-type IpcOutgoingMessage =
-  | {
-      type: 'end'
-      data: string | undefined
-      duration: number
-    }
-  | {
-      type: 'info'
-      data: any
-    }
-  | {
-      type: 'request'
-      id: number
-      data: any
-    }
+type IpcIncomingMessage = EvaluateIncomingMessage
+type IpcOutgoingMessage = EvaluateOutgoingMessage
 
 const ipc = IPC as GenericIpc<IpcIncomingMessage, IpcOutgoingMessage>
 
-const queue: string[][] = []
-
-export const run = async (
-  moduleFactory: () => Promise<{
-    init?: () => Promise<void>
-    default: (ipc: Ipc<any, any>, ...deserializedArgs: any[]) => any
-  }>
-) => {
-  let nextId = 1
-  const requests = new Map()
-  const internalIpc = {
-    sendInfo: (message: any) =>
-      ipc.send({
-        type: 'info',
-        data: message,
-      }),
+export const run = async (moduleFactory: EvaluateModuleFactory) => {
+  const requests = new PendingRequests((reject) => reject())
+  const channel: Channel<any, any> = {
+    sendInfo: (message: any) => ipc.send(infoMessage(message)),
     sendRequest: (message: any) => {
-      const id = nextId++
-      let resolve, reject
-      const promise = new Promise((res, rej) => {
-        resolve = res
-        reject = rej
-      })
-      requests.set(id, { resolve, reject })
-      return ipc
-        .send({ type: 'request', id, data: message })
-        .then(() => promise)
+      const { id, result } = requests.create()
+      return ipc.send(requestMessage(id, message)).then(() => result)
     },
     sendError: (error: Error) => {
       return ipc.sendError(error)
@@ -67,7 +34,7 @@ export const run = async (
   }
 
   // Initialize module and send ready message
-  let getValue: (ipc: Ipc<any, any>, ...deserializedArgs: any[]) => any
+  let getValue: EvaluateModule['default']
   try {
     const module = await moduleFactory()
     if (typeof module.init === 'function') {
@@ -80,56 +47,30 @@ export const run = async (
     await ipc.sendError(err as Error)
   }
 
-  // Queue handling
-  let isRunning = false
-  const run = async () => {
-    while (queue.length > 0) {
-      const args = queue.shift()!
-      try {
-        const value = await getValue(internalIpc, ...args)
-        await ipc.send({
-          type: 'end',
-          data:
-            value === undefined ? undefined : JSON.stringify(value, null, 2),
-          duration: 0,
-        })
-      } catch (e) {
-        await ipc.sendError(e as Error)
-      }
+  const queue = createEvaluationQueue(async (args: string[]) => {
+    try {
+      const value = await getValue(channel, ...args)
+      await ipc.send(
+        endMessage(value, (value) => JSON.stringify(value, null, 2))
+      )
+    } catch (e) {
+      // Ends this process.
+      await ipc.sendError(e as Error)
     }
-    isRunning = false
-  }
+  })
 
   // Communication handling
   while (true) {
     const msg = await ipc.recv()
-
-    switch (msg.type) {
-      case 'evaluate': {
-        queue.push(msg.args)
-        if (!isRunning) {
-          isRunning = true
-          run()
-        }
-        break
-      }
-      case 'result': {
-        const request = requests.get(msg.id)
-        if (request) {
-          requests.delete(msg.id)
-          if (msg.error) {
-            request.reject(new Error(msg.error))
-          } else {
-            request.resolve(msg.data)
-          }
-        }
-        break
-      }
-      default: {
-        console.error('unexpected message type', (msg as any).type)
+    dispatchIncomingMessage(
+      msg,
+      requests,
+      (args) => queue.push(args),
+      (type) => {
+        console.error('unexpected message type', type)
         process.exit(1)
       }
-    }
+    )
   }
 }
 
