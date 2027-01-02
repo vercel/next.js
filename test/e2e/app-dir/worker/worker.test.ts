@@ -53,6 +53,25 @@ describe('app dir - workers', () => {
     )
   })
 
+  it('should support web workers behind a service worker cache', async () => {
+    const browser = await next.browser('/service-worker', {
+      beforePageLoad,
+    })
+
+    await retry(async () => {
+      expect(await browser.elementByCss('#sw-state').text()).toBe('ready')
+    })
+
+    await browser.elementByCss('#run-workers').click()
+
+    await retry(async () => {
+      expect(await browser.elementByCss('#worker-a').text()).toBe(
+        'worker.ts:worker-dep'
+      )
+      expect(await browser.elementByCss('#worker-b').text()).toBe('worker-b')
+    })
+  })
+
   it('should support module web workers with dynamic imports', async () => {
     const browser = await next.browser('/module', {
       beforePageLoad,
