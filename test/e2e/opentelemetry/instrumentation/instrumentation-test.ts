@@ -153,7 +153,10 @@ class CustomSampler implements Sampler {
   shouldSample(context) {
     const value = context.getValue(customKey)
     return {
-      decision: SamplingDecision.RECORD_AND_SAMPLED,
+      decision:
+        process.env.TEST_OTEL_SAMPLE === 'false'
+          ? SamplingDecision.NOT_RECORD
+          : SamplingDecision.RECORD_AND_SAMPLED,
       attributes: value ? { custom: value } : {},
     }
   }

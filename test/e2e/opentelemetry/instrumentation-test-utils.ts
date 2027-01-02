@@ -45,11 +45,13 @@ export function setupOpenTelemetry({
   useDirectEntrypointHandler,
   useNodeMiddleware,
   withParentSpan = false,
+  env,
 }: {
   gateServer?: Server
   useDirectEntrypointHandler?: boolean
   useNodeMiddleware?: boolean
   withParentSpan?: boolean
+  env?: Record<string, string>
 }) {
   const fixture = path.join(__dirname, 'instrumentation')
   const testSetup = nextTestSetup({
@@ -61,6 +63,7 @@ export function setupOpenTelemetry({
       ? {
           env: {
             NEXT_OTEL_PERFORMANCE_PREFIX: 'client-component-loading-test',
+            ...env,
             NEXT_TELEMETRY_DISABLED: '1',
           },
         }
