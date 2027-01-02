@@ -31,5 +31,4 @@ export {
   traverse,
   restore,
   refresh,
-  hmrRefresh,
 } from './sequential-router-queue'

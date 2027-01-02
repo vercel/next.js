@@ -5,12 +5,43 @@ import type { NavigationSeed } from '../segment-cache/decode-server-response'
 import type { FetchServerResponseResult } from './fetch-server-response'
 import type { FreshnessPolicy } from '../render-tree'
 
-export const ACTION_REFRESH = 'refresh'
-export const ACTION_NAVIGATE = 'navigate'
-export const ACTION_RESTORE = 'restore'
-export const ACTION_SERVER_PATCH = 'server-patch'
-export const ACTION_HMR_REFRESH = 'hmr-refresh'
-export const ACTION_SERVER_ACTION = 'server-action'
+/**
+ * An update to the app router state. Every action carries its own reducer, plus
+ * any scheduling behavior that differs from the default, so the action queue
+ * doesn't need to know which actions exist. A reducer is only bundled when
+ * something that creates its action is.
+ */
+export interface RouterAction {
+  reducer(state: ReadonlyReducerState, action: this): ReducerState
+  /**
+   * Discard the action that's currently in progress and start this one
+   * immediately, instead of waiting for the queue. Used by navigations,
+   * including back/forward.
+   */
+  interruptsPending?: boolean
+  /**
+   * Update React directly with the resulting state, instead of first suspending
+   * on a promise for it. Used by back/forward navigations, which must not be
+   * delayed.
+   */
+  skipsPendingState?: boolean
+  /**
+   * Set by the reducer of an action that revalidated data. If the action was
+   * discarded in the meantime, the queue refreshes once it's idle.
+   */
+  didRevalidate?: boolean
+}
+
+/**
+ * Stands in for the real reducer on the server, where actions are never
+ * dispatched. Use it wherever an action is created, so that the reducers are
+ * left out of server bundles:
+ *
+ *     reducer: typeof window === 'undefined' ? noopReducer : refreshReducer
+ */
+export function noopReducer(state: ReadonlyReducerState): ReducerState {
+  return state
+}
 
 export type RouterChangeByServerResponse = ({
   navigatedAt,
@@ -27,8 +58,7 @@ export type RouterChangeByServerResponse = ({
  * - fetches the Flight data and fills rsc at the root of the cache.
  * - The router state is updated at the root.
  */
-export interface RefreshAction {
-  type: typeof ACTION_REFRESH
+export interface RefreshAction extends RouterAction {
   /**
    * Bypass invalidating the segment cache. Used by the Instant Navigation
    * Testing API to preserve prefetched data when refreshing after an MPA
@@ -37,25 +67,11 @@ export interface RefreshAction {
   bypassCacheInvalidation?: boolean
 }
 
-export interface HmrRefreshAction {
-  type: typeof ACTION_HMR_REFRESH
-  signal?: AbortSignal
-}
-
-export type ServerActionDispatcher = (
-  args: Omit<
-    ServerActionAction,
-    'type' | 'mutable' | 'navigate' | 'changeByServerResponse' | 'cache'
-  >
-) => void
-
-export interface ServerActionAction {
-  type: typeof ACTION_SERVER_ACTION
+export interface ServerActionAction extends RouterAction {
   actionId: string
   actionArgs: any[]
   resolve: (value: any) => void
   reject: (reason?: any) => void
-  didRevalidate?: boolean
 }
 
 /**
@@ -73,10 +89,10 @@ export interface ServerActionAction {
  *  - Check if hard navigation is needed
  *    - Hard navigation happens when a dynamic parameter below the common layout changed
  *    - When hard navigation is needed the cache is invalidated below the flightSegmentPath
- *    - The missing cache nodes of the page will be fetched in layout-router and trigger the SERVER_PATCH action
+ *    - The missing cache nodes of the page will be fetched in layout-router and trigger a server patch
  *  - If hard navigation is not needed
  *    - The cache is reused
- *    - If any cache nodes are missing they'll be fetched in layout-router and trigger the SERVER_PATCH action
+ *    - If any cache nodes are missing they'll be fetched in layout-router and trigger a server patch
  * - page was not prefetched
  *  - The navigate was called from `next/router` (`router.push()` / `router.replace()`) / `next/link` without prefetched data available (e.g. the prefetch didn't come back from the server before clicking the link)
  *    - Flight data is fetched in the reducer (suspends the reducer)
@@ -88,8 +104,7 @@ export interface ServerActionAction {
  * - `hard` - Creates a new cache where cache nodes are removed below the common layout and fetches missing nodes in layout-router.
  * - `optimistic` (explicit no prefetch) - Creates a new cache and kicks off the data fetch in the reducer. The data fetch is awaited in the layout-router.
  */
-export interface NavigateAction {
-  type: typeof ACTION_NAVIGATE
+export interface NavigateAction extends RouterAction {
   url: URL
   isExternalUrl: boolean
   locationSearch: Location['search']
@@ -141,8 +156,7 @@ export type PreparedNavigationRecord = {
  * - If any cache node is missing it will be fetched in layout-router during rendering and the server-patch case.
  * - If existing cache nodes match these are used.
  */
-export interface RestoreAction {
-  type: typeof ACTION_RESTORE
+export interface RestoreAction extends RouterAction {
   url: URL
   historyState: AppHistoryState | undefined
 }
@@ -155,8 +169,7 @@ export type AppHistoryState = {
 /**
  * Server-patch applies the provided Flight data to the cache and router tree.
  */
-export interface ServerPatchAction {
-  type: typeof ACTION_SERVER_PATCH
+export interface ServerPatchAction extends RouterAction {
   previousTree: FlightRouterState
   url: URL
   nextUrl: string | null
@@ -300,11 +313,3 @@ export type ReadonlyReducerState = Readonly<AppRouterState>
 export type ReducerState =
   | (Promise<AppRouterState> & { _debugInfo?: Array<unknown> })
   | AppRouterState
-export type ReducerActions = Readonly<
-  | RefreshAction
-  | NavigateAction
-  | RestoreAction
-  | ServerPatchAction
-  | HmrRefreshAction
-  | ServerActionAction
->
