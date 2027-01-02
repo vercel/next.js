@@ -1957,6 +1957,30 @@ export async function ncc_send(task, opts) {
     .source(relative(__dirname, require.resolve('send')))
     .ncc({ packageName: 'send', externals })
     .target('src/compiled/send')
+
+  // `send` bundles `depd`, which generates its deprecation wrappers with
+  // `new Function(...)` at load time. That throws under
+  // `node --disallow-code-generation-from-strings`, so `next start` crashes
+  // before listening even though Next never calls the deprecated methods.
+  // Patch the generated bundle to fall back to a plain closure when code
+  // generation from strings is disallowed. The match must be exact: if a
+  // future `send`/`depd` update changes the bundle shape, fail the
+  // precompile instead of silently shipping the regression again.
+  const outputFile = join(__dirname, 'src/compiled/send/index.js')
+  const content = await fs.readFile(outputFile, 'utf8')
+  const needle = `var r=new Function("fn","log","deprecate","message","site",'"use strict"\\n'+"return function ("+a+") {"+"log.call(deprecate, message, site)\\n"+"return fn.apply(this, arguments)\\n"+"}")(e,log,this,t,n);return r`
+  if (!content.includes(needle)) {
+    throw new Error(
+      'ncc_send: depd wrapfunction patch did not match the generated bundle'
+    )
+  }
+  await fs.writeFile(
+    outputFile,
+    content.replace(
+      needle,
+      `var r;try{r=new Function("fn","log","deprecate","message","site",'"use strict"\\n'+"return function ("+a+") {"+"log.call(deprecate, message, site)\\n"+"return fn.apply(this, arguments)\\n"+"}")(e,log,this,t,n)}catch(_){var d=this;r=function(){log.call(d,t,n);return e.apply(this,arguments)};Object.defineProperty(r,"length",{value:e.length})}return r`
+    )
+  )
 }
 // NB: Used by other dependencies, but Vercel version is a duplicate
 // version so can be inlined anyway (although may change in future)

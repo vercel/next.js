@@ -2,6 +2,7 @@
 /**
  * @jest-environment node
  */
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -1738,5 +1739,40 @@ describe('production static file delivery', () => {
     expect(missingAsset.status).toBe(299)
     expect(missingPage.status).toBe(299)
     expect(fallbackPathnames).toEqual(['/_next/static/chunks/main.js', '/page'])
+  })
+})
+
+describe('compiled send loading', () => {
+  // Regression test: the vendored `send` bundle used to throw an EvalError
+  // at load time under `--disallow-code-generation-from-strings` because
+  // `depd` generates its deprecation wrappers with `new Function(...)`.
+  it('loads under --disallow-code-generation-from-strings', () => {
+    const compiledDir = path.join(__dirname, '../compiled')
+    // The checked-in bundle references its externals as
+    // `next/dist/compiled/*`. Map those back to the sibling checked-in
+    // bundles so this test does not depend on a `dist` build.
+    const script = [
+      `const Module = require('node:module')`,
+      `const path = require('node:path')`,
+      `const compiledDir = process.argv[1]`,
+      `const resolveFilename = Module._resolveFilename`,
+      `Module._resolveFilename = function (request, ...args) {`,
+      `  if (request.startsWith('next/dist/compiled/')) {`,
+      `    return require.resolve(`,
+      `      path.join(compiledDir, request.slice('next/dist/compiled/'.length))`,
+      `    )`,
+      `  }`,
+      `  return resolveFilename.call(this, request, ...args)`,
+      `}`,
+      `const send = require(path.join(compiledDir, 'send'))`,
+      `console.log(send.mime.lookup('index.html'))`,
+    ].join('\n')
+
+    const output = execFileSync(
+      process.execPath,
+      ['--disallow-code-generation-from-strings', '-e', script, compiledDir],
+      { encoding: 'utf8' }
+    )
+    expect(output.trim()).toBe('text/html')
   })
 })
