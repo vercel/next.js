@@ -174,4 +174,13 @@ impl Operation for WorkerOperation {
             let _ = terminate_worker(self.worker_options.clone(), self.worker_id);
         }
     }
+
+    fn release_concurrency_permit(&mut self) {
+        self.permits.release_concurrency_permit();
+    }
+
+    async fn acquire_concurrency_permit(&mut self) -> Result<()> {
+        self.permits.acquire_concurrency_permit().await;
+        Ok(())
+    }
 }

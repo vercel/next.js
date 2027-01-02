@@ -883,6 +883,15 @@ impl Operation for ChildProcessOperation {
             self.allow_process_reuse = false;
         }
     }
+
+    fn release_concurrency_permit(&mut self) {
+        self.permits.release_concurrency_permit();
+    }
+
+    async fn acquire_concurrency_permit(&mut self) -> Result<()> {
+        self.permits.acquire_concurrency_permit().await;
+        Ok(())
+    }
 }
 
 impl ChildProcessOperation {
