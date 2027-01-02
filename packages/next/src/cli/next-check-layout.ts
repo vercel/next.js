@@ -130,7 +130,8 @@ export async function checkLayout(
       ))
     return { moved, settled, failed, ...(emptyShell && { emptyShell }) }
   } finally {
-    await page.dispose()
+    // A page that is already gone needs no closing.
+    await page.dispose().catch(() => {})
   }
 }
 

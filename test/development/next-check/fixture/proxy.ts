@@ -7,6 +7,17 @@ export function proxy(request: NextRequest) {
     to.pathname = to.pathname.slice('/by-proxy'.length)
     return NextResponse.rewrite(to)
   }
+  // Sent through the proxy a second time, this rewrite fails.
+  if (request.nextUrl.searchParams.has('once')) {
+    if (request.headers.has('x-rewritten')) {
+      return new NextResponse('rewritten twice', { status: 500 })
+    }
+    const to = request.nextUrl.clone()
+    to.pathname = '/streaming'
+    const headers = new Headers(request.headers)
+    headers.set('x-rewritten', '1')
+    return NextResponse.rewrite(to, { request: { headers } })
+  }
   if (request.nextUrl.pathname === '/account') {
     if (request.nextUrl.searchParams.get('team') === 'unknown') {
       return NextResponse.redirect(
@@ -29,5 +40,5 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/streaming', '/account', '/by-proxy/:path*'],
+  matcher: ['/streaming', '/once', '/account', '/by-proxy/:path*'],
 }

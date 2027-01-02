@@ -97,8 +97,8 @@ const isLoopback = (host: string) =>
 
 /**
  * The cookies meant for the dev server's host. A file can hold those of other
- * sites, which are not sent. A server started for the check listens on
- * 127.0.0.1, while a session is often saved for localhost.
+ * sites, which are not sent. A session can be saved for 127.0.0.1 while the
+ * dev server is opened as localhost, or the other way around.
  */
 export function cookiesFor(cookies: CheckCookie[], hostname: string) {
   return cookies.filter(({ domain }) => {

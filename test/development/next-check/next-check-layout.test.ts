@@ -270,6 +270,15 @@ describe('next experimental-check layout', () => {
     ])
   }, 240_000)
 
+  it('goes on when the browser fails on one page', async () => {
+    const result = await check('/breaks', '/steady', '--width', '390')
+    expect(result.code).toBe(0)
+    expect(result.cliOutput).toMatch(
+      /INFO +layout +Not checked: the browser failed on this page \(Error: broken by the page\)\./
+    )
+    expect(result.cliOutput).toMatch(/^\/steady {2}200 {2}OK$/m)
+  }, 240_000)
+
   it('loads a page behind a sign-in with the cookies it is given', async () => {
     const result = await check('/account', '--cookie', 'session=ada', '--json')
     const [account] = JSON.parse(result.cliOutput).routes

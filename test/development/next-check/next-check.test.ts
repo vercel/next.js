@@ -26,7 +26,8 @@ describe('next experimental-check', () => {
   it('starts a temporary server and releases it before the next check', async () => {
     await next.stop()
     try {
-      for (const route of ['/streaming', '/blog/hello']) {
+      // The last one is rewritten by the proxy, as on a plain `next dev`.
+      for (const route of ['/streaming', '/blog/hello', '/once?once=1']) {
         const result = await next.runCommand([
           'experimental-check',
           'errors',
@@ -226,6 +227,16 @@ describe('next experimental-check', () => {
         '/users/[id]',
       ],
     })
+  })
+
+  it('keeps what next.config prints out of the JSON output', async () => {
+    const result = await next.runCommand(
+      ['experimental-check', 'errors', '/streaming', '--json'],
+      { env: { NEXT_CHECK_NOISY_CONFIG: '1' } }
+    )
+    expect(JSON.parse(result.stdout).ok).toBe(true)
+    expect(result.stderr).toContain('printed by the config')
+    expect(result.stderr).toContain('written by the config')
   })
 
   it('prints config warnings without failing a healthy route', async () => {

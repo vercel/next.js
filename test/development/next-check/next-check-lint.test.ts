@@ -170,6 +170,7 @@ describe('next experimental-check lint without ESLint', () => {
     expect(cliOutput).toContain(
       "Not checked: no ESLint setup was found. Run the project's own linter, if it has one."
     )
+    expect(cliOutput).not.toContain('No errors or warnings')
     expect(code).toBe(0)
   })
 })

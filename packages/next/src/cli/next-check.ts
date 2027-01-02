@@ -149,6 +149,9 @@ type RouteResult = {
   layoutUnsettled?: number[]
   /** Set when the page showed an error instead of its content. */
   layoutFailed?: true
+  /** Why the browser could not finish checking this page. */
+  layoutError?: string
+  browserCheckError?: string
   /** Set when nothing of the page shows until its data arrives. */
   emptyShell?: true
 }
@@ -236,6 +239,9 @@ export async function nextCheck(
   // The process exits as soon as the result is printed: a long one written to
   // a pipe would be cut off.
   blockOnOutputWrites()
+  // stdout is for the result. What the project's config prints goes to stderr.
+  const writeResult = process.stdout.write.bind(process.stdout)
+  process.stdout.write = process.stderr.write.bind(process.stderr)
   const projectDir = getProjectDir(directory)
   // A signal, such as the one a timeout sends, ends the process without its
   // `exit` listeners, which stop the dev server and the browsers started here.
@@ -274,7 +280,7 @@ export async function nextCheck(
   recordUsage(projectDir, distDir, only, routes.length, started, result)
 
   if (options.json) {
-    console.log(JSON.stringify(result, null, 2))
+    writeResult(JSON.stringify(result, null, 2) + '\n')
   } else {
     if (result.browserSandbox === false) {
       console.warn(
@@ -305,13 +311,15 @@ export async function nextCheck(
       ]
         .filter(Boolean)
         .join(' ')
-    printResult(
-      result,
-      pages?.devServerUrl,
-      only,
-      command,
-      given.length > 0,
-      config.app.cacheComponents
+    writeResult(
+      formatResult(
+        result,
+        pages?.devServerUrl,
+        only,
+        command,
+        given.length > 0,
+        config.app.cacheComponents
+      ) + '\n'
     )
   }
   process.exit(result.ok ? 0 : 1)
@@ -774,8 +782,9 @@ async function checkRoutes(
           await collectSoon()
           return seen
         } catch (error) {
-          if (!browser.failure) throw error
-          browserState.error = browser.failure.message
+          // One page that the browser cannot handle does not end the check.
+          if (browser.failure) browserState.error = browser.failure.message
+          else result.layoutError ??= reasonOf(error)
           return undefined
         }
       })
@@ -784,9 +793,13 @@ async function checkRoutes(
       if (seen.some((visit) => visit?.failed)) {
         result.layoutFailed = true
         delete result.layoutUnsettled
+        delete result.layoutError
         return
       }
-      if (seen.some((visit) => visit === undefined)) return
+      if (seen.some((v) => !v)) {
+        delete result.layoutUnsettled
+        return
+      }
       result.layout = seen.flatMap((visit) => visit!.moved)
       if (seen.some((visit) => visit!.emptyShell)) result.emptyShell = true
       result.layoutUnsettled?.sort(
@@ -986,19 +999,9 @@ async function checkRoutes(
         serverLog,
         readState
       ).catch((error: Error) => {
-        if (browser.failure) {
-          browserState.error = browser.failure.message
-          return undefined
-        }
-        return {
-          errors: [
-            {
-              name: 'Error',
-              message: 'The page did not load in the browser. ' + error.message,
-            },
-          ],
-          warnings: [] as string[],
-        }
+        if (browser.failure) browserState.error = browser.failure.message
+        else result.browserCheckError = reasonOf(error)
+        return undefined
       })
       if (!found) return
       browserFindings += found.errors.length + found.warnings.length
@@ -1329,6 +1332,9 @@ async function checkRoutes(
     otherRequests,
   }
 }
+
+const reasonOf = (error: unknown) =>
+  (error instanceof Error ? error.message : String(error)).split('\n')[0]
 
 /** The one place that says what a path's result amounts to. */
 function outcomeOf(result: RouteResult): Outcome {
@@ -2088,6 +2094,8 @@ function stopDevServer(child: ChildProcess) {
 function startDevServer(projectDir: string, webpack: boolean): ChildProcess {
   // Port 0: any free port, so the check never collides with another server.
   // Loopback only: the server exists for this check, not for the network.
+  // `localhost` and not `127.0.0.1`: with the address, a rewrite in the proxy
+  // is taken for one to another origin and goes through the proxy again.
   return spawn(
     process.execPath,
     [
@@ -2097,7 +2105,7 @@ function startDevServer(projectDir: string, webpack: boolean): ChildProcess {
       '--port',
       '0',
       '-H',
-      '127.0.0.1',
+      'localhost',
       ...(webpack ? ['--webpack'] : []),
     ],
     {
@@ -2158,7 +2166,7 @@ function waitForDevServer(
           child.stdout?.off('data', drain).resume()
           child.stderr?.off('data', drain).resume()
           resolve({
-            url: new URL('http://127.0.0.1:' + msg.port),
+            url: new URL('http://localhost:' + msg.port),
             state: 'started',
           })
         }
@@ -2207,7 +2215,7 @@ const VALIDATIONS: Record<DevValidationStatus, string> = {
 
 const GUIDES = 'https://nextjs.org/docs/app/guides'
 
-function printResult(
+function formatResult(
   result: CheckResult,
   /** Absent when only the linter ran. */
   devServerUrl: URL | undefined,
@@ -2217,7 +2225,7 @@ function printResult(
   /** Whether the paths were opened with cookies. */
   withCookies: boolean,
   cacheComponents: boolean
-) {
+): string {
   let out: string[] = []
   const print = (text: string, indent = 0) =>
     out.push(
@@ -2379,6 +2387,18 @@ function printResult(
 
     if (r.emptyShell && blank.length === 1)
       row('WARNING', 'layout', BLANK, r.route)
+    for (const [check, reason] of [
+      ['browser', r.browserCheckError],
+      ['layout', r.layoutError],
+    ] as const) {
+      if (reason !== undefined)
+        row(
+          'INFO',
+          check,
+          `Not checked: the browser failed on this page (${reason}).`,
+          r.route
+        )
+    }
     if (r.layoutFailed) {
       row(
         'INFO',
@@ -2545,6 +2565,8 @@ function printResult(
   const unseen = named('not checked')
   const pending = named('not finished')
   const total = result.routes.length
+  // Only the linter was asked for, and it did not run.
+  if (total === 0 && lint?.status !== 'checked') return out.join('\n')
   print(
     '\n' +
       [
@@ -2583,7 +2605,7 @@ function printResult(
             )
     print(`After fixing, run: ${next}`)
   }
-  console.log(out.join('\n'))
+  return out.join('\n')
 }
 
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`

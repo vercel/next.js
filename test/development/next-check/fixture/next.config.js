@@ -1,3 +1,8 @@
+if (process.env.NEXT_CHECK_NOISY_CONFIG) {
+  console.log('printed by the config')
+  process.stdout.write('written by the config\n')
+}
+
 /** @type {import('next').NextConfig} */
 module.exports = {
   cacheComponents: true,
