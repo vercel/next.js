@@ -77,3 +77,21 @@ function Home() {
 
 export default Home
 ```
+
+### Proxy
+
+<AppOnly>
+
+When using [Proxy](/docs/app/api-reference/file-conventions/proxy), the `basePath` is automatically added to every `matcher` source, so write matchers without it. For example, `matcher: '/about/:path*'` matches `/docs/about` when `basePath` is set to `/docs`.
+
+Inside Proxy, [`request.nextUrl.pathname`](/docs/app/api-reference/functions/next-request#nexturl) does not include the `basePath`. For a request to `/docs/about`, `request.nextUrl.pathname` is `/about` and `request.nextUrl.basePath` is `/docs`. See [Matcher with `basePath`](/docs/app/api-reference/file-conventions/proxy#matcher-with-basepath) for redirect examples.
+
+</AppOnly>
+
+<PagesOnly>
+
+When using [Proxy](/docs/pages/api-reference/file-conventions/proxy), the `basePath` is automatically added to every `matcher` source, so write matchers without it. For example, `matcher: '/about/:path*'` matches `/docs/about` when `basePath` is set to `/docs`.
+
+Inside Proxy, [`request.nextUrl.pathname`](/docs/pages/api-reference/functions/next-request#nexturl) does not include the `basePath`. For a request to `/docs/about`, `request.nextUrl.pathname` is `/about` and `request.nextUrl.basePath` is `/docs`. See [Matcher with `basePath`](/docs/pages/api-reference/file-conventions/proxy#matcher-with-basepath) for redirect examples.
+
+</PagesOnly>
