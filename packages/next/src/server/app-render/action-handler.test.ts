@@ -1,4 +1,4 @@
-import { parseHostHeader } from './action-handler'
+import { parseHostHeader, stripActionFieldsFromFormData } from './action-handler'
 import {
   getServerModuleMap,
   setManifestsSingleton,
@@ -153,5 +153,40 @@ describe('parseHostHeader', () => {
         'www.bar.com'
       )
     ).toEqual({ type: 'x-forwarded-host', value: 'www.bar.com' })
+  })
+})
+
+describe('stripActionFieldsFromFormData', () => {
+  it('returns the same FormData instance when no $ACTION_ fields exist', () => {
+    const formData = new FormData()
+    formData.append('message', 'hello')
+    formData.append('tag', 'a')
+    formData.append('tag', 'b')
+
+    const result = stripActionFieldsFromFormData(formData)
+    expect(result).toBe(formData)
+    expect(Array.from(result.entries())).toEqual([
+      ['message', 'hello'],
+      ['tag', 'a'],
+      ['tag', 'b'],
+    ])
+  })
+
+  it('strips $ACTION_* transport fields while preserving user fields', () => {
+    const formData = new FormData()
+    formData.append('$ACTION_REF_1', '')
+    formData.append('$ACTION_1:0', '{"id":"abc","bound":"$@1"}')
+    formData.append('$ACTION_1:1', '["encrypted"]')
+    formData.append('$ACTION_ID_deadbeef', '')
+    formData.append('$ACTION_KEY', 'k1')
+    formData.append('message', 'hello')
+    formData.append('message', 'world')
+
+    const result = stripActionFieldsFromFormData(formData)
+    expect(result).not.toBe(formData)
+    expect(Array.from(result.entries())).toEqual([
+      ['message', 'hello'],
+      ['message', 'world'],
+    ])
   })
 })
