@@ -9,6 +9,9 @@ export default function Page() {
       <li>
         <LinkAccordion href="/server-page">server page</LinkAccordion>
       </li>
+      <li>
+        <LinkAccordion href="/_example">escaped underscore</LinkAccordion>
+      </li>
     </ul>
   )
 }
