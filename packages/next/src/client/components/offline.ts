@@ -41,6 +41,8 @@ export type OfflineState = {
   resolve: () => void
   timeoutHandle: ReturnType<typeof setTimeout> | null
   backoffStep: number
+  inFlight: boolean
+  confirmed: boolean
 }
 
 let offlineState: OfflineState | null = null
@@ -90,8 +92,9 @@ function notifyOffline(): OfflineState {
     resolve: resolve!,
     timeoutHandle: null,
     backoffStep: 0,
+    inFlight: false,
+    confirmed: false,
   }
-  dispatchOfflineChange(true)
   checkConnectivity(offlineState)
   return offlineState
 }
@@ -107,11 +110,15 @@ export function notifyOnline(): void {
   }
   if (offlineState.timeoutHandle !== null) {
     clearTimeout(offlineState.timeoutHandle)
+    offlineState.timeoutHandle = null
   }
+  const wasConfirmed = offlineState.confirmed
   const resolve = offlineState.resolve
   offlineState = null
   resolve()
-  dispatchOfflineChange(false)
+  if (wasConfirmed) {
+    dispatchOfflineChange(false)
+  }
   pingPrefetchScheduler()
 }
 
@@ -120,6 +127,11 @@ export function notifyOnline(): void {
  * offline state or schedules the next check with backoff.
  */
 async function checkConnectivity(state: OfflineState): Promise<void> {
+  if (state.inFlight || state !== offlineState) {
+    return
+  }
+  state.inFlight = true
+
   // Cancel any previously scheduled check so we don't end up with
   // parallel polling loops.
   if (state.timeoutHandle !== null) {
@@ -141,17 +153,29 @@ async function checkConnectivity(state: OfflineState): Promise<void> {
       signal: controller.signal,
     })
     clearTimeout(timeoutId)
+    if (state !== offlineState) {
+      return
+    }
+    state.inFlight = false
     // If the fetch didn't throw, we're back online.
     notifyOnline()
   } catch (err) {
+    clearTimeout(timeoutId)
+    if (state !== offlineState) {
+      return
+    }
+    state.inFlight = false
     // If the error is from our own timeout abort, that actually means
     // the request went out and is waiting for a response — i.e., we're
     // back online. A truly offline request fails almost instantly (well
     // within the 200ms timeout).
     if (err instanceof DOMException && err.name === 'AbortError') {
-      clearTimeout(timeoutId)
       notifyOnline()
       return
+    }
+    if (!state.confirmed && document.visibilityState === 'visible') {
+      state.confirmed = true
+      dispatchOfflineChange(true)
     }
     // Network error — still offline. Schedule the next check with backoff.
     const delay =
@@ -184,4 +208,12 @@ function pingOfflineState() {
 if (typeof window !== 'undefined') {
   window.addEventListener('offline', notifyOffline)
   window.addEventListener('online', pingOfflineState)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      pingOfflineState()
+    } else if (offlineState?.confirmed) {
+      offlineState.confirmed = false
+      dispatchOfflineChange(false)
+    }
+  })
 }

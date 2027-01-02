@@ -156,4 +156,112 @@ describe('useOffline', () => {
       expect(await browser.elementById('offline-status').text()).toBe('online')
     })
   })
+
+  it('rechecks connectivity immediately when tab becomes visible', async () => {
+    let page: Playwright.Page
+    let failHeadRequests = true
+    let headRequestCount = 0
+
+    const browser = await next.browser('/', {
+      async beforePageLoad(p: Playwright.Page) {
+        page = p
+        await p.route('**/*', async (route) => {
+          const request = route.request()
+          if (
+            request.method() === 'HEAD' &&
+            request.headers()['rsc'] === '1'
+          ) {
+            headRequestCount++
+            if (failHeadRequests) {
+              await route.abort('internetdisconnected')
+              return
+            }
+          }
+          await route.continue()
+        })
+      },
+    })
+
+    expect(await browser.elementById('offline-status').text()).toBe('online')
+
+    // Trigger offline state while HEAD connectivity checks fail.
+    await page!.evaluate(() => {
+      window.dispatchEvent(new Event('offline'))
+    })
+
+    // Wait until offline is reflected and the polling loop has entered backoff.
+    await retry(async () => {
+      expect(await browser.elementById('offline-status').text()).toBe('offline')
+      expect(headRequestCount).toBeGreaterThanOrEqual(3)
+    })
+
+    // Simulate the tab being hidden while connectivity recovers (without
+    // firing the browser's native `online` event).
+    await page!.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'hidden',
+      })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+
+    // Offline UI state resets while the tab is hidden to avoid stale toast
+    // flashes on return.
+    await retry(async () => {
+      expect(await browser.elementById('offline-status').text()).toBe('online')
+    })
+
+    const countBeforeVisible = headRequestCount
+    failHeadRequests = false
+
+    // Return to visible and fire duplicate visibilitychange events to verify
+    // only one in-flight HEAD check is issued and offline does not flash back.
+    await page!.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'visible',
+      })
+      document.dispatchEvent(new Event('visibilitychange'))
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+
+    await retry(async () => {
+      expect(headRequestCount - countBeforeVisible).toBe(1)
+    })
+
+    expect(await browser.elementById('offline-status').text()).toBe('online')
+  })
+
+  it('does not flash offline when the initial connectivity check succeeds', async () => {
+    let page: Playwright.Page
+    let headRequestCount = 0
+
+    const browser = await next.browser('/', {
+      async beforePageLoad(p: Playwright.Page) {
+        page = p
+        await p.route('**/*', async (route) => {
+          const request = route.request()
+          if (
+            request.method() === 'HEAD' &&
+            request.headers()['rsc'] === '1'
+          ) {
+            headRequestCount++
+          }
+          await route.continue()
+        })
+      },
+    })
+
+    expect(await browser.elementById('offline-status').text()).toBe('online')
+
+    await page!.evaluate(() => {
+      window.dispatchEvent(new Event('offline'))
+    })
+
+    await retry(async () => {
+      expect(headRequestCount).toBeGreaterThanOrEqual(1)
+    })
+
+    expect(await browser.elementById('offline-status').text()).toBe('online')
+  })
 })
