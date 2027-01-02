@@ -1,5 +1,5 @@
 use bincode::{Decode, Encode};
-use memchr::memchr3_iter;
+use memchr::{memchr_iter, memchr2, memchr3_iter};
 use serde::Serialize;
 use simd_utf16_len::utf16_len_bytes;
 use turbo_tasks_hash::DeterministicHash;
@@ -52,7 +52,22 @@ impl SourcePos {
     /// across two calls can result in an incorrect position.
     ///
     /// See <https://tc39.es/ecma262/multipage/ecmascript-language-lexical-grammar.html#sec-line-terminators>
-    pub fn update(&mut self, code: &[u8]) {
+    pub fn update(&mut self, mut code: &[u8]) {
+        // The extra scan only pays off for large, multiline buffers. Look for two LFs
+        // in a short sample, skipping the start so a banner on minified code doesn't
+        // trigger the fast path. This heuristic only affects which scanner we use.
+        if code.len() >= 1024 && memchr_iter(b'\n', &code[256..512]).nth(1).is_some() {
+            // Until the first CR or possible Unicode separator, only LF can end a line.
+            // Take the last LF from the back so memchr can count the rest with SIMD.
+            let end = memchr2(b'\r', 0xE2, code).unwrap_or(code.len());
+            let mut newlines = memchr_iter(b'\n', &code[..end]);
+            if let Some(last) = newlines.next_back() {
+                self.line += 1 + newlines.count() as u32;
+                self.column = 0;
+                code = &code[last + 1..];
+            }
+        }
+
         // Only the line terminators need to be found, which `memchr` does with SIMD. The
         // columns of all but the last line don't matter, so only the final line segment is
         // counted.
@@ -154,6 +169,25 @@ mod tests {
     #[test]
     fn resets_column_after_astral_line() {
         assert_eq!(pos_after("🦀\n🦀a"), (1, 3));
+    }
+
+    #[test]
+    fn counts_lines_in_large_buffers() {
+        let mut pos = SourcePos::new(2);
+        pos.update(b"prefix");
+        let lines = "abc\n".repeat(256);
+        pos.update(lines.as_bytes());
+        assert_eq!(pos, (258, 0));
+        pos.update(format!("{lines}é🦀").as_bytes());
+        assert_eq!(pos, (514, 3));
+    }
+
+    #[test]
+    fn handles_other_terminators_after_many_newlines() {
+        let lines = "abc\n".repeat(256);
+        assert_eq!(pos_after(&format!("{lines}a\rb\r\nc")), (258, 1));
+        assert_eq!(pos_after(&format!("{lines}a\u{2028}b\u{2029}🦀")), (258, 2));
+        assert_eq!(pos_after(&format!("{lines}a…b")), (256, 3));
     }
 
     #[test]
