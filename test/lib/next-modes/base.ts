@@ -16,6 +16,7 @@ import { ChildProcess } from 'child_process'
 import spawn from 'cross-spawn'
 import { quote as shellQuote } from 'shell-quote'
 import { createNextInstall } from '../create-next-install'
+import { linkLocalFileDependencies } from './link-local-file-deps'
 import { getDefaultTestDependencies } from '../default-test-deps'
 import { replaceFile } from '../replace-file'
 import {
@@ -416,6 +417,9 @@ export class NextInstance {
           )
 
           await this.beforeInstall(parentSpan)
+          if (skipIsolatedNext && !skipInstall) {
+            await linkLocalFileDependencies(this.testDir, finalDependencies)
+          }
         } else {
           await createNextInstall({
             parentSpan: rootSpan,
