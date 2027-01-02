@@ -59,6 +59,7 @@ export interface FetchServerResponseOptions {
   readonly nextUrl: string | null
   readonly isHmrRefresh?: boolean
   readonly signal?: AbortSignal
+  readonly keepalive?: boolean
 }
 
 type SpaFetchServerResponseResult = {
@@ -189,7 +190,10 @@ export async function fetchServerResponse(
       }
     }
 
-    const responsePromise = createFetch(url, headers, 'auto', options.signal)
+    const responsePromise = createFetch(url, headers, 'auto', {
+      signal: options.signal,
+      keepalive: options.keepalive,
+    })
     // With Cached Navigations, the response's bytes are kept as they're
     // decoded, so a shell can be cut from them.
     const responseChunks: Array<Uint8Array> | null = process.env
@@ -612,7 +616,7 @@ export async function createFetch(
   url: URL,
   headers: RequestHeaders,
   fetchPriority: 'auto' | 'high' | 'low' | null,
-  signal?: AbortSignal
+  requestInit?: Pick<RequestInit, 'signal' | 'keepalive'>
 ): Promise<RSCResponse> {
   // TODO: In output: "export" mode, the headers do nothing. Omit them (and the
   // cache busting search param) from the request so they're
@@ -645,7 +649,7 @@ export async function createFetch(
     credentials: 'same-origin',
     headers,
     priority: fetchPriority || undefined,
-    signal,
+    ...requestInit,
   }
   // `fetchUrl` is slightly different from `url` because we add a cache-busting
   // search param to it. This should not leak outside of this function, so we
