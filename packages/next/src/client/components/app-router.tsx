@@ -26,6 +26,7 @@ import {
   NavigationPromisesContext,
   type NavigationPromises,
 } from '../../shared/lib/hooks-client-context.shared-runtime'
+import { useLayoutCacheNode } from './use-layout-cache-node'
 import { useActionQueue } from './use-action-queue'
 import { setLastCommittedTree } from './router-reducer/reducers/committed-state'
 import { AppRouterAnnouncer } from './app-router-announcer'
@@ -439,6 +440,7 @@ function Router({
   }, [])
 
   const { root, tree, nextUrl, scrollRef, previousNextUrl } = state
+  const rootLayout = useLayoutCacheNode(root.tree)
 
   // Add memoized pathParams for useParams.
   const pathParams = useMemo(() => {
@@ -506,7 +508,7 @@ function Router({
       {/* RootLayoutBoundary enables detection of Suspense boundaries around the root layout.
           When users wrap their layout in <Suspense>, this creates the component stack pattern
           "Suspense -> RootLayoutBoundary" which dynamic-rendering.ts uses to allow dynamic rendering. */}
-      <RootLayoutBoundary>{root.tree.data.rsc}</RootLayoutBoundary>
+      <RootLayoutBoundary>{rootLayout.rsc}</RootLayoutBoundary>
       <AppRouterAnnouncer tree={tree} />
     </RedirectBoundary>
   )

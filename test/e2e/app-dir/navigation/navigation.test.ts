@@ -1,5 +1,6 @@
 import { nextTestSetup } from 'e2e-utils'
 import { retry, waitFor } from 'next-test-utils'
+import type * as Playwright from 'playwright'
 import { registerNestedNavigationTests } from '../navigation-nested-utils'
 
 // bump this every time you want to validate flakiness: 1
@@ -7,6 +8,36 @@ import { registerNestedNavigationTests } from '../navigation-nested-utils'
 describe('app dir - navigation', () => {
   const { next, isNextDev } = nextTestSetup({
     files: __dirname,
+  })
+
+  it('should navigate while a refresh of the shared layout is pending', async () => {
+    let page!: Playwright.Page
+    const browser = await next.browser('/push-and-refresh', {
+      beforePageLoad(p: Playwright.Page) {
+        page = p
+      },
+    })
+    const target = page.getByRole('heading', { name: 'Target' })
+    let hold!: (route: Playwright.Route) => void
+    const pending = new Promise<Playwright.Route>((resolve) => {
+      hold = resolve
+    })
+    // Hold only the refresh. Let the navigation reach the server normally.
+    await page.route((url) => url.pathname === '/push-and-refresh', hold, {
+      times: 1,
+    })
+    await browser.eval('window.next.router.refresh()')
+    const refresh = await pending
+    try {
+      await browser.eval('window.next.router.push("/push-and-refresh/dest")')
+      await target.waitFor({ state: 'visible' })
+    } finally {
+      await refresh.continue()
+      await refresh.request().response()
+    }
+
+    expect(await target.isVisible()).toBe(true)
+    expect(new URL(await browser.url()).pathname).toBe('/push-and-refresh/dest')
   })
 
   describe('query string', () => {
