@@ -115,6 +115,54 @@ export interface PrerenderResumeDataCache {
  */
 export type ResumeDataCache = RenderResumeDataCache | PrerenderResumeDataCache
 
+/**
+ * A Map that lists only the entries that were read from it.
+ */
+class ReadEntriesMap<K, V> extends Map<K, V> {
+  // Assigned after super(), which fills the map through `set`.
+  private readonly readKeys = new Set<K>()
+
+  get(key: K): V | undefined {
+    if (super.has(key)) {
+      this.readKeys.add(key)
+    }
+    return super.get(key)
+  }
+
+  get size(): number {
+    return this.readKeys.size
+  }
+
+  *entries(): MapIterator<[K, V]> {
+    for (const key of this.readKeys) {
+      yield [key, super.get(key) as V]
+    }
+  }
+
+  [Symbol.iterator](): MapIterator<[K, V]> {
+    return this.entries()
+  }
+}
+
+/**
+ * Wraps a seed taken from a more specific prerender, for a fallback shell. The
+ * seed also holds entries that depend on the params the shell doesn't know.
+ * The shell doesn't collect their tags, so nothing would invalidate them if
+ * they were persisted with it, and a resume for the params they belong to
+ * would render them after their tags were revalidated. Only entries that the
+ * shell reads are therefore listed when the cache is serialized.
+ */
+export function createFallbackShellResumeDataCache(
+  seed: ResumeDataCache
+): RenderResumeDataCache {
+  return {
+    ...seed,
+    mutable: false,
+    cache: new ReadEntriesMap(seed.cache),
+    fetch: new ReadEntriesMap(seed.fetch),
+  }
+}
+
 type ResumeStoreSerialized = {
   store: {
     cache: {
