@@ -2252,6 +2252,7 @@ async fn handle_dynamic_import<'a>(
         source,
         ignore_dynamic_requests,
         lazy_compilation,
+        tracing_only,
         ..
     } = state;
 
@@ -2276,6 +2277,7 @@ async fn handle_dynamic_import<'a>(
         &linked_args,
         handler,
         origin,
+        &state.origin_path,
         source,
         &state.inner_assets,
         ignore_dynamic_requests,
@@ -2284,6 +2286,7 @@ async fn handle_dynamic_import<'a>(
         export_usage,
         link_context,
         lazy_compilation,
+        tracing_only,
     )
     .await
 }
@@ -2294,6 +2297,7 @@ async fn handle_dynamic_import_with_linked_args(
     linked_args: &[JsValue<'_>],
     handler: &Handler,
     origin: ResolvedVc<Box<dyn ResolveOrigin>>,
+    origin_path: &FileSystemPath,
     source: ResolvedVc<Box<dyn Source>>,
     inner_assets: &Option<ReadRef<InnerAssets>>,
     ignore_dynamic_requests: bool,
@@ -2302,9 +2306,15 @@ async fn handle_dynamic_import_with_linked_args(
     export_usage: ExportUsage,
     link_context: ValueLinkContext,
     lazy_compilation: bool,
+    tracing_only: bool,
 ) -> Result<()> {
     if linked_args.len() == 1 || linked_args.len() == 2 {
         let pat = js_value_to_pattern(&linked_args[0]);
+        let pat = if tracing_only {
+            root_path_to_relative_request(pat, &origin_path.parent())
+        } else {
+            pat
+        };
         let options = linked_args.get(1);
         let import_annotations = options
             .and_then(|options| {
@@ -2821,6 +2831,7 @@ where
                 args,
                 handler,
                 origin,
+                &state.origin_path,
                 source,
                 &state.inner_assets,
                 ignore_dynamic_requests,
@@ -2829,6 +2840,7 @@ where
                 export_usage,
                 link_context,
                 state.lazy_compilation,
+                state.tracing_only,
             )
             .await?;
         }
@@ -2971,6 +2983,11 @@ where
                 // statically analyze-able with ignore_dynamic_requests =
                 // true
                 let pat = js_value_to_pattern(&args[0]);
+                let pat = if state.tracing_only {
+                    root_path_to_relative_request(pat, &state.origin_path.parent())
+                } else {
+                    pat
+                };
                 if !pat.has_constant_parts() {
                     let (args, hints) = explain_args(args);
                     handler.span_warn_with_code(
@@ -3397,6 +3414,11 @@ where
             if !args.is_empty() {
                 let first_arg = &args[0];
                 let pat = js_value_to_pattern(first_arg);
+                let pat = if state.tracing_only {
+                    root_path_to_relative_request(pat, &state.origin_path.parent())
+                } else {
+                    pat
+                };
                 if !pat.has_constant_parts() {
                     let (args, hints) = explain_args(args);
                     handler.span_warn_with_code(
@@ -4877,7 +4899,14 @@ async fn value_visitor_inner<'a>(
             ) =>
         {
             let (_, args) = call.into_parts();
-            require_resolve_visitor(arena, *state.origin, args).await?
+            require_resolve_visitor(
+                arena,
+                *state.origin,
+                &state.origin_path,
+                state.tracing_only,
+                args,
+            )
+            .await?
         }
         JsValue::Call(_, ref call)
             if matches!(
@@ -5183,10 +5212,17 @@ fn resolve_file_url(base: &str, url: &str) -> Option<String> {
 async fn require_resolve_visitor<'a>(
     arena: &'a ThreadLocal<Bump>,
     origin: Vc<Box<dyn ResolveOrigin>>,
+    origin_path: &FileSystemPath,
+    tracing_only: bool,
     args: BumpVec<'a, JsValue<'a>>,
 ) -> Result<JsValue<'a>> {
     Ok(if args.len() == 1 {
         let pat = js_value_to_pattern(&args[0]);
+        let pat = if tracing_only {
+            root_path_to_relative_request(pat, &origin_path.parent())
+        } else {
+            pat
+        };
         let request = Request::parse(pat.clone());
         let resolved = cjs_resolve_source(
             origin,

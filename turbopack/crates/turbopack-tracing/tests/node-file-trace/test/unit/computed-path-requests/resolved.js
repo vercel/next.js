@@ -1,0 +1,1 @@
+require('./resolved-dep.js')

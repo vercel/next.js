@@ -1,0 +1,14 @@
+;[
+  'package.json',
+  'test/unit/computed-path-requests/derived-dep.js',
+  'test/unit/computed-path-requests/derived.js',
+  'test/unit/computed-path-requests/forked-dep.js',
+  'test/unit/computed-path-requests/forked.js',
+  'test/unit/computed-path-requests/imported-dep.js',
+  'test/unit/computed-path-requests/imported.js',
+  'test/unit/computed-path-requests/input.js',
+  'test/unit/computed-path-requests/resolved-dep.js',
+  'test/unit/computed-path-requests/resolved-required-dep.js',
+  'test/unit/computed-path-requests/resolved-required.js',
+  'test/unit/computed-path-requests/resolved.js',
+]
