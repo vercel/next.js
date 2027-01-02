@@ -6,9 +6,16 @@ it('createRequire with import.meta.url works', () => {
   expect(foo).toBe('foo')
 })
 
-it('createRequire with URL works', () => {
-  // Currently (incorrectly) emits an error about `Module not found: Can't resolve './sub/'`
+it('createRequire with URL to current directory works', () => {
+  const require = createRequire(new URL('.', import.meta.url))
+  const bar = require('./bar.cjs')
+  expect(bar).toBe('bar')
+})
+
+it('createRequire with URL to subdirectory works', () => {
   const require = createRequire(new URL('./sub/', import.meta.url))
   const foo = require('./foo.js')
+  const baz = require('./baz.cjs')
   expect(foo).toBe('foo')
+  expect(baz).toBe('baz')
 })
