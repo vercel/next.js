@@ -383,12 +383,12 @@ async fn parse_internal(
     loose_errors: bool,
     inline_helpers: bool,
 ) -> Result<Vc<ParseResult>> {
-    let content = source.content();
+    let content_vc = source.content();
     let source_ident = source.ident().await?;
     let fs_path = &source_ident.path;
     let ident = &*source.ident().to_string().await?;
     let file_path_hash = hash_xxh3_hash64(ident) as u128;
-    let content = match content.await {
+    let content = match content_vc.await {
         Ok(content) => content,
         Err(error) => {
             let error: RcStr = PrettyPrintError(&error).to_string().into();
@@ -411,7 +411,10 @@ async fn parse_internal(
         }
     };
     Ok(match &*content {
-        AssetContent::File(file) => match &*file.await? {
+        AssetContent::File(_) | AssetContent::Composed(_) => match &*content_vc
+            .file_content()
+            .await?
+        {
             FileContent::NotFound => ParseResult::NotFound.cell(),
             FileContent::Content(file) => {
                 let transforms = &*transforms.await?;

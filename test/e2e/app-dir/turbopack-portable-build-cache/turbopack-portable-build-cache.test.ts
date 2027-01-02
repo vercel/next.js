@@ -86,6 +86,7 @@ describe('turbopack-portable-build-cache', () => {
          "next_napi_bindings::next_api::project::get_all_written_entrypoints_with_issues_operation",
          "next_napi_bindings::next_api::project::write_dist_dir_files_operation",
          "turbo_tasks_env::uppercase_env_map",
+         "turbo_tasks_fs::cell_rope::ComposedFile::content",
          "turbopack_core::ident::AssetIdent::new_inner",
        ]
       `)
@@ -100,6 +101,7 @@ describe('turbopack-portable-build-cache', () => {
          "<turbo_tasks_fs::disk::DiskFileSystem as dyn turbo_tasks_fs::FileSystem>::raw_read_dir",
          "<turbo_tasks_fs::disk::DiskFileSystem as dyn turbo_tasks_fs::FileSystem>::read",
          "<turbo_tasks_fs::disk::DiskFileSystem as dyn turbo_tasks_fs::FileSystem>::write",
+         "<turbo_tasks_fs::disk::DiskFileSystem as dyn turbo_tasks_fs::FileSystem>::write_composed",
          "next_api::operation::entrypoints_without_collectibles_operation_turbo_tasks_function_inline::{{closure}}::inner_entrypoints_without_collectibles_operation",
          "next_api::project::ProjectContainer::project",
          "next_api::project::project_root_path_operation",
@@ -108,6 +110,7 @@ describe('turbopack-portable-build-cache', () => {
          "next_napi_bindings::next_api::project::get_all_written_entrypoints_with_issues_operation",
          "next_napi_bindings::next_api::project::write_dist_dir_files_operation",
          "turbo_tasks_env::uppercase_env_map",
+         "turbo_tasks_fs::cell_rope::ComposedFile::content",
          "turbo_tasks_fs::disk::DiskFileSystem::new_internal",
          "turbopack_core::ident::AssetIdent::new_inner",
        ]
@@ -226,6 +229,7 @@ describe('turbopack-portable-build-cache', () => {
          "next_napi_bindings::next_api::project::get_all_written_entrypoints_with_issues_operation",
          "next_napi_bindings::next_api::project::write_dist_dir_files_operation",
          "turbo_tasks_env::uppercase_env_map",
+         "turbo_tasks_fs::cell_rope::ComposedFile::content",
          "turbopack_core::ident::AssetIdent::new_inner",
          "turbopack_node::evaluate::common_node_env",
          "turbopack_node::evaluate::create_evaluate_pool_assets_operation",
@@ -246,6 +250,7 @@ describe('turbopack-portable-build-cache', () => {
          "<turbo_tasks_fs::disk::DiskFileSystem as dyn turbo_tasks_fs::FileSystem>::read_link",
          "<turbo_tasks_fs::disk::DiskFileSystem as dyn turbo_tasks_fs::FileSystem>::track_file_with_timestamps",
          "<turbo_tasks_fs::disk::DiskFileSystem as dyn turbo_tasks_fs::FileSystem>::write",
+         "<turbo_tasks_fs::disk::DiskFileSystem as dyn turbo_tasks_fs::FileSystem>::write_composed",
          "next_api::operation::entrypoints_without_collectibles_operation_turbo_tasks_function_inline::{{closure}}::inner_entrypoints_without_collectibles_operation",
          "next_api::project::ProjectContainer::project",
          "next_api::project::project_root_path_operation",
@@ -254,6 +259,7 @@ describe('turbopack-portable-build-cache', () => {
          "next_napi_bindings::next_api::project::get_all_written_entrypoints_with_issues_operation",
          "next_napi_bindings::next_api::project::write_dist_dir_files_operation",
          "turbo_tasks_env::uppercase_env_map",
+         "turbo_tasks_fs::cell_rope::ComposedFile::content",
          "turbo_tasks_fs::disk::DiskFileSystem::new_internal",
          "turbo_tasks_fs::read_glob::track_glob_with_timestamps",
          "turbo_tasks_fs::read_glob::track_glob_with_timestamps_inner",

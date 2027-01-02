@@ -28,7 +28,7 @@ use turbopack::{
         ModuleRuleEffect, RuleCondition, TypescriptTransformOptions,
     },
 };
-use turbopack_browser::BrowserChunkingContext;
+use turbopack_browser::{BrowserChunkingContext, ecmascript::EcmascriptBrowserChunk};
 use turbopack_core::{
     asset::{Asset, AssetContent},
     chunk::{
@@ -54,6 +54,7 @@ use turbopack_core::{
     },
     output::{OutputAsset, OutputAssets, OutputAssetsReference, OutputAssetsWithReferenced},
     reference_type::{EntryReferenceSubType, ReferenceType, ReferenceTypeCondition},
+    source_map::SourceMapAsset,
 };
 use turbopack_css::emit_options::CssEmitOptions;
 use turbopack_ecmascript::{
@@ -68,7 +69,7 @@ use turbopack_ecmascript_plugins::transform::{
 };
 use turbopack_ecmascript_runtime::RuntimeType;
 use turbopack_env::ProcessEnvAsset;
-use turbopack_nodejs::NodeJsChunkingContext;
+use turbopack_nodejs::{EcmascriptBuildNodeChunk, NodeJsChunkingContext};
 use turbopack_resolve::resolve_options_context::ResolveOptionsContext;
 use turbopack_test_utils::snapshot::{UPDATE, diff, expected, matches_expected, snapshot_issues};
 
@@ -789,8 +790,34 @@ async fn walk_asset(
         diff(path.clone(), asset.content()).await?;
     }
 
-    queue.extend(asset.references().all_assets().await?.iter().copied());
+    let references = asset.references().all_assets().await?;
+    check_chunk_source_maps_are_composed(asset, &references).await?;
+    queue.extend(references.iter().copied());
 
+    Ok(())
+}
+
+/// The source maps of browser and Node.js output chunks are composed from their items' map cells,
+/// so emitting them persists references to those cells instead of a copy of the map.
+async fn check_chunk_source_maps_are_composed(
+    asset: ResolvedVc<Box<dyn OutputAsset>>,
+    references: &[ResolvedVc<Box<dyn OutputAsset>>],
+) -> Result<()> {
+    if ResolvedVc::try_downcast_type::<EcmascriptBrowserChunk>(asset).is_none()
+        && ResolvedVc::try_downcast_type::<EcmascriptBuildNodeChunk>(asset).is_none()
+    {
+        return Ok(());
+    }
+    for &reference in references {
+        if ResolvedVc::try_downcast_type::<SourceMapAsset>(reference).is_some()
+            && !matches!(*reference.content().await?, AssetContent::Composed(_))
+        {
+            bail!(
+                "the source map of {} isn't composed",
+                asset.path().await?.path
+            );
+        }
+    }
     Ok(())
 }
 
@@ -798,11 +825,74 @@ async fn same_content(
     a: ResolvedVc<Box<dyn OutputAsset>>,
     b: ResolvedVc<Box<dyn OutputAsset>>,
 ) -> Result<bool> {
-    Ok(match (&*a.content().await?, &*b.content().await?) {
-        (AssetContent::File(a), AssetContent::File(b)) => *a.await? == *b.await?,
+    let (a, b) = (a.content().await?, b.content().await?);
+    Ok(match (&*a, &*b) {
         (AssetContent::Redirect(a), AssetContent::Redirect(b)) => a == b,
-        _ => false,
+        // Flat and composed files are interchangeable: compare their bytes and meta.
+        (a, b) => match (a.as_file_content(), b.as_file_content()) {
+            (Some(a), Some(b)) => *a.await? == *b.await?,
+            _ => false,
+        },
     })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn same_content_compares_flat_and_composed_files() -> Result<()> {
+    let tt = TurboTasks::new(TurboTasksBackend::new(
+        BackendOptions::default(),
+        noop_backing_storage(),
+    ));
+    tt.run_once(async {
+        same_content_compares_flat_and_composed_files_operation()
+            .read_strongly_consistent()
+            .await?;
+        anyhow::Ok(())
+    })
+    .await
+}
+
+#[turbo_tasks::function(operation, root)]
+async fn same_content_compares_flat_and_composed_files_operation() -> Result<Vc<()>> {
+    use turbo_tasks_fs::{
+        CellRopeBuilder, ComposedFile, File, FileContent, FileMeta, VirtualFileSystem, rope::Rope,
+    };
+    use turbopack_core::virtual_output::VirtualOutputAsset;
+
+    let path = Vc::upcast::<Box<dyn FileSystem>>(VirtualFileSystem::new())
+        .root()
+        .await?
+        .join("out.js")?;
+    let asset = async |content: AssetContent| -> Result<ResolvedVc<Box<dyn OutputAsset>>> {
+        Ok(ResolvedVc::upcast(
+            VirtualOutputAsset::new(path.clone(), content.cell())
+                .to_resolved()
+                .await?,
+        ))
+    };
+    let flat = async |text: &'static str| {
+        asset(AssetContent::File(
+            FileContent::Content(File::from(text)).resolved_cell(),
+        ))
+        .await
+    };
+    // `text` split over an inline segment and a referenced cell.
+    let composed = async |head: &'static str, tail: &'static str| {
+        let mut builder = CellRopeBuilder::default();
+        builder += head;
+        builder.push_cell(Rope::from(tail).resolved_cell());
+        asset(AssetContent::Composed(
+            ComposedFile::new(builder.build_resolved_cell(), FileMeta::default()).resolved_cell(),
+        ))
+        .await
+    };
+
+    let same = composed("sa", "me").await?;
+    assert!(same_content(same, composed("s", "ame").await?).await?);
+    assert!(same_content(flat("same").await?, same).await?);
+    assert!(same_content(same, flat("same").await?).await?);
+    assert!(!same_content(flat("same").await?, composed("sa", "ne").await?).await?);
+    assert!(!same_content(same, composed("sa", "ne").await?).await?);
+    Ok(Vc::cell(()))
 }
 
 async fn maybe_load_env(

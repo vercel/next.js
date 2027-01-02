@@ -13,7 +13,7 @@ use std::{
     time::SystemTime,
 };
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use bincode::{Decode, Encode};
 use futures::FutureExt;
@@ -37,10 +37,10 @@ use turbo_unix_path::{normalize_path, sys_to_unix, unix_to_sys};
 #[cfg(windows)]
 use crate::windows::{is_link_junction_point, to_verbatim_with_case_folded_disk};
 use crate::{
-    AnyhowWrapper, CellRope, CompletionWithTimestamps, ComposedFile, DiskFileSystemMap, File,
-    FileComparison, FileContent, FileMeta, FileSystem, FileSystemEntryType, FileSystemPath,
-    FileSystemPathOption, LinkContent, LinkTarget, Mtime, PersistedFileContent,
-    RawDirectoryContent, RawDirectoryEntry, WriteLinkContent, WriteLinkTargetType,
+    AnyhowWrapper, CompletionWithTimestamps, ComposedFile, DiskFileSystemMap, File, FileComparison,
+    FileContent, FileMeta, FileSystem, FileSystemEntryType, FileSystemPath, FileSystemPathOption,
+    LinkContent, LinkTarget, Mtime, PersistedFileContent, RawDirectoryContent, RawDirectoryEntry,
+    WriteLinkContent, WriteLinkTargetType,
     canonicalized_path_cache::CanonicalizedPathWalkCache,
     completion_with_timestamps::system_time_to_nanos,
     created_dirs::CreatedDirs,
@@ -1773,12 +1773,11 @@ async fn declare_write(
 enum WriteEffectContent {
     /// Bytes persisted as a whole ([`DiskFileSystem::write`]).
     Flat(ResolvedVc<PersistedFileContent>),
-    /// A [`CellRope`] whose bytes are persisted by the cells it references, and the file's meta
-    /// ([`DiskFileSystem::write_composed`]).
-    Composed {
-        rope: ResolvedVc<CellRope>,
-        meta: FileMeta,
-    },
+    /// The output of [`ComposedFile::content`] ([`DiskFileSystem::write_composed`]). Only its hash
+    /// is persisted (see [`FileContent`]); the bytes are persisted by the cells its
+    /// [`CellRope`](crate::CellRope) references, and reading it after a cache restore re-runs that
+    /// task to read them.
+    Composed(ResolvedVc<FileContent>),
 }
 
 /// What a write declares for a file. See [`prepare_write`] and [`prepare_composed_write`].
@@ -1808,22 +1807,20 @@ async fn prepare_write(content: ResolvedVc<FileContent>) -> Result<Vc<PreparedWr
 
 /// Prepares [`DiskFileSystem::write_composed`]'s effect, in its own task so that it is persisted.
 ///
-/// Only the [`CellRope`] (inline bytes plus references) and the meta are persisted, because the
-/// referenced cells persist the bytes already. Its bytes are read (tracked) to compute the content
-/// hash, so the hash follows the referenced cells; they aren't kept. The hash is the one a flat
-/// write of the same bytes and meta gets, so switching a path between the two doesn't rewrite an
-/// unchanged file, and a meta-only change rewrites it.
+/// The bytes come from [`ComposedFile::content`], a task of its own whose output persists only a
+/// hash, so this persists no copy of them: the [`CellRope`](crate::CellRope)'s referenced cells
+/// persist them already. Reading the content tracks it, so the hash follows the referenced cells.
+/// The hash is the one a flat write of the same bytes and meta gets, so switching a path between
+/// the two doesn't rewrite an unchanged file, and a meta-only change rewrites it.
 #[turbo_tasks::function]
 async fn prepare_composed_write(content: ResolvedVc<ComposedFile>) -> Result<Vc<PreparedWrite>> {
-    let composed = content.await?;
-    let rope = composed.rope();
-    let file = composed.file(rope.await?.read().await?);
-    let content_hash = composed_content_hash(file);
+    let file_content = content.content().to_resolved().await?;
+    let FileContent::Content(file) = &*file_content.await? else {
+        bail!("a composed file always has content");
+    };
+    let content_hash = composed_content_hash(file.clone());
     Ok(PreparedWrite {
-        content: WriteEffectContent::Composed {
-            rope,
-            meta: composed.meta().clone(),
-        },
+        content: WriteEffectContent::Composed(file_content),
         content_hash,
     }
     .cell())
@@ -1870,8 +1867,8 @@ impl Effect for WriteEffect {
             // cell — that would pin it and defeat the eviction this refactor enables.
             match &self.content {
                 WriteEffectContent::Flat(content) => Some((*content).untracked().await?),
-                WriteEffectContent::Composed { rope, meta } => {
-                    capture_composed(*rope, meta, self.content_hash)
+                WriteEffectContent::Composed(content) => {
+                    capture_composed(*content, self.content_hash)
                         .await
                         .map(ReadRef::new_owned)
                 }
@@ -1886,30 +1883,30 @@ impl Effect for WriteEffect {
     }
 }
 
-/// Reads a composed write's bytes for [`WriteEffect::capture`]. The captured bytes only live in
-/// memory until the effect is applied.
+/// Reads a composed write's bytes for [`WriteEffect::capture`] from the output of
+/// [`ComposedFile::content`]. The captured bytes only live in memory until the effect is applied.
 ///
-/// The referenced cells may have changed since the effect was declared (a `CellRope` points at the
-/// cells' *current* values) or may fail to read, e.g. while they are being recomputed. Then the
-/// bytes don't match `content_hash` and this returns `None`: no content is captured, so applying
-/// the effect takes the `ApplyError::Retry` path, which invalidates the producer. Stale or mixed
-/// bytes are never written.
+/// After a cache restore only the content's hash is persisted, so reading it re-runs
+/// [`ComposedFile::content`], which reads the referenced cells as a task of its own. Many captures
+/// waiting on those tasks let them run in parallel on the task workers.
+///
+/// The referenced cells may have changed since the effect was declared, so the content may be
+/// newer than `content_hash`, or fail to read while it is being recomputed. Then this returns
+/// `None`: no content is captured, so applying the effect takes the `ApplyError::Retry` path, which
+/// invalidates the producer. Stale or mixed bytes are never written.
 async fn capture_composed(
-    rope: ResolvedVc<CellRope>,
-    meta: &FileMeta,
+    content: ResolvedVc<FileContent>,
     content_hash: u128,
 ) -> Option<PersistedFileContent> {
-    let bytes = async {
-        // INVALIDATION: the effect's producer already depends on the rope's content through the
-        // tracked read that computed `content_hash`. Stale bytes fail the hash check below and are
-        // retried.
-        rope.untracked().await?.read_untracked().await
-    }
-    .await
-    .ok()?;
-    let file = File::from(bytes).with_meta(meta.clone());
+    // INVALIDATION: the effect's producer already depends on the content through the tracked read
+    // that computed `content_hash`. Content that changed since then fails the hash check below and
+    // is retried.
+    let content = content.untracked().await.ok()?;
+    let FileContent::Content(file) = &*content else {
+        return None;
+    };
     (composed_content_hash(file.clone()) == content_hash)
-        .then(|| PersistedFileContent::Content(file))
+        .then(|| PersistedFileContent::Content(file.clone()))
 }
 
 /// How much a file write buffers before writing to the file, see [`write_file_content`].
@@ -2274,7 +2271,7 @@ mod tests {
         use super::extract_effects_operation;
         use crate::{
             CellRope, CellRopeBuilder, ComposedFile, DiskFileSystem, File, FileContent, FileMeta,
-            FileSystemPath, Permissions, PersistedFileContent,
+            FileSystemPath, Permissions, PersistedFileContent, SkippableRope,
             disk::{
                 PreparedWrite, WriteEffectContent, capture_composed, composed_content_hash,
                 prepare_composed_write, prepare_write,
@@ -2399,9 +2396,49 @@ mod tests {
             builder.build_cell()
         }
 
+        #[turbo_tasks::function]
+        fn rope_cell(text: RcStr) -> Vc<Rope> {
+            Rope::from(text.to_string()).cell()
+        }
+
+        #[turbo_tasks::function]
+        fn skippable_cell(text: RcStr, start: usize, end: usize) -> Vc<SkippableRope> {
+            SkippableRope::new(Rope::from(text.to_string()), Some(start..end)).cell()
+        }
+
+        /// The bytes `same` spread over every kind of segment: inline bytes, a nested rope
+        /// referencing a cell, and a cell with a skipped range. The flattened [`Rope`] then has
+        /// a different structure than a flat file's single buffer.
+        #[turbo_tasks::function]
+        async fn segmented_same_rope() -> Result<Vc<CellRope>> {
+            let mut nested = CellRopeBuilder::default();
+            nested.push_cell(rope_cell(rcstr!("a")).to_resolved().await?);
+            let mut builder = CellRopeBuilder::default();
+            builder += "s";
+            builder.push_rope(nested.build_resolved_cell());
+            builder.push_skippable(
+                skippable_cell(rcstr!("m--e"), 1, 3).to_resolved().await?,
+                true,
+            );
+            Ok(builder.build_cell())
+        }
+
         #[turbo_tasks::function(operation, root)]
         fn same_rope_operation() -> Vc<CellRope> {
             same_rope()
+        }
+
+        /// The content of a composed file made of [`same_rope`], with a default or script meta.
+        #[turbo_tasks::function(operation, root)]
+        async fn same_content_operation(script: bool) -> Result<Vc<FileContent>> {
+            let meta = if script {
+                script_meta()
+            } else {
+                FileMeta::default()
+            };
+            Ok(ComposedFile::new(same_rope().to_resolved().await?, meta)
+                .cell()
+                .content())
         }
 
         /// A meta for a script: executable, written atomically.
@@ -2422,8 +2459,17 @@ mod tests {
         }
 
         #[turbo_tasks::function(operation, root)]
-        async fn prepare_composed_operation(executable: bool) -> Result<Vc<PreparedWrite>> {
-            let rope = same_rope().to_resolved().await?;
+        async fn prepare_composed_operation(
+            executable: bool,
+            segmented: bool,
+        ) -> Result<Vc<PreparedWrite>> {
+            let rope = if segmented {
+                segmented_same_rope()
+            } else {
+                same_rope()
+            }
+            .to_resolved()
+            .await?;
             Ok(prepare_composed_write(
                 ComposedFile::new(rope, meta(executable)).cell(),
             ))
@@ -2437,8 +2483,9 @@ mod tests {
         }
 
         /// A composed write persists only the rope, with the hash a flat write of the same bytes
-        /// and meta gets, so switching a path between the two doesn't rewrite an unchanged file,
-        /// while a meta-only change does.
+        /// and meta gets, however the rope is segmented, so switching a path between the two
+        /// doesn't rewrite an unchanged file. Changing the permissions changes the hash (and
+        /// rewrites the file); `atomic_write` isn't part of the hash (see `FileMeta`).
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn composed_and_flat_writes_of_the_same_bytes_share_their_hash() {
             let tt = turbo_tasks::TurboTasks::new(TurboTasksBackend::new(
@@ -2447,23 +2494,28 @@ mod tests {
             ));
             tt.run_once(async move {
                 for executable in [false, true] {
-                    let composed = prepare_composed_operation(executable)
-                        .read_strongly_consistent()
-                        .await?;
                     let flat = prepare_flat_operation(executable)
                         .read_strongly_consistent()
                         .await?;
-                    assert!(matches!(
-                        composed.content,
-                        WriteEffectContent::Composed { .. }
-                    ));
                     assert!(matches!(flat.content, WriteEffectContent::Flat(_)));
-                    assert_eq!(composed.content_hash, flat.content_hash);
+                    for segmented in [false, true] {
+                        let composed = prepare_composed_operation(executable, segmented)
+                            .read_strongly_consistent()
+                            .await?;
+                        assert!(matches!(
+                            composed.content,
+                            WriteEffectContent::Composed { .. }
+                        ));
+                        assert_eq!(
+                            composed.content_hash, flat.content_hash,
+                            "executable: {executable}, segmented: {segmented}"
+                        );
+                    }
                 }
-                let plain = prepare_composed_operation(false)
+                let plain = prepare_composed_operation(false, false)
                     .read_strongly_consistent()
                     .await?;
-                let script = prepare_composed_operation(true)
+                let script = prepare_composed_operation(true, false)
                     .read_strongly_consistent()
                     .await?;
                 assert_ne!(plain.content_hash, script.content_hash);
@@ -2576,41 +2628,31 @@ mod tests {
                 noop_backing_storage(),
             ));
             tt.run_once(async move {
-                let rope = same_rope_operation()
+                let content = same_content_operation(false)
                     .resolve()
                     .strongly_consistent()
                     .await?;
-
-                let default_meta = FileMeta::default();
-                let Some(PersistedFileContent::Content(file)) = capture_composed(
-                    rope,
-                    &default_meta,
-                    composed_content_hash(File::from("same")),
-                )
-                .await
+                let Some(PersistedFileContent::Content(file)) =
+                    capture_composed(content, composed_content_hash(File::from("same"))).await
                 else {
                     bail!("expected the rope's bytes to be captured");
                 };
                 assert_eq!(file.content().to_str()?, "same");
 
                 assert!(
-                    capture_composed(
-                        rope,
-                        &default_meta,
-                        composed_content_hash(File::from("other"))
-                    )
-                    .await
-                    .is_none()
+                    capture_composed(content, composed_content_hash(File::from("other")))
+                        .await
+                        .is_none()
                 );
                 // The meta is part of the hash: bytes captured for another meta don't match.
+                let script_content = same_content_operation(true)
+                    .resolve()
+                    .strongly_consistent()
+                    .await?;
                 assert!(
-                    capture_composed(
-                        rope,
-                        &script_meta(),
-                        composed_content_hash(File::from("same"))
-                    )
-                    .await
-                    .is_none()
+                    capture_composed(script_content, composed_content_hash(File::from("same")))
+                        .await
+                        .is_none()
                 );
                 anyhow::Ok(())
             })
