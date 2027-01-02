@@ -1,0 +1,1 @@
+require('./self-dep.js')

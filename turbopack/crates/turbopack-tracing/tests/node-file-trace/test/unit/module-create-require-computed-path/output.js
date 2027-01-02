@@ -1,0 +1,9 @@
+;[
+  'package.json',
+  'test/unit/module-create-require-computed-path/anchor.cjs',
+  'test/unit/module-create-require-computed-path/input.js',
+  'test/unit/module-create-require-computed-path/outside-dep.cjs',
+  'test/unit/module-create-require-computed-path/outside.cjs',
+  'test/unit/module-create-require-computed-path/sub/inside-dep.cjs',
+  'test/unit/module-create-require-computed-path/sub/inside.cjs',
+]
