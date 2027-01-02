@@ -1,0 +1,18 @@
+;[
+  'test/unit/nested-package-type/data/file.txt',
+  'test/unit/nested-package-type/input.js',
+  'test/unit/nested-package-type/linked-scope/glue.js',
+  'test/unit/nested-package-type/linked-scope/package.json',
+  'test/unit/nested-package-type/other/glue.cjs',
+  'test/unit/nested-package-type/package.json',
+  'test/unit/nested-package-type/plain/glue.js',
+  'test/unit/nested-package-type/read/data.js',
+  'test/unit/nested-package-type/read/package.json',
+  'test/unit/nested-package-type/real/glue.js',
+  'test/unit/nested-package-type/real/package.json',
+  'test/unit/nested-package-type/scoped/dir/listed.js',
+  'test/unit/nested-package-type/scoped/package.json',
+  'test/unit/nested-package-type/shared/package.json',
+  'test/unit/nested-package-type/wasm/glue.js',
+  'test/unit/nested-package-type/wasm/package.json',
+]
