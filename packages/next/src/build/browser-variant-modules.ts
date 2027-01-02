@@ -7,6 +7,7 @@
 // `packages/next/dist` (extension omitted).
 export const browserVariantModules = [
   'client/components/client-boundary-params',
+  'client/components/handle-isr-error',
   'client/components/instant-samples',
   'client/components/instant-validation/impl',
   'client/components/navigation-dynamic-rendering',

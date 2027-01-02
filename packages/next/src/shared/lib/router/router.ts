@@ -38,7 +38,7 @@ import { getNextPathnameInfo } from './utils/get-next-pathname-info'
 import { formatNextPathnameInfo } from './utils/format-next-pathname-info'
 import { compareRouterStates } from './utils/compare-states'
 import { isLocalURL } from './utils/is-local-url'
-import { isBot } from './utils/is-bot'
+import { isBotClient } from './utils/is-bot'
 import { omit } from './utils/omit'
 import { interpolateAs } from './utils/interpolate-as'
 import { disableSmoothScrollDuringRouteTransition } from './utils/disable-smooth-scroll'
@@ -2690,7 +2690,10 @@ export default class Router implements BaseRouter {
       return
     }
 
-    if (typeof window !== 'undefined' && isBot(window.navigator.userAgent)) {
+    if (
+      typeof window !== 'undefined' &&
+      isBotClient(window.navigator.userAgent)
+    ) {
       // No prefetches for bots that render the link since they are typically navigating
       // links via the equivalent of a hard navigation and hence never utilize these
       // prefetches.

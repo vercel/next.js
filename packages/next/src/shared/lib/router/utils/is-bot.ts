@@ -24,7 +24,7 @@ export function isOversizedUserAgent(userAgent: string): boolean {
   // A 400 response might be more prudent for these requests, but then affected
   // bots see no content at all, so we only warn to keep at least some o11y.
   // warnOnce is a no-op in production, so dedupe manually to warn in every mode.
-  if (typeof window === 'undefined' && !didWarnOversizedUserAgent) {
+  if (!didWarnOversizedUserAgent) {
     didWarnOversizedUserAgent = true
     console.warn(
       `Received a User-Agent string longer than ${MAX_USER_AGENT_LENGTH} bytes. Skipping bot detection for this request.`
@@ -46,19 +46,22 @@ function isHtmlLimitedBotUA(userAgent: string) {
   )
 }
 
+function matchesBotUA(userAgent: string): boolean {
+  return (
+    HEADLESS_BROWSER_BOT_UA_RE.test(userAgent) ||
+    HTML_LIMITED_BOT_UA_RE.test(userAgent)
+  )
+}
+
 export function isBot(userAgent: string): boolean {
-  return isDomBotUA(userAgent) || isHtmlLimitedBotUA(userAgent)
+  return !isOversizedUserAgent(userAgent) && matchesBotUA(userAgent)
 }
 
 /**
  * Browser-side bot check without the server-only oversized-header warning.
  */
 export function isBotClient(userAgent: string): boolean {
-  return (
-    userAgent.length <= MAX_USER_AGENT_LENGTH &&
-    (HEADLESS_BROWSER_BOT_UA_RE.test(userAgent) ||
-      HTML_LIMITED_BOT_UA_RE.test(userAgent))
-  )
+  return userAgent.length <= MAX_USER_AGENT_LENGTH && matchesBotUA(userAgent)
 }
 
 export function getBotType(userAgent: string): 'dom' | 'html' | undefined {

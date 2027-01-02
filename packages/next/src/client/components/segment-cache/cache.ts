@@ -13,6 +13,7 @@ import {
 import { readFulfilledValue } from '../../../shared/lib/rsc-transport'
 import {
   NEXT_DID_POSTPONE_HEADER,
+  NEXT_NAV_DEPLOYMENT_ID_HEADER,
   NEXT_ROUTER_PREFETCH_HEADER,
   NEXT_ROUTER_PREFETCH_STATIC,
   NEXT_ROUTER_PREFETCH_RUNTIME_PREFETCH,
@@ -113,7 +114,6 @@ import {
   readFulfilledStaleTimeSeconds,
 } from './decode-server-response'
 import { getNavigationBuildId } from '../../navigation-build-id'
-import { NEXT_NAV_DEPLOYMENT_ID_HEADER } from '../app-router-headers'
 
 /**
  * Ensures a minimum stale time of 30s to avoid issues where the server sends a too

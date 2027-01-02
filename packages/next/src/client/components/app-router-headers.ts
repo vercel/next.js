@@ -1,3 +1,5 @@
+import type { NEXT_NAV_DEPLOYMENT_ID_HEADER as LibNextNavDeploymentIdHeader } from '../../lib/constants'
+
 export const RSC_HEADER = 'rsc' as const
 export const ACTION_HEADER = 'next-action' as const
 // TODO: Instead of sending the full router state, we only need to send the
@@ -38,7 +40,11 @@ export const FLIGHT_HEADERS = [
   NEXT_ROUTER_SEGMENT_PREFETCH_HEADER,
 ] as const
 
-export const NEXT_NAV_DEPLOYMENT_ID_HEADER = 'x-nextjs-deployment-id'
+// Keep in sync with `packages/next/src/lib/constants.ts` (duplicated here so
+// client bundles don't import `lib/constants.ts` and `next-minimal-server`
+// doesn't trace `app-router-headers.ts`).
+export const NEXT_NAV_DEPLOYMENT_ID_HEADER =
+  'x-nextjs-deployment-id' as const satisfies typeof LibNextNavDeploymentIdHeader
 export const NEXT_RSC_UNION_QUERY = '_rsc' as const
 
 export const NEXT_ROUTER_STALE_TIME_HEADER = 'x-nextjs-stale-time' as const

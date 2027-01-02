@@ -25,11 +25,11 @@ function HandleRedirect({
   reset: () => void
 }) {
   const router = useContext(AppRouterContext)
+  if (router === null) {
+    throw new Error('invariant expected app router to be mounted')
+  }
 
   useEffect(() => {
-    if (!router) {
-      return
-    }
     startTransition(() => {
       router[redirectType === 'push' ? 'push' : 'replace'](redirect, {})
       reset()

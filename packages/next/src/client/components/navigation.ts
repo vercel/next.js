@@ -324,11 +324,6 @@ export function useSelectedLayoutSegment(
   parallelRouteKey: string = 'children'
 ): string | null {
   useDynamicRouteParams?.('useSelectedLayoutSegment()')
-  const navigationPromises =
-    process.env.NODE_ENV !== 'production'
-      ? // eslint-disable-next-line react-hooks/rules-of-hooks
-        useContext(NavigationPromisesContext)
-      : null
   const selectedLayoutSegments = useSelectedLayoutSegments(parallelRouteKey)
 
   // During build-time instant validation, error if fallback params exist
@@ -338,17 +333,16 @@ export function useSelectedLayoutSegment(
   }
 
   // Instrument with Suspense DevTools (dev-only)
-  if (
-    process.env.NODE_ENV !== 'production' &&
-    navigationPromises &&
-    typeof use === 'function'
-  ) {
-    const promise =
-      navigationPromises.selectedLayoutSegmentPromises?.get(parallelRouteKey)
-    if (promise) {
-      // We should always have a promise here, but if we don't, it's not worth erroring over.
-      // We just won't be able to instrument it, but can still provide the value.
-      return use(promise)
+  if (process.env.NODE_ENV !== 'production' && typeof use === 'function') {
+    const navigationPromises = use(NavigationPromisesContext)
+    if (navigationPromises) {
+      const promise =
+        navigationPromises.selectedLayoutSegmentPromises?.get(parallelRouteKey)
+      if (promise) {
+        // We should always have a promise here, but if we don't, it's not worth erroring over.
+        // We just won't be able to instrument it, but can still provide the value.
+        return use(promise)
+      }
     }
   }
 

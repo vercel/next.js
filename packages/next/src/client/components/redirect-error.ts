@@ -1,5 +1,7 @@
 import type { RedirectStatusCode } from './redirect-status-code'
 
+type AssertNever<T extends never> = T
+
 export const REDIRECT_ERROR_CODE = 'NEXT_REDIRECT'
 
 export type RedirectType = 'push' | 'replace'
@@ -27,12 +29,25 @@ export function isRedirectError(error: unknown): error is RedirectError {
 
   const digest = error.digest.split(';')
   const [errorCode, type] = digest
-  const statusCode = Number(digest[digest.length - 2])
+  // Keep in sync with `RedirectStatusCode` in `./redirect-status-code.ts`
+  // (inlined so client bundles don't pull the runtime enum object).
+  const statusCode:
+    | number
+    | AssertNever<
+        Exclude<
+          RedirectStatusCode,
+          | RedirectStatusCode.SeeOther
+          | RedirectStatusCode.TemporaryRedirect
+          | RedirectStatusCode.PermanentRedirect
+        >
+      > = Number(digest.at(-2))
 
   return (
     errorCode === REDIRECT_ERROR_CODE &&
     (type === 'replace' || type === 'push') &&
-    (statusCode === 303 || statusCode === 307 || statusCode === 308)
+    (statusCode === (303 satisfies RedirectStatusCode.SeeOther) ||
+      statusCode === (307 satisfies RedirectStatusCode.TemporaryRedirect) ||
+      statusCode === (308 satisfies RedirectStatusCode.PermanentRedirect))
   )
 }
 
