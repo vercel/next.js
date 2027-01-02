@@ -1,3 +1,4 @@
+import type { ServerResponse } from 'http'
 import { CACHE_ONE_YEAR_SECONDS } from '../../lib/constants'
 
 /**
@@ -32,4 +33,22 @@ export function getCacheControlHeader({
   }
 
   return `s-maxage=${CACHE_ONE_YEAR_SECONDS}${swrHeader}`
+}
+
+/**
+ * Returns the `Cache-Control` header for a response that may be served from the
+ * response cache. The cached content is shared, but the proxy and `headers` in
+ * `next.config.js` can add a `Set-Cookie` header for the current request. A
+ * shared cache that stores such a response would send one user's cookie to
+ * other users, so it must not be stored.
+ */
+export function getResponseCacheControlHeader(
+  res: Pick<ServerResponse, 'getHeader'>,
+  cacheControl: CacheControl
+): string {
+  return getCacheControlHeader(
+    res.getHeader('Set-Cookie')
+      ? { revalidate: 0, expire: undefined }
+      : cacheControl
+  )
 }

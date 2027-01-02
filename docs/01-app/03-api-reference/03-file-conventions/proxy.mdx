@@ -412,6 +412,8 @@ export function proxy(request) {
 }
 ```
 
+> **Good to know**: Setting a cookie on the response to a static or ISR page prevents CDNs from caching that response. See [Responses that set cookies](/docs/app/guides/cdn-caching#responses-that-set-cookies).
+
 ### Setting Headers
 
 You can set request and response headers using the `NextResponse` API (setting _request_ headers is available since Next.js v13.0.0).

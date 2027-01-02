@@ -25,6 +25,12 @@ Next.js sets `Cache-Control` headers based on the rendering strategy of each rou
 
 CDNs that respect `s-maxage` and `stale-while-revalidate` can cache static and ISR pages at the edge. However, CDN-level caching alone does not support on-demand revalidation ([`revalidateTag()`](/docs/app/api-reference/functions/revalidateTag) / [`revalidatePath()`](/docs/app/api-reference/functions/revalidatePath)): those calls invalidate the Next.js server cache, but the CDN will continue serving its cached copy until the `s-maxage` TTL expires. To propagate on-demand revalidation to the CDN, trigger CDN purges alongside your revalidation call. A common pattern is: call `revalidateTag()`/`revalidatePath()` to invalidate the Next.js server cache, then call your CDN purge API for the affected keys (including both HTML and RSC variants).
 
+#### Responses that set cookies
+
+When [`proxy.js`](/docs/app/api-reference/file-conventions/proxy) or [`headers`](/docs/app/api-reference/config/next-config-js/headers) adds a `Set-Cookie` header to a static or ISR response, Next.js sends `private, no-cache, no-store, max-age=0, must-revalidate` instead of `s-maxage`. This prevents a CDN from storing one user's cookie and sending it to other users. The page is still served from the Next.js server cache.
+
+To keep these responses cacheable at the CDN, only set the cookie when it's missing or needs to change. If the cookie is the same for every user, you can also set your own `Cache-Control` header, which Next.js does not override.
+
 ### Static assets
 
 Static assets (JavaScript, CSS, images, fonts) served from `/_next/static/` include content hashes in their filenames and have a 1 year `max-age` and `immutable` directive: `public, max-age=31536000, immutable`
