@@ -580,6 +580,9 @@ pub enum ResolveResultItem {
         /// The file path to the resolved file. Passing a value will create a symlink in the output
         /// root to be able to access potentially transitive dependencies.
         target: Option<FileSystemPath>,
+        /// The folder of the package that contains `target`. Only needed when `target` is not in
+        /// `node_modules`, e.g. for symlinked packages. Otherwise, it's derived from `target`.
+        package_folder: Option<FileSystemPath>,
     },
     /// Completely ignore this reference.
     Ignore,
@@ -664,6 +667,7 @@ impl ValueToString for ResolveResult {
                     ty,
                     traced,
                     target,
+                    package_folder: _,
                 } => {
                     result.push_str("external ");
                     result.push_str(s);
@@ -829,6 +833,7 @@ impl ResolveResult {
                                     ty,
                                     traced,
                                     target,
+                                    package_folder: _,
                                 } => {
                                     if traced == ExternalTraced::Traced || target.is_some() {
                                         // Should use map_primary_items instead
@@ -2316,6 +2321,7 @@ async fn resolve_internal_inline(
                             ty: ExternalType::Url,
                             traced: ExternalTraced::Untraced,
                             target: None,
+                            package_folder: None,
                         },
                     )
                     .cell()
@@ -2335,6 +2341,7 @@ async fn resolve_internal_inline(
                         ty: ExternalType::Url,
                         traced: ExternalTraced::Untraced,
                         target: None,
+                        package_folder: None,
                     },
                 )
                 .cell()
@@ -3230,6 +3237,7 @@ async fn resolve_import_map_result(
                 ty: *ty,
                 traced: *traced,
                 target: target.clone(),
+                package_folder: None,
             },
         ))),
         ImportMapResult::AliasExternal {
@@ -3264,6 +3272,7 @@ async fn resolve_import_map_result(
                             ty: *ty,
                             traced: *traced,
                             target: None,
+                            package_folder: None,
                         },
                     )))
                 } else {

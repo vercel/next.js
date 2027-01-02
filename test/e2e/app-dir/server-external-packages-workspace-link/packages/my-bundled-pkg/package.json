@@ -1,0 +1,9 @@
+{
+  "name": "my-bundled-pkg",
+  "version": "1.0.0",
+  "private": true,
+  "main": "./index.js",
+  "dependencies": {
+    "my-aliased-pkg": "workspace:my-real-pkg@*"
+  }
+}

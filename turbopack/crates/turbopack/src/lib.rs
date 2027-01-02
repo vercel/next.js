@@ -1161,11 +1161,27 @@ impl AssetContext for ModuleAssetContext {
                             ty,
                             traced,
                             target,
+                            package_folder,
                         } => {
                             let replacement = if replace_externals {
+                                // The package can't necessarily be resolved by its name from its
+                                // own folder when it's outside of `node_modules` (e.g. when it has
+                                // no `exports` field), so trace the resolved file directly instead.
+                                let trace_request = if let Some(folder) = &package_folder
+                                    && let Some(file) = &target
+                                {
+                                    folder
+                                        .get_path_to(file)
+                                        .map(|p| RcStr::from(format!("./{p}")))
+                                } else {
+                                    None
+                                };
+
                                 // Determine the package folder, `target` is the full path to the
                                 // resolved file.
-                                let target = if let Some(mut target) = target {
+                                let target = if package_folder.is_some() {
+                                    package_folder
+                                } else if let Some(mut target) = target {
                                     loop {
                                         let parent = target.parent();
                                         if parent.is_root() {
@@ -1215,6 +1231,7 @@ impl AssetContext for ModuleAssetContext {
                                     );
                                     CachedExternalTracingMode::Traced {
                                         origin: ResolvedVc::upcast(origin.to_resolved().await?),
+                                        request: trace_request,
                                     }
                                 } else {
                                     CachedExternalTracingMode::Untraced

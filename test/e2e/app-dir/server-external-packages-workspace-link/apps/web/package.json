@@ -1,0 +1,20 @@
+{
+  "name": "server-external-packages-workspace-link-web",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "@my-scope/my-scoped-pkg": "workspace:*",
+    "my-blocked-pkg": "workspace:*",
+    "my-bundled-pkg": "workspace:*",
+    "my-dist-pkg": "workspace:*",
+    "my-dual-pkg": "workspace:*",
+    "my-module-pkg": "workspace:*",
+    "my-self-alias": "workspace:my-self-pkg@*",
+    "my-wasm-pkg": "workspace:*"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "start": "next start",
+    "build": "next build"
+  }
+}
