@@ -3,7 +3,7 @@ use std::{
     mem::take,
     ops::Deref,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, Weak},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -140,9 +140,6 @@ pub struct MetaEntry {
     compression: Compression,
     /// The static sorted file, opened eagerly in the background (see [`EagerSstOpen`]) or lazily
     /// by the first lookup that needs it, whichever comes first.
-    ///
-    /// Shared with the background open, which fills the slot even if this entry is dropped in the
-    /// meantime.
     sst: Arc<OnceLock<StaticSortedFile>>,
 }
 
@@ -218,24 +215,27 @@ impl MetaEntry {
 /// A pending background open of the SST file of a [`MetaEntry`], collected by
 /// [`MetaFile::collect_eager_sst_opens`] and run on a blocking thread with [`EagerSstOpen::run`].
 ///
-/// It holds a strong reference to the entry's SST slot, so every open runs to completion: an entry
-/// dropped in the meantime (e.g. retired by compaction) keeps only its slot alive, and the opened
-/// file is closed again when the open finishes.
+/// A lookup can open the file before the background task runs. Hold only a [`Weak`] until
+/// then so the queued task doesn't keep that file open after [`MetaFile::clear_cache`] or
+/// after the entry is dropped.
 pub(crate) struct EagerSstOpen {
-    slot: Arc<OnceLock<StaticSortedFile>>,
+    slot: Weak<OnceLock<StaticSortedFile>>,
     sst_data: StaticSortedFileMetaData,
     compression: Compression,
     access_mode: AccessMode,
 }
 
 impl EagerSstOpen {
-    /// Opens the SST file into its entry's slot, unless a lookup opened it already.
+    /// Opens the SST file unless its entry was dropped or a lookup opened it already.
     ///
     /// Opening is best-effort: on failure the slot stays empty, so the next lookup that needs the
     /// file opens it lazily and reports the error itself. A lookup that needs the file while it is
     /// being opened here waits for this open instead of starting a second one.
     pub(crate) fn run(self, db_path: &Path) {
-        let _ = self.slot.get_or_try_init(|| {
+        let Some(slot) = self.slot.upgrade() else {
+            return;
+        };
+        let _ = slot.get_or_try_init(|| {
             StaticSortedFile::open(db_path, self.sst_data, self.compression, self.access_mode)
         });
     }
@@ -514,8 +514,7 @@ impl MetaFile {
 
     pub fn clear_cache(&mut self) {
         for entry in self.entries.iter_mut() {
-            // Replace the slot instead of taking its value: a background open that is still
-            // pending holds the old slot, so it can't re-populate the cleared cache.
+            // Discard the slot so pending weak references cannot repopulate the cache.
             entry.sst = Default::default();
         }
     }
@@ -527,7 +526,7 @@ impl MetaFile {
                 .iter()
                 .filter(|entry| entry.sst.get().is_none())
                 .map(|entry| EagerSstOpen {
-                    slot: entry.sst.clone(),
+                    slot: Arc::downgrade(&entry.sst),
                     sst_data: entry.sst_data,
                     compression: entry.compression,
                     access_mode: self.access_mode,
