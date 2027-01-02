@@ -92,6 +92,8 @@ const buildTask = quick
 
 function buildImage() {
   console.log(`Building Docker image: ${DOCKER_IMAGE}`)
+  // Minimal context: only the files the Dockerfile COPYs (keep in sync with
+  // the "Build Docker builder image" step in build_and_deploy.yml).
   const ctx = fs.mkdtempSync(path.join(os.tmpdir(), 'next-swc-docker-'))
   const scriptsDir = path.join(ctx, 'scripts')
   fs.mkdirSync(scriptsDir)
@@ -105,6 +107,11 @@ function buildImage() {
       path.join(scriptsDir, file)
     )
   }
+  fs.cpSync(
+    path.join(REPO_ROOT, 'scripts/glibc-sysroot'),
+    path.join(scriptsDir, 'glibc-sysroot'),
+    { recursive: true }
+  )
   const installNativeLlvm = targets.some(({ target }) =>
     usesNativeLto(target, buildTask)
   )

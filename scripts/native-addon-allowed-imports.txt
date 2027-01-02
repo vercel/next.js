@@ -1,0 +1,83 @@
+# Unversioned symbols a Linux GNU next-swc addon may import without a WEAK
+# binding: the N-API functions Node.js provides at load time. Checked by
+# scripts/check-native-linkage.sh. If a new napi-rs version or binding needs
+# another N-API function, add it here (one name per line, sorted).
+# Any other unversioned, non-WEAK import escapes check-native-glibc.sh's version
+# check and only loads if the runtime happens to define it (e.g. a strong
+# `gettid` without a symbol version fails to load on glibc < 2.30).
+napi_add_env_cleanup_hook
+napi_adjust_external_memory
+napi_call_function
+napi_call_threadsafe_function
+napi_cancel_async_work
+napi_coerce_to_string
+napi_create_array_with_length
+napi_create_async_work
+napi_create_buffer
+napi_create_buffer_copy
+napi_create_double
+napi_create_error
+napi_create_external
+napi_create_external_buffer
+napi_create_function
+napi_create_int32
+napi_create_int64
+napi_create_object
+napi_create_promise
+napi_create_reference
+napi_create_string_latin1
+napi_create_string_utf8
+napi_create_threadsafe_function
+napi_create_uint32
+napi_define_class
+napi_define_properties
+napi_delete_async_work
+napi_delete_reference
+napi_fatal_exception
+napi_get_and_clear_last_exception
+napi_get_array_length
+napi_get_arraybuffer_info
+napi_get_boolean
+napi_get_buffer_info
+napi_get_cb_info
+napi_get_element
+napi_get_global
+napi_get_named_property
+napi_get_null
+napi_get_property
+napi_get_property_names
+napi_get_prototype
+napi_get_reference_value
+napi_get_typedarray_info
+napi_get_undefined
+napi_get_value_bool
+napi_get_value_double
+napi_get_value_external
+napi_get_value_int32
+napi_get_value_string_utf8
+napi_get_value_uint32
+napi_has_own_property
+napi_is_array
+napi_is_arraybuffer
+napi_is_buffer
+napi_is_error
+napi_is_exception_pending
+napi_is_typedarray
+napi_new_instance
+napi_queue_async_work
+napi_reference_unref
+napi_reject_deferred
+napi_release_threadsafe_function
+napi_remove_env_cleanup_hook
+napi_remove_wrap
+napi_resolve_deferred
+napi_set_element
+napi_set_named_property
+napi_set_property
+napi_strict_equals
+napi_throw
+napi_throw_error
+napi_typeof
+napi_unref_threadsafe_function
+napi_unwrap
+napi_wrap

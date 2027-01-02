@@ -390,11 +390,13 @@ jobs:
             INSTALL_NATIVE_LLVM=1
           fi
 
-          # Minimal context: include only files copied by the builder Dockerfile.
+          # Minimal context: include only files copied by the builder Dockerfile
+          # (keep in sync with buildImage() in scripts/docker-native-build.js).
           CTX_DIR="$(mktemp -d)"
           mkdir -p "$CTX_DIR/scripts"
           cp rust-toolchain.toml "$CTX_DIR/"
           cp scripts/install-native-llvm.sh scripts/native-llvm-version.txt "$CTX_DIR/scripts/"
+          cp -r scripts/glibc-sysroot "$CTX_DIR/scripts/glibc-sysroot"
 
           CACHE_ARGS=()
           if [ -z "${NEXT_SKIP_BUILD_CACHE:-}" ]; then
@@ -508,7 +510,7 @@ jobs:
           fi
 
       # Runs on native cache hits too (the Docker build step, which also runs
-      # this check, is skipped then). The limit is MAX_GLIBC_VERSION in
+      # these checks, is skipped then). The glibc limit is MAX_GLIBC_VERSION in
       # scripts/check-native-glibc.sh.
       - name: Check glibc requirement
         if: ${{ matrix.os == 'linux' && matrix.abi == 'gnu' }}
@@ -522,6 +524,7 @@ jobs:
             *) echo "Unexpected Linux GNU target: $TARGET"; exit 1 ;;
           esac
           bash scripts/check-native-glibc.sh "$NODE_FILE"
+          bash scripts/check-native-linkage.sh "$NODE_FILE"
 
       - name: 'check build cache status'
         id: check-did-build
@@ -572,6 +575,44 @@ jobs:
         with:
           name: turbo-run-summary-${{ matrix.target }}
           path: .turbo/runs
+
+  # Load the uploaded Linux GNU addons on the oldest glibc we support, natively
+  # on each arch, before anything consumes them (preview tarball, npm publish).
+  # Covers fresh builds and native cache hits alike, since it tests the uploaded
+  # artifact. automated-preview only builds x86_64 GNU (generate-native-matrix).
+  test-native-glibc-runtime:
+    if: ${{ needs.deploy-target.outputs.value != 'skipped' }}
+    needs:
+      - deploy-target
+      - build-native
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.deploy-target.outputs.value == 'automated-preview' && '[{"target":"x86_64-unknown-linux-gnu","napi":"linux-x64-gnu","host":"ubuntu-latest"}]' || '[{"target":"x86_64-unknown-linux-gnu","napi":"linux-x64-gnu","host":"ubuntu-latest"},{"target":"aarch64-unknown-linux-gnu","napi":"linux-arm64-gnu","host":"ubuntu-latest-16-core-arm-oss"}]') }}
+    name: glibc runtime - ${{ matrix.target }}
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: |
+            scripts
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: next-swc-binaries-${{ matrix.target }}
+          path: native-addon
+
+      - name: Load addon on the minimum supported glibc
+        env:
+          TARGET: ${{ matrix.target }}
+          NAPI_PLATFORM: ${{ matrix.napi }}
+        run: |
+          set -euo pipefail
+          bash scripts/native-addon-glibc-runtime-test.sh "native-addon/next-swc.${NAPI_PLATFORM}.node" "$TARGET"
 
   build-wasm:
     if: ${{ needs.deploy-target.outputs.value != 'skipped' }}
@@ -678,6 +719,7 @@ jobs:
       - build
       - build-wasm
       - build-native
+      - test-native-glibc-runtime
       - build-switchyard
     steps:
       # https://github.com/actions/virtual-environments/issues/1187
@@ -754,6 +796,7 @@ jobs:
       - build
       - build-wasm
       - build-native
+      - test-native-glibc-runtime
       - build-switchyard
     permissions:
       contents: write
@@ -916,6 +959,7 @@ jobs:
       - build
       - build-wasm
       - build-native
+      - test-native-glibc-runtime
       - build-switchyard
     if: ${{ always() && needs.deploy-target.outputs.value != '' }}
     # Coupled with retry logic in retry_test.yml
