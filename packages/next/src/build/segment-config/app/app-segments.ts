@@ -174,6 +174,71 @@ export type AppSegmentTree = [
   parallelRoutes: AppSegmentTree[],
 ]
 
+const parallelConfigKeys = ['dynamic', 'fetchCache'] as const
+
+type ParallelConfigKey = (typeof parallelConfigKeys)[number]
+type ConfigValue<T> = { value: T; source: string }
+type BranchConfig = Partial<Record<ParallelConfigKey, ConfigValue<string>>>
+
+export function validateAppPageSegmentConfig(
+  route: string,
+  segmentTree: AppSegmentTree[]
+): void {
+  let dynamicParams: ConfigValue<boolean> | undefined
+
+  function merge<T extends string | boolean>(
+    key: ParallelConfigKey | 'dynamicParams',
+    previous: ConfigValue<T> | undefined,
+    next: ConfigValue<T> | undefined
+  ): ConfigValue<T> | undefined {
+    if (previous && next && previous.value !== next.value) {
+      throw new Error(
+        `Route "${route}" has conflicting values for \`${key}\`: ` +
+          `"${previous.source}" exports ${JSON.stringify(previous.value)}, but ` +
+          `"${next.source}" exports ${JSON.stringify(next.value)}.`
+      )
+    }
+    return previous ?? next
+  }
+
+  function visit([segment, parallelRoutes]: AppSegmentTree): BranchConfig {
+    const { config } = segment
+    const source = segment.filePath ?? segment.name
+    // Unlike dynamic and fetchCache, dynamicParams must agree even along a
+    // single branch. Keep the first explicit value seen anywhere on the route.
+    if (config?.dynamicParams !== undefined) {
+      dynamicParams = merge('dynamicParams', dynamicParams, {
+        value: config.dynamicParams,
+        source,
+      })
+    }
+
+    const effective: BranchConfig = {}
+    for (const child of parallelRoutes) {
+      const childConfig = visit(child)
+      for (const key of parallelConfigKeys) {
+        const value = merge(key, effective[key], childConfig[key])
+        if (value) effective[key] = value
+      }
+    }
+
+    // First compare sibling branches, then fill in values they didn't export
+    // from their common ancestor. Descendants can override a parent without
+    // making the parent a competing parallel branch.
+    for (const key of parallelConfigKeys) {
+      const value = config?.[key]
+      if (effective[key] === undefined && value !== undefined) {
+        effective[key] = { value, source }
+      }
+    }
+    return effective
+  }
+
+  for (const tree of segmentTree) {
+    visit(tree)
+  }
+}
+
 /**
  * Walks the loader tree and collects the generate parameters for each segment.
  *

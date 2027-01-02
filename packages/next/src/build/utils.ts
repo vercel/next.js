@@ -1008,7 +1008,10 @@ export async function isPageStatic({
 
         let collectedSegments: Awaited<ReturnType<typeof collectSegments>>
         try {
-          const { collectSegments: collectAppSegments } =
+          const {
+            collectSegments: collectAppSegments,
+            validateAppPageSegmentConfig,
+          } =
             require('./segment-config/app/app-segments') as typeof import('./segment-config/app/app-segments')
           collectedSegments = await collectAppSegments(
             // We know this is an app page or app route module because we
@@ -1016,6 +1019,13 @@ export async function isPageStatic({
             routeModule as AppPageRouteModule | AppRouteRouteModule,
             { cacheComponents, partialPrefetching }
           )
+          if (
+            !cacheComponents &&
+            routeModule.definition.kind === RouteKind.APP_PAGE &&
+            originalAppPath !== UNDERSCORE_GLOBAL_ERROR_ROUTE_ENTRY
+          ) {
+            validateAppPageSegmentConfig(page, collectedSegments.segmentTree)
+          }
         } catch (err) {
           throw new Error(`Failed to collect configuration for ${page}`, {
             cause: err,

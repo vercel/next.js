@@ -16,6 +16,8 @@ export const dynamicParams = true // true | false
 - **`true`** (default): Dynamic route segments not included in `generateStaticParams` are generated at request time.
 - **`false`**: Dynamic route segments not included in `generateStaticParams` will return a 404.
 
+If more than one segment of an App Router page exports `dynamicParams`, the explicit values must agree. This includes layouts, pages, and parallel slots that render on the same route. An omitted export does not conflict with an explicit value. Separate routes can use different values.
+
 > **Good to know**:
 >
 > - This option replaces the `fallback: true | false | blocking` option of `getStaticPaths` in the `pages` directory.
