@@ -63,6 +63,8 @@ export async function MyComponent() {
 }
 ```
 
+If ESLint reports that a cached function like `MyComponent` “has no 'await' expression,” keep `async`. [Replace your `require-await` rule with `@next/next/require-await`](/docs/app/api-reference/config/eslint#checking-async-functions) to keep checking ordinary async functions. If you don't use a `require-await` rule, no ESLint change is needed.
+
 When used at file level, every exported function becomes a cached function and must also be async:
 
 ```tsx

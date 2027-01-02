@@ -90,10 +90,22 @@ describe('eslint-config-next/core-web-vitals', () => {
          "@next/next/no-img-element": [
            1,
          ],
+         "@next/next/no-invalid-cache-life": [
+           1,
+         ],
          "@next/next/no-location-assign-relative-destination": [
            1,
          ],
+         "@next/next/no-navigation-in-event-handlers": [
+           1,
+         ],
+         "@next/next/no-navigation-in-try-catch": [
+           1,
+         ],
          "@next/next/no-page-custom-font": [
+           1,
+         ],
+         "@next/next/no-request-apis-in-use-cache": [
            1,
          ],
          "@next/next/no-script-component-in-head": [
@@ -112,6 +124,9 @@ describe('eslint-config-next/core-web-vitals', () => {
            1,
          ],
          "@next/next/no-unwanted-polyfillio": [
+           1,
+         ],
+         "@next/next/no-update-tag-in-route-handlers": [
            1,
          ],
          "import/no-anonymous-default-export": [
