@@ -383,20 +383,1085 @@ function normalizeCsp(value: string | null) {
   )
 }
 
-type ParsedNode = {
-  nodeType: number
-  rawText: string
-  parentNode: ParsedNode | null
-  childNodes: ParsedNode[]
-  remove: () => void
-  removeAttribute: (name: string) => void
-  getAttribute: (name: string) => string | undefined
-  querySelector: (selector: string) => ParsedNode | null
-  querySelectorAll: (selector: string) => ParsedNode[]
-  textContent: string
+const HTML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: '\u00A0',
+  copy: '\u00A9',
+  reg: '\u00AE',
+  trade: '\u2122',
+  ndash: '\u2013',
+  mdash: '\u2014',
+  lsquo: '\u2018',
+  rsquo: '\u2019',
+  ldquo: '\u201C',
+  rdquo: '\u201D',
+  hellip: '\u2026',
+  laquo: '\u00AB',
+  raquo: '\u00BB',
+  bull: '\u2022',
+  middot: '\u00B7',
+  times: '\u00D7',
+  divide: '\u00F7',
 }
 
-function stripComments(node: ParsedNode) {
+function decodeHtmlEntities(value: string): string {
+  if (!value.includes('&')) return value
+  return value.replace(
+    /&(?:#x([0-9a-f]+)|#([0-9]+)|([a-z][a-z0-9]*));/gi,
+    (
+      match,
+      hex: string | undefined,
+      dec: string | undefined,
+      named?: string
+    ) => {
+      if (hex !== undefined || dec !== undefined) {
+        const code =
+          hex !== undefined
+            ? Number.parseInt(hex, 16)
+            : Number.parseInt(dec!, 10)
+        if (
+          !Number.isFinite(code) ||
+          code <= 0 ||
+          code > 0x10ffff ||
+          (code >= 0xd800 && code <= 0xdfff)
+        ) {
+          return '\uFFFD'
+        }
+        return String.fromCodePoint(code)
+      }
+      if (named !== undefined) {
+        const resolved =
+          HTML_ENTITIES[named] ?? HTML_ENTITIES[named.toLowerCase()]
+        if (resolved !== undefined) return resolved
+      }
+      return match
+    }
+  )
+}
+
+const VOID_TAGS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+])
+const RAW_TEXT_TAGS = new Set(['script', 'style'])
+const RCDATA_TAGS = new Set(['title', 'textarea'])
+const P_CLOSING_TAGS = new Set([
+  'address',
+  'article',
+  'aside',
+  'blockquote',
+  'details',
+  'div',
+  'dl',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'form',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'hgroup',
+  'hr',
+  'main',
+  'menu',
+  'nav',
+  'ol',
+  'p',
+  'pre',
+  'section',
+  'table',
+  'ul',
+])
+
+function isAsciiSpace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 12 || code === 13
+}
+
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+}
+
+type AttrOp = '' | '=' | '~=' | '|=' | '^=' | '$=' | '*='
+type AttrSelector = {
+  name: string
+  op: AttrOp
+  value: string
+  caseInsensitive: boolean
+}
+type RelativeSelector = {
+  combinator: ' ' | '>' | '+' | '~'
+  parts: ComplexSelector
+}
+type PseudoSelector =
+  | {
+      kind:
+        | 'first-child'
+        | 'last-child'
+        | 'only-child'
+        | 'first-of-type'
+        | 'last-of-type'
+        | 'empty'
+        | 'root'
+    }
+  | { kind: 'nth-child' | 'nth-of-type'; a: number; b: number }
+  | { kind: 'not' | 'is' | 'where'; list: SelectorList }
+  | { kind: 'has'; list: RelativeSelector[] }
+type CompoundSelector = {
+  tag: string | null
+  ids: string[]
+  classes: string[]
+  attrs: AttrSelector[]
+  pseudos: PseudoSelector[]
+}
+type ComplexSelectorPart = {
+  combinator: ' ' | '>' | '+' | '~' | null
+  compound: CompoundSelector
+}
+type ComplexSelector = ComplexSelectorPart[]
+type SelectorList = ComplexSelector[]
+
+function parseAnPlusB(raw: string): { a: number; b: number } {
+  const s = raw.replace(/\s+/g, '').toLowerCase()
+  if (s === 'odd') return { a: 2, b: 1 }
+  if (s === 'even') return { a: 2, b: 0 }
+  const nIdx = s.indexOf('n')
+  if (nIdx === -1) {
+    const b = Number.parseInt(s, 10)
+    if (!/^[+-]?\d+$/.test(s) || Number.isNaN(b)) {
+      throw new Error(`Invalid :nth selector argument: ${raw}`)
+    }
+    return { a: 0, b }
+  }
+  const aPart = s.slice(0, nIdx)
+  const bPart = s.slice(nIdx + 1)
+  let a: number
+  if (aPart === '' || aPart === '+') a = 1
+  else if (aPart === '-') a = -1
+  else if (/^[+-]?\d+$/.test(aPart)) a = Number.parseInt(aPart, 10)
+  else throw new Error(`Invalid :nth selector argument: ${raw}`)
+  let b = 0
+  if (bPart !== '') {
+    if (!/^[+-]\d+$/.test(bPart)) {
+      throw new Error(`Invalid :nth selector argument: ${raw}`)
+    }
+    b = Number.parseInt(bPart, 10)
+  }
+  return { a, b }
+}
+
+function matchesAnPlusB(index1Based: number, a: number, b: number): boolean {
+  if (a === 0) return index1Based === b
+  const diff = index1Based - b
+  return diff % a === 0 && diff / a >= 0
+}
+
+function parseSelectorList(input: string): SelectorList {
+  let pos = 0
+  const len = input.length
+
+  function skipWs() {
+    while (pos < len && isAsciiSpace(input.charCodeAt(pos))) pos++
+  }
+
+  function readIdent(): string {
+    let out = ''
+    while (pos < len) {
+      const ch = input[pos]
+      if (ch === '\\' && pos + 1 < len) {
+        pos++
+        out += input[pos++]
+        continue
+      }
+      const code = input.charCodeAt(pos)
+      if (
+        isAsciiAlpha(code) ||
+        (code >= 48 && code <= 57) ||
+        code === 45 ||
+        code === 95 ||
+        code >= 0x80
+      ) {
+        out += ch
+        pos++
+      } else {
+        break
+      }
+    }
+    return out
+  }
+
+  function readQuotedString(): string {
+    const quote = input[pos++]
+    let out = ''
+    while (pos < len) {
+      const ch = input[pos++]
+      if (ch === '\\' && pos < len) {
+        out += input[pos++]
+      } else if (ch === quote) {
+        return out
+      } else {
+        out += ch
+      }
+    }
+    throw new Error(`Unterminated string in CSS selector: ${input}`)
+  }
+
+  function readBalancedParens(): string {
+    if (input[pos] !== '(') {
+      throw new Error(`Expected '(' in CSS selector: ${input}`)
+    }
+    pos++
+    const start = pos
+    let depth = 1
+    while (pos < len && depth > 0) {
+      const ch = input[pos]
+      if (ch === '"' || ch === "'") {
+        readQuotedString()
+        continue
+      }
+      if (ch === '\\' && pos + 1 < len) {
+        pos += 2
+        continue
+      }
+      if (ch === '(') depth++
+      else if (ch === ')') depth--
+      pos++
+    }
+    if (depth !== 0) {
+      throw new Error(`Unclosed '(' in CSS selector: ${input}`)
+    }
+    return input.slice(start, pos - 1)
+  }
+
+  function readAttr(): AttrSelector {
+    pos++ // '['
+    skipWs()
+    const name = readIdent().toLowerCase()
+    if (!name) {
+      throw new Error(`Expected attribute name in CSS selector: ${input}`)
+    }
+    skipWs()
+    if (input[pos] === ']') {
+      pos++
+      return { name, op: '', value: '', caseInsensitive: false }
+    }
+    let op: AttrOp = ''
+    const ch = input[pos]
+    if (ch === '=') {
+      op = '='
+      pos++
+    } else if (
+      (ch === '~' || ch === '|' || ch === '^' || ch === '$' || ch === '*') &&
+      input[pos + 1] === '='
+    ) {
+      op = `${ch}=` as AttrOp
+      pos += 2
+    } else {
+      throw new Error(`Invalid attribute operator in CSS selector: ${input}`)
+    }
+    skipWs()
+    let value: string
+    if (input[pos] === '"' || input[pos] === "'") {
+      value = readQuotedString()
+    } else {
+      const start = pos
+      while (
+        pos < len &&
+        !isAsciiSpace(input.charCodeAt(pos)) &&
+        input[pos] !== ']'
+      ) {
+        pos++
+      }
+      value = input.slice(start, pos)
+    }
+    skipWs()
+    let caseInsensitive = false
+    if (
+      (input[pos] === 'i' || input[pos] === 'I') &&
+      (input[pos + 1] === ']' || isAsciiSpace(input.charCodeAt(pos + 1)))
+    ) {
+      caseInsensitive = true
+      pos++
+      skipWs()
+    } else if (
+      (input[pos] === 's' || input[pos] === 'S') &&
+      (input[pos + 1] === ']' || isAsciiSpace(input.charCodeAt(pos + 1)))
+    ) {
+      pos++
+      skipWs()
+    }
+    if (input[pos] !== ']') {
+      throw new Error(`Expected ']' in CSS selector: ${input}`)
+    }
+    pos++
+    return { name, op, value, caseInsensitive }
+  }
+
+  function readPseudo(): PseudoSelector {
+    pos++ // ':'
+    if (input[pos] === ':') {
+      throw new Error(
+        `Pseudo-elements are not supported in CSS selector: ${input}`
+      )
+    }
+    const name = readIdent().toLowerCase()
+    if (
+      name === 'first-child' ||
+      name === 'last-child' ||
+      name === 'only-child' ||
+      name === 'first-of-type' ||
+      name === 'last-of-type' ||
+      name === 'empty' ||
+      name === 'root'
+    ) {
+      return { kind: name }
+    }
+    if (name === 'nth-child' || name === 'nth-of-type') {
+      const arg = readBalancedParens()
+      const { a, b } = parseAnPlusB(arg)
+      return { kind: name, a, b }
+    }
+    if (name === 'not' || name === 'is' || name === 'where') {
+      const arg = readBalancedParens()
+      return { kind: name, list: parseSelectorList(arg) }
+    }
+    if (name === 'has') {
+      const arg = readBalancedParens()
+      return { kind: 'has', list: parseRelativeSelectorList(arg) }
+    }
+    throw new Error(
+      `Unsupported pseudo-class :${name} in CSS selector: ${input}`
+    )
+  }
+
+  function readCompound(): CompoundSelector {
+    const compound: CompoundSelector = {
+      tag: null,
+      ids: [],
+      classes: [],
+      attrs: [],
+      pseudos: [],
+    }
+    let matched = false
+    if (pos < len && input[pos] === '*') {
+      pos++
+      matched = true
+    } else if (pos < len && isAsciiAlpha(input.charCodeAt(pos))) {
+      compound.tag = readIdent().toLowerCase()
+      matched = true
+    }
+    while (pos < len) {
+      const ch = input[pos]
+      if (ch === '#') {
+        pos++
+        const id = readIdent()
+        if (!id) throw new Error(`Expected id in CSS selector: ${input}`)
+        compound.ids.push(id)
+        matched = true
+      } else if (ch === '.') {
+        pos++
+        const cls = readIdent()
+        if (!cls) throw new Error(`Expected class in CSS selector: ${input}`)
+        compound.classes.push(cls)
+        matched = true
+      } else if (ch === '[') {
+        compound.attrs.push(readAttr())
+        matched = true
+      } else if (ch === ':') {
+        compound.pseudos.push(readPseudo())
+        matched = true
+      } else {
+        break
+      }
+    }
+    if (!matched) {
+      throw new Error(`Unexpected token in CSS selector: ${input}`)
+    }
+    return compound
+  }
+
+  function readComplex(): ComplexSelector {
+    skipWs()
+    const parts: ComplexSelector = [
+      { combinator: null, compound: readCompound() },
+    ]
+    while (pos < len) {
+      const beforeWs = pos
+      skipWs()
+      if (pos >= len || input[pos] === ',') break
+      let combinator: ' ' | '>' | '+' | '~'
+      const ch = input[pos]
+      if (ch === '>' || ch === '+' || ch === '~') {
+        combinator = ch
+        pos++
+        skipWs()
+      } else if (pos > beforeWs) {
+        combinator = ' '
+      } else {
+        throw new Error(`Unexpected token in CSS selector: ${input}`)
+      }
+      parts.push({ combinator, compound: readCompound() })
+    }
+    return parts
+  }
+
+  const list: SelectorList = []
+  skipWs()
+  if (pos >= len) {
+    throw new Error('CSS selector cannot be empty.')
+  }
+  while (pos < len) {
+    list.push(readComplex())
+    skipWs()
+    if (pos < len) {
+      if (input[pos] !== ',') {
+        throw new Error(`Unexpected token in CSS selector: ${input}`)
+      }
+      pos++
+    }
+  }
+  return list
+}
+
+function parseRelativeSelectorList(input: string): RelativeSelector[] {
+  const result: RelativeSelector[] = []
+  let depth = 0
+  let start = 0
+  const chunks: string[] = []
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]
+    if (ch === '"' || ch === "'") {
+      const q = ch
+      i++
+      while (i < input.length && input[i] !== q) {
+        if (input[i] === '\\') i++
+        i++
+      }
+      continue
+    }
+    if (ch === '(' || ch === '[') depth++
+    else if (ch === ')' || ch === ']') depth--
+    else if (ch === ',' && depth === 0) {
+      chunks.push(input.slice(start, i))
+      start = i + 1
+    }
+  }
+  chunks.push(input.slice(start))
+  for (const rawChunk of chunks) {
+    const trimmed = rawChunk.trim()
+    let combinator: ' ' | '>' | '+' | '~' = ' '
+    let rest = trimmed
+    if (
+      trimmed.startsWith('>') ||
+      trimmed.startsWith('+') ||
+      trimmed.startsWith('~')
+    ) {
+      combinator = trimmed[0] as '>' | '+' | '~'
+      rest = trimmed.slice(1).trim()
+    }
+    const parsed = parseSelectorList(rest)
+    for (const parts of parsed) {
+      result.push({ combinator, parts })
+    }
+  }
+  return result
+}
+
+function elementSiblings(node: HtmlNode): HtmlNode[] {
+  if (!node.parentNode) return []
+  return node.parentNode.childNodes.filter((child) => child.nodeType === 1)
+}
+
+function previousElementSibling(node: HtmlNode): HtmlNode | null {
+  const parent = node.parentNode
+  if (!parent) return null
+  const idx = parent.childNodes.indexOf(node)
+  for (let i = idx - 1; i >= 0; i--) {
+    if (parent.childNodes[i].nodeType === 1) return parent.childNodes[i]
+  }
+  return null
+}
+
+function matchesAttr(node: HtmlNode, attr: AttrSelector): boolean {
+  const actual = node.attrs.get(attr.name)
+  if (actual === undefined) return false
+  if (attr.op === '') return true
+  const a = attr.caseInsensitive ? actual.toLowerCase() : actual
+  const b = attr.caseInsensitive ? attr.value.toLowerCase() : attr.value
+  switch (attr.op) {
+    case '=':
+      return a === b
+    case '~=':
+      return b.length > 0 && !/\s/.test(b) && a.split(/\s+/).includes(b)
+    case '|=':
+      return a === b || a.startsWith(b + '-')
+    case '^=':
+      return b.length > 0 && a.startsWith(b)
+    case '$=':
+      return b.length > 0 && a.endsWith(b)
+    case '*=':
+      return b.length > 0 && a.includes(b)
+  }
+}
+
+function matchesRelative(anchor: HtmlNode, rel: RelativeSelector): boolean {
+  const matchesFrom = (candidate: HtmlNode): boolean =>
+    matchesComplex(candidate, rel.parts, rel.parts.length - 1, anchor)
+  if (rel.combinator === '>') {
+    return anchor.childNodes.some(
+      (child) => child.nodeType === 1 && matchesFrom(child)
+    )
+  }
+  if (rel.combinator === '+' || rel.combinator === '~') {
+    const parent = anchor.parentNode
+    if (!parent) return false
+    const idx = parent.childNodes.indexOf(anchor)
+    for (let i = idx + 1; i < parent.childNodes.length; i++) {
+      const sibling = parent.childNodes[i]
+      if (sibling.nodeType !== 1) continue
+      if (matchesFrom(sibling)) return true
+      if (rel.combinator === '+') return false
+    }
+    return false
+  }
+  const stack = [...anchor.childNodes].reverse()
+  while (stack.length) {
+    const next = stack.pop()!
+    if (next.nodeType !== 1) continue
+    if (matchesFrom(next)) return true
+    for (let i = next.childNodes.length - 1; i >= 0; i--) {
+      stack.push(next.childNodes[i])
+    }
+  }
+  return false
+}
+
+function matchesCompound(node: HtmlNode, compound: CompoundSelector): boolean {
+  if (node.nodeType !== 1) return false
+  if (compound.tag !== null && node.tagName !== compound.tag) return false
+  if (compound.ids.length) {
+    const id = node.attrs.get('id')
+    if (id === undefined || compound.ids.some((wanted) => id !== wanted)) {
+      return false
+    }
+  }
+  if (compound.classes.length) {
+    const cls = node.attrs.get('class')
+    if (!cls) return false
+    const tokens = cls.trim().split(/\s+/)
+    if (compound.classes.some((wanted) => !tokens.includes(wanted))) {
+      return false
+    }
+  }
+  for (const attr of compound.attrs) {
+    if (!matchesAttr(node, attr)) return false
+  }
+  for (const pseudo of compound.pseudos) {
+    switch (pseudo.kind) {
+      case 'root':
+        if (node.parentNode?.nodeType !== 9) return false
+        break
+      case 'empty':
+        if (
+          node.childNodes.some(
+            (child) =>
+              child.nodeType === 1 ||
+              (child.nodeType === 3 && child.rawText.length > 0)
+          )
+        ) {
+          return false
+        }
+        break
+      case 'first-child': {
+        const siblings = elementSiblings(node)
+        if (siblings[0] !== node) return false
+        break
+      }
+      case 'last-child': {
+        const siblings = elementSiblings(node)
+        if (siblings[siblings.length - 1] !== node) return false
+        break
+      }
+      case 'only-child': {
+        const siblings = elementSiblings(node)
+        if (siblings.length !== 1 || siblings[0] !== node) return false
+        break
+      }
+      case 'first-of-type': {
+        const same = elementSiblings(node).filter(
+          (child) => child.tagName === node.tagName
+        )
+        if (same[0] !== node) return false
+        break
+      }
+      case 'last-of-type': {
+        const same = elementSiblings(node).filter(
+          (child) => child.tagName === node.tagName
+        )
+        if (same[same.length - 1] !== node) return false
+        break
+      }
+      case 'nth-child': {
+        const idx = elementSiblings(node).indexOf(node)
+        if (idx === -1 || !matchesAnPlusB(idx + 1, pseudo.a, pseudo.b)) {
+          return false
+        }
+        break
+      }
+      case 'nth-of-type': {
+        const idx = elementSiblings(node)
+          .filter((child) => child.tagName === node.tagName)
+          .indexOf(node)
+        if (idx === -1 || !matchesAnPlusB(idx + 1, pseudo.a, pseudo.b)) {
+          return false
+        }
+        break
+      }
+      case 'not':
+        if (
+          pseudo.list.some((parts) =>
+            matchesComplex(node, parts, parts.length - 1)
+          )
+        ) {
+          return false
+        }
+        break
+      case 'is':
+      case 'where':
+        if (
+          !pseudo.list.some((parts) =>
+            matchesComplex(node, parts, parts.length - 1)
+          )
+        ) {
+          return false
+        }
+        break
+      case 'has':
+        if (!pseudo.list.some((rel) => matchesRelative(node, rel))) return false
+        break
+    }
+  }
+  return true
+}
+
+function matchesComplex(
+  node: HtmlNode,
+  parts: ComplexSelector,
+  index: number,
+  scopeRoot?: HtmlNode
+): boolean {
+  if (!matchesCompound(node, parts[index].compound)) return false
+  if (index === 0) return true
+  const combinator = parts[index].combinator
+  if (combinator === '>') {
+    const parent = node.parentNode
+    if (!parent || parent.nodeType !== 1 || parent === scopeRoot) return false
+    return matchesComplex(parent, parts, index - 1, scopeRoot)
+  }
+  if (combinator === ' ') {
+    let cur = node.parentNode
+    while (cur && cur.nodeType === 1 && cur !== scopeRoot) {
+      if (matchesComplex(cur, parts, index - 1, scopeRoot)) return true
+      cur = cur.parentNode
+    }
+    return false
+  }
+  if (combinator === '+') {
+    const prev = previousElementSibling(node)
+    return prev !== null && matchesComplex(prev, parts, index - 1, scopeRoot)
+  }
+  if (combinator === '~') {
+    let prev = previousElementSibling(node)
+    while (prev) {
+      if (matchesComplex(prev, parts, index - 1, scopeRoot)) return true
+      prev = previousElementSibling(prev)
+    }
+    return false
+  }
+  return false
+}
+
+class HtmlNode {
+  nodeType: number
+  tagName: string
+  rawText: string
+  attrs: Map<string, string>
+  parentNode: HtmlNode | null = null
+  childNodes: HtmlNode[] = []
+
+  constructor(
+    nodeType: number,
+    tagName = '',
+    rawText = '',
+    attrs?: Map<string, string>
+  ) {
+    this.nodeType = nodeType
+    this.tagName = tagName
+    this.rawText = rawText
+    this.attrs = attrs ?? new Map()
+  }
+
+  appendChild(child: HtmlNode) {
+    child.parentNode = this
+    this.childNodes.push(child)
+  }
+
+  remove() {
+    if (!this.parentNode) return
+    const idx = this.parentNode.childNodes.indexOf(this)
+    if (idx !== -1) this.parentNode.childNodes.splice(idx, 1)
+    this.parentNode = null
+  }
+
+  getAttribute(name: string): string | undefined {
+    return this.attrs.get(name.toLowerCase())
+  }
+
+  removeAttribute(name: string) {
+    this.attrs.delete(name.toLowerCase())
+  }
+
+  get textContent(): string {
+    if (this.nodeType === 3) return this.rawText
+    if (this.nodeType === 8) return ''
+    let out = ''
+    for (const child of this.childNodes) out += child.textContent
+    return out
+  }
+
+  querySelectorAll(selector: string): HtmlNode[] {
+    const list = parseSelectorList(selector)
+    const results: HtmlNode[] = []
+    const walk = (parent: HtmlNode) => {
+      for (const child of parent.childNodes) {
+        if (child.nodeType !== 1) continue
+        if (
+          list.some((parts) => matchesComplex(child, parts, parts.length - 1))
+        ) {
+          results.push(child)
+        }
+        walk(child)
+      }
+    }
+    walk(this)
+    return results
+  }
+
+  querySelector(selector: string): HtmlNode | null {
+    const list = parseSelectorList(selector)
+    const walk = (parent: HtmlNode): HtmlNode | null => {
+      for (const child of parent.childNodes) {
+        if (child.nodeType !== 1) continue
+        if (
+          list.some((parts) => matchesComplex(child, parts, parts.length - 1))
+        ) {
+          return child
+        }
+        const nested = walk(child)
+        if (nested) return nested
+      }
+      return null
+    }
+    return walk(this)
+  }
+}
+
+function findRawCloseTag(raw: string, from: number, tagName: string): number {
+  const tagLen = tagName.length
+  let idx = raw.indexOf('<', from)
+  while (idx !== -1) {
+    if (raw.charCodeAt(idx + 1) === 47) {
+      const end = idx + 2 + tagLen
+      if (
+        end <= raw.length &&
+        raw.slice(idx + 2, end).toLowerCase() === tagName
+      ) {
+        const nextCode = end < raw.length ? raw.charCodeAt(end) : 62
+        if (nextCode === 62 || nextCode === 47 || isAsciiSpace(nextCode)) {
+          return idx
+        }
+      }
+    }
+    idx = raw.indexOf('<', idx + 1)
+  }
+  return -1
+}
+
+function parseHtml(raw: string, options: { comment?: boolean } = {}): HtmlNode {
+  const root = new HtmlNode(9)
+  const stack: HtmlNode[] = [root]
+  const len = raw.length
+  let pos = 0
+
+  function appendText(text: string, decode: boolean) {
+    if (!text) return
+    stack[stack.length - 1].appendChild(
+      new HtmlNode(3, '', decode ? decodeHtmlEntities(text) : text)
+    )
+  }
+
+  function autoCloseFor(tagName: string) {
+    const top = stack[stack.length - 1]
+    if (top.nodeType !== 1) return
+    if (top.tagName === 'p' && P_CLOSING_TAGS.has(tagName)) {
+      stack.pop()
+    } else if (tagName === 'li' && top.tagName === 'li') {
+      stack.pop()
+    } else if (
+      (tagName === 'dt' || tagName === 'dd') &&
+      (top.tagName === 'dt' || top.tagName === 'dd')
+    ) {
+      stack.pop()
+    } else if (tagName === 'option' && top.tagName === 'option') {
+      stack.pop()
+    } else if (
+      (tagName === 'td' || tagName === 'th') &&
+      (top.tagName === 'td' || top.tagName === 'th')
+    ) {
+      stack.pop()
+    } else if (tagName === 'tr') {
+      while (
+        stack.length > 1 &&
+        (stack[stack.length - 1].tagName === 'td' ||
+          stack[stack.length - 1].tagName === 'th' ||
+          stack[stack.length - 1].tagName === 'tr')
+      ) {
+        stack.pop()
+      }
+    } else if (tagName === 'body' && top.tagName === 'head') {
+      stack.pop()
+    }
+  }
+
+  while (pos < len) {
+    const lt = raw.indexOf('<', pos)
+    if (lt === -1) {
+      appendText(raw.slice(pos), true)
+      break
+    }
+    if (lt > pos) {
+      appendText(raw.slice(pos, lt), true)
+      pos = lt
+    }
+    if (pos + 1 >= len) {
+      appendText('<', false)
+      break
+    }
+    const nextCode = raw.charCodeAt(pos + 1)
+
+    // Comment or declaration (<!...)
+    if (nextCode === 33) {
+      if (raw.startsWith('<!--', pos)) {
+        pos += 4
+        let commentText = ''
+        if (raw[pos] === '>') {
+          pos++
+        } else if (raw.startsWith('->', pos)) {
+          pos += 2
+        } else {
+          const end = raw.indexOf('-->', pos)
+          if (end === -1) {
+            commentText = raw.slice(pos)
+            pos = len
+          } else {
+            commentText = raw.slice(pos, end)
+            pos = end + 3
+          }
+        }
+        if (options.comment) {
+          stack[stack.length - 1].appendChild(new HtmlNode(8, '', commentText))
+        }
+        continue
+      }
+      if (raw.startsWith('<![CDATA[', pos)) {
+        pos += 9
+        const end = raw.indexOf(']]>', pos)
+        if (end === -1) {
+          appendText(raw.slice(pos), false)
+          pos = len
+        } else {
+          appendText(raw.slice(pos, end), false)
+          pos = end + 3
+        }
+        continue
+      }
+      const end = raw.indexOf('>', pos + 2)
+      pos = end === -1 ? len : end + 1
+      continue
+    }
+
+    // Processing instruction (<?...)
+    if (nextCode === 63) {
+      const end = raw.indexOf('>', pos + 2)
+      pos = end === -1 ? len : end + 1
+      continue
+    }
+
+    // Closing tag (</...)
+    if (nextCode === 47) {
+      const nameStart = pos + 2
+      let cursor = nameStart
+      while (
+        cursor < len &&
+        !isAsciiSpace(raw.charCodeAt(cursor)) &&
+        raw.charCodeAt(cursor) !== 62
+      ) {
+        cursor++
+      }
+      const tagName = raw.slice(nameStart, cursor).toLowerCase()
+      const end = raw.indexOf('>', cursor)
+      pos = end === -1 ? len : end + 1
+      for (let i = stack.length - 1; i >= 1; i--) {
+        if (stack[i].tagName === tagName) {
+          stack.length = i
+          break
+        }
+      }
+      continue
+    }
+
+    // Literal '<' not followed by an ASCII letter
+    if (!isAsciiAlpha(nextCode)) {
+      appendText('<', false)
+      pos++
+      continue
+    }
+
+    // Opening tag
+    let cursor = pos + 1
+    while (
+      cursor < len &&
+      !isAsciiSpace(raw.charCodeAt(cursor)) &&
+      raw.charCodeAt(cursor) !== 47 &&
+      raw.charCodeAt(cursor) !== 62
+    ) {
+      cursor++
+    }
+    const tagName = raw.slice(pos + 1, cursor).toLowerCase()
+    const attrs = new Map<string, string>()
+    let selfClosing = false
+
+    while (cursor < len) {
+      while (cursor < len && isAsciiSpace(raw.charCodeAt(cursor))) cursor++
+      if (cursor >= len) break
+      const ch = raw.charCodeAt(cursor)
+      if (ch === 62) {
+        cursor++
+        break
+      }
+      if (ch === 47) {
+        if (raw.charCodeAt(cursor + 1) === 62) {
+          selfClosing = true
+          cursor += 2
+          break
+        }
+        cursor++
+        continue
+      }
+      const attrStart = cursor
+      while (
+        cursor < len &&
+        !isAsciiSpace(raw.charCodeAt(cursor)) &&
+        raw.charCodeAt(cursor) !== 61 &&
+        raw.charCodeAt(cursor) !== 47 &&
+        raw.charCodeAt(cursor) !== 62
+      ) {
+        cursor++
+      }
+      const attrName = raw.slice(attrStart, cursor).toLowerCase()
+      while (cursor < len && isAsciiSpace(raw.charCodeAt(cursor))) cursor++
+      let attrValue = ''
+      if (cursor < len && raw.charCodeAt(cursor) === 61) {
+        cursor++
+        while (cursor < len && isAsciiSpace(raw.charCodeAt(cursor))) cursor++
+        if (cursor < len) {
+          const q = raw.charCodeAt(cursor)
+          if (q === 34 || q === 39) {
+            cursor++
+            const endQuote = raw.indexOf(q === 34 ? '"' : "'", cursor)
+            if (endQuote === -1) {
+              attrValue = decodeHtmlEntities(raw.slice(cursor))
+              cursor = len
+            } else {
+              attrValue = decodeHtmlEntities(raw.slice(cursor, endQuote))
+              cursor = endQuote + 1
+            }
+          } else {
+            const valStart = cursor
+            while (
+              cursor < len &&
+              !isAsciiSpace(raw.charCodeAt(cursor)) &&
+              raw.charCodeAt(cursor) !== 62
+            ) {
+              cursor++
+            }
+            attrValue = decodeHtmlEntities(raw.slice(valStart, cursor))
+          }
+        }
+      }
+      if (attrName && !attrs.has(attrName)) {
+        attrs.set(attrName, attrValue)
+      }
+    }
+    pos = cursor
+
+    autoCloseFor(tagName)
+    const element = new HtmlNode(1, tagName, '', attrs)
+    stack[stack.length - 1].appendChild(element)
+
+    if (VOID_TAGS.has(tagName) || selfClosing) {
+      continue
+    }
+
+    if (RAW_TEXT_TAGS.has(tagName) || RCDATA_TAGS.has(tagName)) {
+      const closeIdx = findRawCloseTag(raw, pos, tagName)
+      const content =
+        closeIdx === -1 ? raw.slice(pos) : raw.slice(pos, closeIdx)
+      if (content) {
+        element.appendChild(
+          new HtmlNode(
+            3,
+            '',
+            RCDATA_TAGS.has(tagName) ? decodeHtmlEntities(content) : content
+          )
+        )
+      }
+      if (closeIdx === -1) {
+        pos = len
+      } else {
+        const gt = raw.indexOf('>', closeIdx + 2 + tagName.length)
+        pos = gt === -1 ? len : gt + 1
+      }
+      continue
+    }
+
+    stack.push(element)
+  }
+
+  return root
+}
+
+function stripComments(node: HtmlNode) {
   if (!node.childNodes?.length) return
   node.childNodes = node.childNodes.filter((child) => child.nodeType !== 8)
   for (const child of node.childNodes) stripComments(child)
@@ -407,13 +1472,10 @@ function stripComments(node: ParsedNode) {
 // the same HTTP response so server-streamed SSR content is verified directly
 // without executing scripts or hiding client-only fetch regressions.
 function serverDocument(body: Buffer, resolveStreaming = false) {
-  const { parse } = require(
-    join(__dirname, 'node-html-parser')
-  ) as typeof import('next/dist/compiled/node-html-parser')
   const raw = body.toString('utf8')
-  const doc = parse(raw, {
+  const doc = parseHtml(raw, {
     comment: resolveStreaming,
-  }) as unknown as ParsedNode
+  })
   let streamed = false
   if (resolveStreaming) {
     const swaps: [string, string][] = []
@@ -671,38 +1733,74 @@ async function observe(
 // each hop before handing the response back to Chromium. Never hit external
 // origins, but fulfill blocked third-party static subresources with empty
 // stubs so CDN script/style loaders don't throw spurious baseline pageerrors.
-async function localRead(route: Route, origin: string) {
+async function localRead(
+  route: Route,
+  origin: string
+): Promise<'ok' | 'blocked-write'> {
   const request = route.request()
-  if (new URL(request.url()).origin !== origin) {
+  let requestUrl: URL
+  try {
+    requestUrl = new URL(request.url())
+  } catch {
+    await route.abort()
+    return 'ok'
+  }
+  if (requestUrl.origin !== origin) {
     const resourceType = request.resourceType()
     if (resourceType === 'script') {
-      return route.fulfill({
+      await route.fulfill({
         status: 200,
         contentType: 'application/javascript',
         body: '',
       })
+      return 'ok'
     }
     if (resourceType === 'stylesheet') {
-      return route.fulfill({
+      await route.fulfill({
         status: 200,
         contentType: 'text/css',
         body: '',
       })
+      return 'ok'
     }
     if (
       resourceType === 'image' ||
       resourceType === 'font' ||
       resourceType === 'media'
     ) {
-      return route.fulfill({ status: 204, body: '' })
+      await route.fulfill({ status: 204, body: '' })
+      return 'ok'
     }
-    return route.abort()
+    await route.abort()
+    return 'ok'
   }
   const response = await route.fetch({ maxRedirects: 0, timeout: 15000 })
   const location = response.headers().location
-  if (location && new URL(location, request.url()).origin !== origin)
-    return route.abort()
+  if (location) {
+    let redirectUrl: URL
+    try {
+      redirectUrl = new URL(location, requestUrl)
+    } catch {
+      await route.abort()
+      return 'ok'
+    }
+    if (redirectUrl.origin !== origin) {
+      await route.abort()
+      return 'ok'
+    }
+    // Chromium follows 307/308 redirects without re-invoking context.route
+    // while preserving the POST method, which could hit an unreviewed
+    // same-origin write endpoint.
+    if (
+      request.method() === 'POST' &&
+      (response.status() === 307 || response.status() === 308)
+    ) {
+      await route.abort()
+      return 'blocked-write'
+    }
+  }
   await route.fulfill({ response })
+  return 'ok'
 }
 
 function visible(page: Page, selector: string) {
@@ -847,7 +1945,9 @@ async function observePage(
             url.origin === origin &&
             allowedReadOnlyPosts.has(url.pathname)
           ) {
-            await localRead(route, origin)
+            if ((await localRead(route, origin)) === 'blocked-write') {
+              blockedWrites++
+            }
             return
           }
           if (url.origin === origin) blockedWrites++
@@ -1227,16 +2327,18 @@ function emptyDynamicShells(manifest: PrerenderManifest) {
     if (nonEmptyStaticSrcRoutes.has(pattern)) return true
     if (!nonEmptyDynamicKeys.length) return false
     const rootSet = new Set(rootParams)
-    const regexSource = pattern
-      .split('/')
-      .map((segment) => {
+    const patternSegments = pattern.split('/')
+    return nonEmptyDynamicKeys.some((key) => {
+      const keySegments = key.split('/')
+      if (keySegments.length !== patternSegments.length) return false
+      return patternSegments.every((segment, i) => {
         const match = segment.match(/^\[(?:\[\.\.\.)?(?:\.\.\.)?([^\]]+)\]\]?$/)
-        if (match && rootSet.has(match[1])) return '[^/]+'
-        return segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        if (match && rootSet.has(match[1])) {
+          return keySegments[i].length > 0
+        }
+        return keySegments[i] === segment
       })
-      .join('/')
-    const re = new RegExp(`^${regexSource}$`)
-    return nonEmptyDynamicKeys.some((key) => re.test(key))
+    })
   }
   for (const [isDynamic, group] of [
     [false, manifest.routes],

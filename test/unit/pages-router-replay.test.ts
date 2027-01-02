@@ -1,17 +1,9 @@
 import { spawn } from 'child_process'
 import { once } from 'events'
-import {
-  copyFile,
-  cp,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  writeFile,
-} from 'fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
 import { createServer } from 'http'
 import { tmpdir } from 'os'
-import { dirname, join } from 'path'
+import { join } from 'path'
 
 // Run the actual files handed to the agent, outside the app and without Next.
 describe('Pages Router production replay', () => {
@@ -261,6 +253,31 @@ describe('Pages Router production replay', () => {
       }
       return
     }
+    if (req.url === '/rich') {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8')
+      res.setHeader(
+        'Cache-Control',
+        'private, no-cache, no-store, max-age=0, must-revalidate'
+      )
+      const revision = published ? 'rev-2 &amp; done' : 'rev-1 &amp; ready'
+      if (
+        regression === 'rich-streamed' ||
+        regression === 'rich-streamed-wrong'
+      ) {
+        const chapter =
+          regression === 'rich-streamed-wrong'
+            ? 'Chapter 1 &lt; 3'
+            : 'Chapter 1 &lt; 2'
+        res.end(
+          `<!DOCTYPE html><html><head><title>Books &amp; Notes &#x2014; O&#39;Reilly</title><meta name="description" content="Tom &amp; Jerry&#39;s list"><link rel="canonical" href="/rich"></head><body><main><section class="card"><h1>Books &amp; Notes</h1><!--$?--><template id="B:0"></template><!--$--><p>Loading</p><!--/$--><!--/$--></section><output id="rev" data-kind="live-v1">${revision}</output></main><div hidden id="S:0"><p>${chapter}</p></div><script>if (1 < 2 && 3 > 1) $RC("B:0","S:0")</script></body></html>`
+        )
+      } else {
+        res.end(
+          `<!DOCTYPE html><html><head><title>Books &amp; Notes &#x2014; O&#39;Reilly</title><meta name="description" content="Tom &amp; Jerry&#39;s list"><link rel="canonical" href="/rich"></head><body><main><section class="card"><h1>Books &amp; Notes</h1><p>Chapter 1 &lt; 2</p></section><output id="rev" data-kind="live-v1">${revision}</output></main></body></html>`
+        )
+      }
+      return
+    }
     if (req.url === '/robots.txt/') {
       res.statusCode = 308
       res.setHeader('Location', '/robots.txt')
@@ -397,11 +414,6 @@ describe('Pages Router production replay', () => {
     updatedReads = 0
     confirmUpdate = false
     await mkdir(join(directory, 'server'))
-    await cp(
-      dirname(require.resolve('next/dist/compiled/node-html-parser')),
-      join(directory, 'node-html-parser'),
-      { recursive: true }
-    )
     for (const name of ['check-pages-router', 'replay-pages-router']) {
       await copyFile(
         require.resolve(`next/dist/lib/upgrade/${name}`),
@@ -1594,5 +1606,79 @@ describe('Pages Router production replay', () => {
       cacheComponents: false,
       changes: [],
     })
+  })
+
+  it('parses entities, nested streaming markers, raw scripts and complex CSS selectors without external HTML parser deps', async () => {
+    await save('routes.json', {
+      pages: [{ file: 'pages/rich.tsx', route: '/rich' }],
+      api: [],
+      special: [],
+      appPages: [],
+      appHandlers: [],
+      basePath: '',
+      distDir: '.',
+      cacheComponents: false,
+      i18n: null,
+    })
+    await save('server/pages-manifest.json', {
+      '/rich': 'pages/rich.js',
+    })
+    await save('requests.json', {
+      paths: { '/rich': ['/rich'] },
+      previewPaths: ['/rich'],
+      freshness: {
+        settleMs: 10,
+        targets: [
+          {
+            path: '/rich',
+            selector:
+              'main > section.card + output#rev[data-kind^="live"]:not([hidden])',
+            expect: 'changed',
+          },
+        ],
+      },
+      browser: [],
+    })
+    confirmUpdate = true
+    const base = await run('--baseline', port)
+    expect(base.code).toBe(0)
+    published = false
+    await build('new', true)
+    await save('server/pages-manifest.json', {})
+    await save('app-path-routes-manifest.json', { '/rich/page': '/rich' })
+    await save('progress.json', {
+      '/rich': {
+        outcome: 'migrated',
+        evidence: 'streamed rich page',
+        buildId: 'new',
+      },
+    })
+    regression = 'rich-streamed'
+    const verify = await run('--verify', port)
+    expect(verify.code).toBe(0)
+    expect(
+      JSON.parse(verify.output.slice(verify.output.indexOf('{')))
+    ).toMatchObject({
+      pagesVerified: true,
+      scopeVerified: true,
+      fullMigration: true,
+      changes: [],
+      freshnessChecks: 4,
+    })
+    published = false
+    regression = 'rich-streamed-wrong'
+    const mismatched = await run('--verify', port)
+    expect(mismatched.code).toBe(1)
+    expect(
+      JSON.parse(mismatched.output.slice(mismatched.output.indexOf('{')))
+        .changes
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          sample: '/rich #1 /rich first',
+          fields: ['initialText'],
+        }),
+      ])
+    )
   })
 })

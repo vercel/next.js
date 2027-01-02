@@ -1,14 +1,6 @@
 import { execFile } from 'child_process'
 import { once } from 'events'
-import {
-  copyFile,
-  cp,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  writeFile,
-} from 'fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
 import { createServer } from 'http'
 import { tmpdir } from 'os'
 import { dirname, join } from 'path'
@@ -26,12 +18,19 @@ it('distinguishes a working page from a broken interaction with identical initia
   let changedResult = false
   let broken = false
   let attemptedWrite = false
+  let redirectPost = false
   let buildId = 'original'
   let writes = 0
   let readOnlyPosts = 0
   const server = createServer((req, res) => {
     if (req.url === '/api/search' && req.method === 'POST') {
       readOnlyPosts++
+      if (redirectPost) {
+        res.statusCode = 307
+        res.setHeader('Location', '/save')
+        res.end()
+        return
+      }
       res.setHeader('Content-Type', 'application/json')
       res.end(JSON.stringify({ items: ['Reading list'] }))
       return
@@ -84,11 +83,6 @@ it('distinguishes a working page from a broken interaction with identical initia
     await copyFile(
       require.resolve('next/dist/lib/upgrade/replay-pages-router'),
       join(dir, 'replay-pages-router.js')
-    )
-    await cp(
-      dirname(require.resolve('next/dist/compiled/node-html-parser')),
-      join(dir, 'node-html-parser'),
-      { recursive: true }
     )
     await mkdir(join(dir, 'server'))
     await save('prerender-manifest.json', { routes: {}, dynamicRoutes: {} })
@@ -185,6 +179,12 @@ it('distinguishes a working page from a broken interaction with identical initia
     })
     broken = false
     attemptedWrite = true
+    await expect(run('--verify')).rejects.toMatchObject({
+      code: 1,
+      stdout: expect.stringContaining('blockedWrites'),
+    })
+    attemptedWrite = false
+    redirectPost = true
     await expect(run('--verify')).rejects.toMatchObject({
       code: 1,
       stdout: expect.stringContaining('blockedWrites'),
