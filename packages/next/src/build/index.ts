@@ -194,7 +194,10 @@ import { isAppRouteRoute } from '../lib/is-app-route-route'
 import { getStaticMetadataPrerenderPathname } from '../lib/metadata/get-metadata-route'
 import { isStaticMetadataFile } from '../lib/metadata/is-metadata-route'
 import { createClientRouterFilter } from '../lib/create-client-router-filter'
-import { startTypeChecking } from './type-check'
+import {
+  hasMemoryForStaticWorkersDuringTypeCheck,
+  startTypeChecking,
+} from './type-check'
 import {
   createWorkerKillBudget,
   getStaticWorkerMemoryOptions,
@@ -1408,6 +1411,9 @@ export default async function build(
   let loadedConfig: NextConfigComplete | undefined
   let pendingUpgradeNudge: Promise<void> | undefined
   let staticWorker: StaticWorker
+  // Set while type checking overlaps with collecting page data. A type error
+  // exits the process instead of rejecting this.
+  let pendingTypeCheck: Promise<void> | undefined
   let staticWorkerForkServer: ForkServer | undefined
   // Turbopack compile warnings are deferred until after static generation.
   let deferredTurbopackWarnings: string[] | undefined
@@ -2418,8 +2424,23 @@ export default async function build(
         await updateBuildDiagnostics({
           buildStage: 'type-checking',
         })
-        await startTypeChecking(typeCheckingOptions)
-        traceMemoryUsage('Finished type checking', nextBuildSpan)
+        if (bundler === Bundler.Turbopack) {
+          // Only wait for the setup here. `tsc` runs in its own process, so the
+          // build can go on while it checks the types. It's awaited before
+          // generating static pages at the latest.
+          await new Promise<void>((resolve, reject) => {
+            pendingTypeCheck = startTypeChecking({
+              ...typeCheckingOptions,
+              onCliStart: resolve,
+            }).then(() => {
+              traceMemoryUsage('Finished type checking', nextBuildSpan)
+            })
+            pendingTypeCheck.then(resolve, reject)
+          })
+        } else {
+          await startTypeChecking(typeCheckingOptions)
+          traceMemoryUsage('Finished type checking', nextBuildSpan)
+        }
       }
 
       // #region required-server-files
@@ -2622,10 +2643,25 @@ export default async function build(
 
       const totalPageCount = pageKeys.pages.length + (pageKeys.app?.length || 0)
       const numberOfWorkers = getNumberOfWorkers(config, totalPageCount)
+
+      // When memory is tight, don't start more processes next to `tsc`.
+      if (
+        pendingTypeCheck &&
+        !hasMemoryForStaticWorkersDuringTypeCheck(numberOfWorkers)
+      ) {
+        await pendingTypeCheck
+        pendingTypeCheck = undefined
+      }
+
       const collectingPageDataStart = process.hrtime()
-      const postCompileSpinner = createSpinner(
-        `Collecting page data using ${numberOfWorkers} worker${numberOfWorkers > 1 ? 's' : ''}`
-      )
+      const startCollectingPageDataSpinner = () =>
+        createSpinner(
+          `Collecting page data using ${numberOfWorkers} worker${numberOfWorkers > 1 ? 's' : ''}`
+        )
+      // Only one spinner can be active, so this one waits for the type check's.
+      const postCompileSpinner = pendingTypeCheck
+        ? pendingTypeCheck.then(startCollectingPageDataSpinner)
+        : startCollectingPageDataSpinner()
 
       const buildManifestPath = path.join(distDir, BUILD_MANIFEST)
 
@@ -3346,9 +3382,15 @@ export default async function build(
         return returnValue
       })
 
+      const collectingPageDataDuration = process.hrtime(collectingPageDataStart)
+
+      // Don't generate pages when there are type errors.
+      await pendingTypeCheck
+      pendingTypeCheck = undefined
+
       finishSpinner(
-        postCompileSpinner,
-        `Collecting page data using ${numberOfWorkers} worker${numberOfWorkers > 1 ? 's' : ''} in ${hrtimeDurationToString(process.hrtime(collectingPageDataStart))}`
+        await postCompileSpinner,
+        `Collecting page data using ${numberOfWorkers} worker${numberOfWorkers > 1 ? 's' : ''} in ${hrtimeDurationToString(collectingPageDataDuration)}`
       )
       traceMemoryUsage('Finished collecting page data', nextBuildSpan)
 
@@ -5411,6 +5453,10 @@ export default async function build(
       await pendingUpgradeNudge
     })
   } catch (e) {
+    // Type errors take precedence over errors from collecting page data. They
+    // exit the process, so this only continues when there are none.
+    await pendingTypeCheck?.catch(() => {})
+
     if (
       isError(e) &&
       e.code === 'NEXT_EXPORT_ERROR' &&
