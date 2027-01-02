@@ -40,7 +40,7 @@ use crate::{
     references::esm::{
         base::{
             EsmAssetReference, ImportSource, ReferencedAsset, ReferencedAssetIdent,
-            can_capture_export_value,
+            can_capture_export_value, wants_module_exports_default,
         },
         mangle::mangled_export_names,
     },
@@ -277,7 +277,16 @@ async fn handle_declared_export(
             if let ReferencedAsset::Some(module) =
                 ReferencedAsset::from_resolve_result(reference.resolve_reference().await?).await?
             {
-                return Ok(ControlFlow::Continue((*module, name.clone())));
+                // What `default` of a CommonJS module is depends on who imports it, so it has to
+                // be read through this module's own import.
+                if name != "default"
+                    || matches!(
+                        *module.get_exports().await?,
+                        EcmascriptExports::EsmExports(_)
+                    )
+                {
+                    return Ok(ControlFlow::Continue((*module, name.clone())));
+                }
             }
         }
         EsmExport::ImportedNamespace(reference) => {
@@ -709,6 +718,7 @@ async fn compact_reference_target(
             ImportSource::Module {
                 asset,
                 namespace_ident,
+                ..
             },
         ..
     }) = referenced_asset
@@ -806,6 +816,7 @@ async fn build_compact_reexports(
                         asset,
                         locally_bound: false,
                         reference_spans: FxHashSet::default(),
+                        module_exports_default: false,
                     });
             }
         }
@@ -862,6 +873,7 @@ async fn build_compact_reexports(
                 ImportSource::Module {
                     asset,
                     namespace_ident,
+                    module_exports_default,
                 },
         }) = referenced_asset
             .get_ident(
@@ -876,6 +888,20 @@ async fn build_compact_reexports(
             return Ok(None);
         };
 
+        let module_exports_default = wants_module_exports_default(
+            match module_exports_default {
+                Some(from_reexport) => from_reexport,
+                None => {
+                    esm_ref
+                        .into_trait_ref()
+                        .await?
+                        .binding_usage()
+                        .module_exports_default
+                }
+            },
+            asset,
+        )
+        .await?;
         let exported_key = mangled_names
             .and_then(|names| names.get(exported))
             .unwrap_or(exported)
@@ -899,8 +925,11 @@ async fn build_compact_reexports(
             asset,
             locally_bound: false,
             reference_spans: FxHashSet::default(),
+            module_exports_default,
         });
         source.order = source.order.min(order);
+        // An evaluation-only reference may have created the entry first.
+        source.module_exports_default |= module_exports_default;
         if let Some(idx) = idx {
             source.locally_bound |= locally_bound.contains(&idx);
             source
@@ -978,7 +1007,9 @@ async fn build_compact_reexports(
         && scope_hoisting_context.module().is_none()
         && (positions_known || sources.len() == 1)
         && groups_in_import_order
-        && !sources.iter().any(|source| source.locally_bound);
+        && !sources
+            .iter()
+            .any(|source| source.locally_bound || source.module_exports_default);
 
     Ok(Some(CompactReexports {
         sources,
@@ -1115,6 +1146,9 @@ struct ReexportSource {
     locally_bound: bool,
     /// Source spans of the re-export declarations whose evaluation references are subsumed.
     reference_spans: FxHashSet<Span>,
+    /// Whether the import reads `module.exports` as the default export. The registration imports
+    /// by module id without saying so, so such an import has to stay its own statement.
+    module_exports_default: bool,
 }
 
 /// Identifies the namespace variable a source is read from. The syntax context is part of the key

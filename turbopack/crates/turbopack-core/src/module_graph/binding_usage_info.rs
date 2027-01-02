@@ -40,6 +40,11 @@ pub struct ExportCircuitBreakers(FxHashSet<ResolvedVc<Box<dyn Module>>>);
 #[turbo_tasks::value(transparent, cell = "keyed")]
 pub struct PartialNamespaceModules(FxHashSet<ResolvedVc<Box<dyn Module>>>);
 
+/// Modules whose default export is read by a specified ES module. For a CommonJS module that is the
+/// whole `module.exports`, so none of its exports may be dropped.
+#[turbo_tasks::value(transparent, cell = "keyed")]
+pub struct ModuleExportsDefaultModules(FxHashSet<ResolvedVc<Box<dyn Module>>>);
+
 /// The module graph edges of references that are unused and should be skipped during traversals.
 #[turbo_tasks::value(transparent, cell = "keyed")]
 #[derive(Debug)]
@@ -75,6 +80,7 @@ pub struct BindingUsageInfo {
     used_exports: ResolvedVc<UsedExportsMap>,
     export_circuit_breakers: ResolvedVc<ExportCircuitBreakers>,
     partial_namespace_modules: ResolvedVc<PartialNamespaceModules>,
+    module_exports_default_modules: ResolvedVc<ModuleExportsDefaultModules>,
     capturable_exports: ResolvedVc<CapturableExportsMap>,
 }
 
@@ -215,6 +221,9 @@ pub struct ModuleExportUsage {
     /// Whether this module is read through a namespace value somewhere, which means one of those
     /// reads may still use an original export name. See [`PartialNamespaceModules`].
     pub namespace_object_may_escape: bool,
+    /// Whether a specified ES module reads this module's default export, see
+    /// [`ModuleExportsDefaultModules`].
+    pub module_exports_default: bool,
     /// The used exports of this module whose value can be captured, found by following re-exports
     /// to the binding each one forwards. Empty when export usage analysis did not run.
     pub capturable_exports: ResolvedVc<CapturableExports>,
@@ -227,6 +236,7 @@ impl ModuleExportUsage {
             export_usage: ModuleExportUsageInfo::all().to_resolved().await?,
             is_circuit_breaker: true,
             namespace_object_may_escape: true,
+            module_exports_default: true,
             capturable_exports: ResolvedVc::cell(FrozenMap::default()),
         }
         .cell())
@@ -247,6 +257,10 @@ impl BindingUsageInfo {
         };
         let namespace_object_may_escape =
             self.partial_namespace_modules.contains_key(&module).await?;
+        let module_exports_default = self
+            .module_exports_default_modules
+            .contains_key(&module)
+            .await?;
         let capturable_exports = self
             .capturable_exports
             .get(&module)
@@ -257,6 +271,7 @@ impl BindingUsageInfo {
             export_usage: (*exports).clone().resolved_cell(),
             is_circuit_breaker,
             namespace_object_may_escape,
+            module_exports_default,
             capturable_exports: ResolvedVc::cell(capturable_exports),
         }
         .cell())
@@ -298,6 +313,7 @@ pub async fn compute_binding_usage_info(
     async move {
         let mut used_exports = FxHashMap::<_, ModuleExportUsageInfo>::default();
         let mut partial_namespace_modules = FxHashSet::default();
+        let mut module_exports_default_modules = FxHashSet::default();
         #[cfg(debug_assertions)]
         let mut debug_unused_references_name = FxHashSet::<(
             ResolvedVc<Box<dyn Module>>,
@@ -482,6 +498,9 @@ pub async fn compute_binding_usage_info(
                         } else {
                             false
                         };
+                        // A CommonJS module forwarding another one hands its `module.exports` on.
+                        let default_changed = module_exports_default_modules.contains(&parent)
+                            && module_exports_default_modules.insert(target);
                         let usage_changed = if parent == target {
                             // Merging the usage of a module into itself never changes it (and
                             // `get_disjoint_mut` would panic on the duplicate key).
@@ -495,7 +514,7 @@ pub async fn compute_binding_usage_info(
                             };
                             target_usage.add_usage_info(parent_usage)
                         };
-                        namespace_changed || usage_changed
+                        namespace_changed || default_changed || usage_changed
                     }
                     export_usage => {
                         // A partial namespace edge means `target` is read through a namespace
@@ -508,9 +527,19 @@ pub async fn compute_binding_usage_info(
                         let namespace_changed =
                             matches!(export_usage, ExportUsage::PartialNamespaceObject(_))
                                 && partial_namespace_modules.insert(target);
+                        let reads_default = match export_usage {
+                            ExportUsage::Named(name) => name == "default",
+                            ExportUsage::PartialNamespaceObject(names) => {
+                                names.iter().any(|name| name == "default")
+                            }
+                            _ => false,
+                        };
+                        let default_changed = ref_data.binding_usage.module_exports_default
+                            && reads_default
+                            && module_exports_default_modules.insert(target);
                         let usage_changed =
                             used_exports.entry(target).or_default().add(export_usage);
-                        namespace_changed || usage_changed
+                        namespace_changed || default_changed || usage_changed
                     }
                 };
                 if changed || is_first_visit {
@@ -665,6 +694,7 @@ pub async fn compute_binding_usage_info(
             used_exports: ResolvedVc::cell(used_exports),
             export_circuit_breakers: ResolvedVc::cell(export_circuit_breakers),
             partial_namespace_modules: ResolvedVc::cell(partial_namespace_modules),
+            module_exports_default_modules: ResolvedVc::cell(module_exports_default_modules),
             capturable_exports: ResolvedVc::cell(capturable_exports),
         }
         .cell())

@@ -5,7 +5,9 @@ use bincode::{Decode, Encode};
 use rustc_hash::FxHashSet;
 use swc_core::{
     common::DUMMY_SP,
-    ecma::ast::{ArrayLit, CallExpr, Callee, Expr, ExprOrSpread, Lit},
+    ecma::ast::{
+        ArrayLit, ArrowExpr, ArrowFunctionBody, CallExpr, Callee, Expr, ExprOrSpread, Lit,
+    },
     quote, quote_expr,
 };
 use turbo_rcstr::{RcStr, rcstr};
@@ -30,13 +32,16 @@ use turbopack_core::{
 };
 
 use crate::{
-    references::util::{
-        request_to_string, throw_module_not_found_error_expr, throw_module_not_found_expr,
-        throw_module_not_found_expr_async,
+    references::{
+        esm::base::import_call,
+        util::{
+            request_to_string, throw_module_not_found_error_expr, throw_module_not_found_expr,
+            throw_module_not_found_expr_async,
+        },
     },
     runtime_functions::{
         TURBOPACK_ASYNC_LOADER, TURBOPACK_EXTERNAL_IMPORT, TURBOPACK_EXTERNAL_REQUIRE,
-        TURBOPACK_IMPORT, TURBOPACK_MODULE_CONTEXT, TURBOPACK_REQUIRE,
+        TURBOPACK_MODULE_CONTEXT, TURBOPACK_REQUIRE,
     },
     utils::module_id_to_lit,
 };
@@ -141,7 +146,7 @@ impl SinglePatternMapping {
         }
     }
 
-    pub fn create_import(&self, key_expr: Cow<'_, Expr>) -> Expr {
+    pub fn create_import(&self, key_expr: Cow<'_, Expr>, module_exports_default: bool) -> Expr {
         match self {
             Self::Invalid => {
                 let error = quote_expr!(
@@ -188,6 +193,12 @@ impl SinglePatternMapping {
                 request,
                 &format!("Unsupported external type {ty:?} for dynamic import reference"),
             ),
+            Self::ModuleLoader(module_id) if module_exports_default => {
+                quote!("$turbopack_async_loader($id, 1)" as Expr,
+                    turbopack_async_loader: Expr = TURBOPACK_ASYNC_LOADER.into(),
+                    id: Expr = module_id_to_lit(module_id)
+                )
+            }
             Self::ModuleLoader(module_id) => {
                 quote!("$turbopack_async_loader($id)" as Expr,
                     turbopack_async_loader: Expr = TURBOPACK_ASYNC_LOADER.into(),
@@ -201,11 +212,13 @@ impl SinglePatternMapping {
                 callee: Callee::Expr(quote_expr!("Promise.resolve().then")),
                 args: vec![ExprOrSpread {
                     spread: None,
-                    expr: quote_expr!(
-                        "() => $turbopack_import($arg)",
-                        turbopack_import: Expr = TURBOPACK_IMPORT.into(),
-                        arg: Expr = self.create_id(key_expr)
-                    ),
+                    expr: Box::new(Expr::Arrow(ArrowExpr {
+                        body: Box::new(ArrowFunctionBody::Expr(Box::new(import_call(
+                            self.create_id(key_expr),
+                            module_exports_default,
+                        )))),
+                        ..Default::default()
+                    })),
                 }],
                 span: DUMMY_SP,
                 ..Default::default()
@@ -260,7 +273,7 @@ fn create_context(
                 "() => $module" as Expr,
                 module: Expr = match import_mode {
                     ImportMode::Require => entry.create_require(Cow::Borrowed(key_expr)),
-                    ImportMode::Import => entry.create_import(Cow::Borrowed(key_expr)),
+                    ImportMode::Import => entry.create_import(Cow::Borrowed(key_expr), false),
                 }
             ),
         };
@@ -331,9 +344,11 @@ impl PatternMapping {
         }
     }
 
-    pub fn create_import(&self, key_expr: Expr) -> Expr {
+    pub fn create_import(&self, key_expr: Expr, module_exports_default: bool) -> Expr {
         match self {
-            PatternMapping::Single(pm) => pm.create_import(Cow::Owned(key_expr)),
+            PatternMapping::Single(pm) => {
+                pm.create_import(Cow::Owned(key_expr), module_exports_default)
+            }
             PatternMapping::Map(map) => {
                 let module_context = create_context(map, &key_expr, ImportMode::Import);
 

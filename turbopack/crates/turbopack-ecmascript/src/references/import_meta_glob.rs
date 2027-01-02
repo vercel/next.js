@@ -978,6 +978,8 @@ pub async fn import_meta_glob_reference(
             import_usage: ImportUsage::TopLevel,
             import_externals,
             module_fragments_enabled,
+            // The target is a synthetic ES module.
+            module_exports_default: false,
             export_usage_passthrough: None,
             evaluation_only: false,
             internal_binding: None,

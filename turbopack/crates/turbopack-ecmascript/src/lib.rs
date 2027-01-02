@@ -1805,8 +1805,14 @@ async fn merge_modules(
                             // var __TURBOPACK__imported__module__.. = __turbopack_context__.i(..);
 
                             // Even if these imports are not side-effect free, they only execute
-                            // once, so no need to insert multiple times.
-                            match inserted_imports.entry(name.sym.clone()) {
+                            // once, so no need to insert multiple times. `i(id, 1)` reads another
+                            // default export than `i(id)`, so the two are not the same import.
+                            let module_exports_default = matches!(
+                                decl.init.as_deref(),
+                                Some(Expr::Call(CallExpr { args, .. })) if args.len() == 2
+                            );
+                            match inserted_imports.entry((name.sym.clone(), module_exports_default))
+                            {
                                 Entry::Occupied(entry) => {
                                     // If the import was already inserted, we can skip it. The
                                     // variable mapping minifies better but is unfortunately

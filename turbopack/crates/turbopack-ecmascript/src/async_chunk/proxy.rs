@@ -164,6 +164,7 @@ impl ModuleReference for LazyCompilationReference {
             import: ImportUsage::TopLevel,
             export: ExportUsage::All,
             required: false,
+            module_exports_default: false,
         }
     }
 }

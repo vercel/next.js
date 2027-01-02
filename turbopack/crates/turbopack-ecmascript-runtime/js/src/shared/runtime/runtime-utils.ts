@@ -651,11 +651,34 @@ function createNS(raw: Module['exports']): EsmNamespaceObject {
   }
 }
 
+/**
+ * @param moduleExportsDefault set by specified ES modules (`.mjs`, `"type": "module"`), where the
+ *   default import of a CommonJS module is `module.exports` even if it sets `__esModule`, as in
+ *   Node.js.
+ */
 function esmImport(
   this: TurbopackBaseContext<Module>,
-  id: ModuleId
+  id: ModuleId,
+  moduleExportsDefault?: 1
 ): Exclude<Module['namespaceObject'], undefined> {
   const module = getOrInstantiateModuleFromParent(id, this.m)
+
+  // Other importers honour `__esModule`, so this namespace is cached separately. An ES module is
+  // its own namespace object and is the same for both.
+  if (
+    moduleExportsDefault &&
+    module.namespaceObject !== module.exports &&
+    (module.exports as any)?.__esModule
+  ) {
+    const exports = module.exports
+    if (!module.moduleExportsNamespaceObject) {
+      module.moduleExportsNamespaceObject = interopEsm(
+        exports,
+        createNS(exports)
+      )
+    }
+    return module.moduleExportsNamespaceObject
+  }
 
   // any ES module has to have `module.namespaceObject` defined.
   if (module.namespaceObject) return module.namespaceObject
@@ -672,12 +695,17 @@ contextPrototype.i = esmImport
 
 function asyncLoader(
   this: TurbopackBaseContext<Module>,
-  moduleId: ModuleId
+  moduleId: ModuleId,
+  moduleExportsDefault?: 1
 ): Promise<Exports> {
   const loader = getOrInstantiateModuleFromParent(moduleId, this.m).exports as (
     importFunction: EsmImport
   ) => Promise<Exports>
-  return loader(esmImport.bind(this))
+  return loader(
+    moduleExportsDefault
+      ? (id) => esmImport.call(this, id, moduleExportsDefault)
+      : esmImport.bind(this)
+  )
 }
 contextPrototype.A = asyncLoader
 

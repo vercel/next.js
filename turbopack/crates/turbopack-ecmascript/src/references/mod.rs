@@ -101,7 +101,7 @@ use worker::{WorkerAssetReference, WorkerGlobalPlaceholder, WorkerGlobalsReplace
 pub use crate::references::esm::export::{FollowExportsResult, follow_reexports};
 use crate::{
     AnalyzeMode, EcmascriptModuleAsset, EcmascriptModuleAssetType, EcmascriptParsable,
-    EnvVarAccessMode, EnvVarInfo, ModuleTypeResult, TypeofWindow,
+    EnvVarAccessMode, EnvVarInfo, ModuleTypeResult, SpecifiedModuleType, TypeofWindow,
     analyzer::{
         Bump, BumpVec, ConstantNumber, ConstantString, ConstantValue as JsConstantValue, JsValue,
         JsValueUrlKind, Modified, ModuleValue, ObjectPart, RequireContextValue, ThreadLocal,
@@ -695,6 +695,8 @@ struct AnalysisState<'a> {
     cross_module_constants: bool,
     lazy_compilation: bool,
     import_externals: bool,
+    /// Whether this module is specified to be an ES module (`.mjs`, `"type": "module"`).
+    specified_esm: bool,
     ignore_dynamic_requests: bool,
     url_rewrite_behavior: Option<UrlRewriteBehavior>,
     // Whether we should collect affecting sources from referenced files. Only usedful when
@@ -1052,6 +1054,7 @@ async fn analyze_ecmascript_module_internal(
             cross_module_constants: options.cross_module_constants,
             lazy_compilation: options.lazy_compilation,
             import_externals: options.import_externals,
+            specified_esm: specified_type == SpecifiedModuleType::EcmaScript,
             ignore_dynamic_requests: options.ignore_dynamic_requests,
             url_rewrite_behavior: options.url_rewrite_behavior,
             collect_affecting_sources: options.analyze_mode.trace_file_references,
@@ -2284,6 +2287,7 @@ async fn handle_dynamic_import<'a>(
         export_usage,
         link_context,
         lazy_compilation,
+        state.specified_esm,
     )
     .await
 }
@@ -2302,6 +2306,7 @@ async fn handle_dynamic_import_with_linked_args(
     export_usage: ExportUsage,
     link_context: ValueLinkContext,
     lazy_compilation: bool,
+    specified_esm: bool,
 ) -> Result<()> {
     if linked_args.len() == 1 || linked_args.len() == 2 {
         let pat = js_value_to_pattern(&linked_args[0]);
@@ -2364,6 +2369,7 @@ async fn handle_dynamic_import_with_linked_args(
                 export_usage,
                 resolve_override,
                 lazy_compilation,
+                specified_esm,
             )
             .await?,
             analysis.intern_path(ast_path),
@@ -2829,6 +2835,7 @@ where
                 export_usage,
                 link_context,
                 state.lazy_compilation,
+                state.specified_esm,
             )
             .await?;
         }
@@ -4453,6 +4460,7 @@ async fn handle_free_var_reference(
                             import_usage: ImportUsage::TopLevel,
                             import_externals: state.import_externals,
                             module_fragments_enabled: state.module_fragments_enabled,
+                            module_exports_default: state.specified_esm,
                             export_usage_passthrough: None,
                             evaluation_only: false,
                             internal_binding: None,
