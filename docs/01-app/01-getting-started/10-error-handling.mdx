@@ -33,7 +33,8 @@ export async function createPost(prevState: any, formData: FormData) {
 
   const res = await fetch('https://api.vercel.app/posts', {
     method: 'POST',
-    body: { title, content },
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title, content }),
   })
   const json = await res.json()
 
@@ -52,7 +53,8 @@ export async function createPost(prevState, formData) {
 
   const res = await fetch('https://api.vercel.app/posts', {
     method: 'POST',
-    body: { title, content },
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title, content }),
   })
   const json = await res.json()
 
