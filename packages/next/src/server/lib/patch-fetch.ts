@@ -32,6 +32,7 @@ import {
   CachedRouteKind,
   IncrementalCacheKind,
   type CachedFetchData,
+  type IncrementalFetchCacheEntry,
   type ServerComponentsHmrCache,
   type SetIncrementalFetchCacheContext,
 } from '../response-cache'
@@ -1095,14 +1096,20 @@ export function createPatchedFetcher(
 
           if (isCacheableRevalidate && !cachedFetchData) {
             handleUnlock = await incrementalCache.lock(cacheKey)
-            const entry = await incrementalCache.get(cacheKey, {
-              kind: IncrementalCacheKind.FETCH,
-              revalidate: finalRevalidate,
-              fetchUrl,
-              fetchIdx,
-              tags,
-              softTags: implicitTags?.tags,
-            })
+            let entry: IncrementalFetchCacheEntry | null
+            try {
+              entry = await incrementalCache.get(cacheKey, {
+                kind: IncrementalCacheKind.FETCH,
+                revalidate: finalRevalidate,
+                fetchUrl,
+                fetchIdx,
+                tags,
+                softTags: implicitTags?.tags,
+              })
+            } catch (error) {
+              await handleUnlock()
+              throw error
+            }
 
             if (hasNoExplicitCacheConfig && workUnitStore) {
               switch (workUnitStore.type) {
