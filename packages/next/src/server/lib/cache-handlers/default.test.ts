@@ -37,6 +37,38 @@ describe('default use cache handler', () => {
     expect(await readCache(handler)).toBe('cached value')
   })
 
+  it('expires an entry immediately after updateTags, even when the current time rounds up', async () => {
+    const handler = createDefaultCacheHandler(1024 * 1024)
+    const entry: CacheEntry = {
+      value: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('cached value'))
+          controller.close()
+        },
+      }),
+      tags: ['product'],
+      stale: 3600,
+      timestamp: performance.timeOrigin,
+      expire: 7200,
+      revalidate: 3600,
+    }
+    await handler.set('key', Promise.resolve(entry))
+
+    // Make performance.timeOrigin + performance.now() end in .9ms, so that
+    // rounding it would push the expiration into the future.
+    const fractionalPart = performance.timeOrigin % 1
+    const nowSpy = jest
+      .spyOn(performance, 'now')
+      .mockReturnValue(100_000 + 0.9 - fractionalPart)
+
+    try {
+      await handler.updateTags(['product'])
+      expect(await handler.get('key', [])).toBeUndefined()
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
   it('does not retain the async context that read an entry', async () => {
     const handler = createDefaultCacheHandler(1024 * 1024)
     await populateCache(handler)
