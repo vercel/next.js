@@ -59,7 +59,8 @@ use swc_core::{
         visit::{
             AstParentKind, Visit, VisitWith,
             fields::{
-                AssignExprField, AssignTargetField, BindingIdentField, SimpleAssignTargetField,
+                AssignExprField, AssignTargetField, BindingIdentField, CallExprField, CalleeField,
+                ExprField, ParenExprField, SimpleAssignTargetField,
             },
         },
     },
@@ -294,6 +295,11 @@ struct AnalyzeEcmascriptModuleResultBuilder {
     env_var_info_runtime: FxIndexMap<RcStr, EnvVarAccessMode>,
     env_var_info_runtime_all: bool,
     runtime_capabilities: EcmascriptRuntimeCapabilities,
+    /// Enclosing `CallExpr` paths where a callee `require` resolved to `REQUIRE_STUB` or
+    /// `RUNTIME_REQUIRE`.
+    require_callee_capabilities: Vec<(AstPathId, EcmascriptRuntimeCapabilities)>,
+    /// `CallExpr` paths replaced wholesale by `WellKnownFunctionKind::Require` codegen.
+    replaced_require_call_paths: FxHashSet<AstPathId>,
 
     #[cfg(debug_assertions)]
     ident: RcStr,
@@ -322,6 +328,8 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             env_var_info_runtime: Default::default(),
             env_var_info_runtime_all: false,
             runtime_capabilities: EcmascriptRuntimeCapabilities::empty(),
+            require_callee_capabilities: Vec::new(),
+            replaced_require_call_paths: Default::default(),
             #[cfg(debug_assertions)]
             ident: Default::default(),
         }
@@ -329,6 +337,18 @@ impl AnalyzeEcmascriptModuleResultBuilder {
 
     pub fn add_runtime_capabilities(&mut self, capabilities: EcmascriptRuntimeCapabilities) {
         self.runtime_capabilities |= capabilities;
+    }
+
+    pub fn record_require_callee_capability(
+        &mut self,
+        call_path: AstPathId,
+        capability: EcmascriptRuntimeCapabilities,
+    ) {
+        self.require_callee_capabilities.push((call_path, capability));
+    }
+
+    pub fn record_replaced_require_call(&mut self, call_path: AstPathId) {
+        self.replaced_require_call_paths.insert(call_path);
     }
 
     /// Takes over an already-populated path trie.
@@ -638,6 +658,13 @@ impl AnalyzeEcmascriptModuleResultBuilder {
                 .resolved_cell()
             });
 
+        let mut runtime_capabilities = self.runtime_capabilities;
+        for (call_path, capability) in self.require_callee_capabilities {
+            if !self.replaced_require_call_paths.contains(&call_path) {
+                runtime_capabilities |= capability;
+            }
+        }
+
         AnalyzeEcmascriptModuleResult::cell(AnalyzeEcmascriptModuleResult {
             references: self.references.into_iter().collect(),
             esm_references: ResolvedVc::cell(esm_references.into_boxed_slice()),
@@ -652,7 +679,7 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             cjs_static_exports: self.cjs_static_exports,
             has_direct_eval: self.has_direct_eval,
             env_var_info,
-            runtime_capabilities: self.runtime_capabilities,
+            runtime_capabilities,
         })
     }
 }
@@ -2875,9 +2902,9 @@ where
                     );
                     if ignore_dynamic_requests {
                         if link_context != ValueLinkContext::InAlternative {
-                            analysis.add_code_gen(DynamicExpression::new(
-                                analysis.intern_path(ast_path),
-                            ));
+                            let path = analysis.intern_path(ast_path);
+                            analysis.record_replaced_require_call(path);
+                            analysis.add_code_gen(DynamicExpression::new(path));
                         }
                         return Ok(());
                     }
@@ -2900,6 +2927,10 @@ where
                             | EcmascriptRuntimeCapabilities::ASYNC_LOADER,
                     );
                 }
+                let path = analysis.intern_path(ast_path);
+                if link_context != ValueLinkContext::InAlternative {
+                    analysis.record_replaced_require_call(path);
+                }
                 analysis.add_reference_code_gen(
                     CjsRequireAssetReference::new(
                         origin,
@@ -2911,7 +2942,7 @@ where
                         call_usage.clone(),
                         state.cjs_tree_shaking,
                     ),
-                    analysis.intern_path(ast_path),
+                    path,
                     link_context,
                 );
                 return Ok(());
@@ -4423,6 +4454,22 @@ async fn handle_free_var<'a>(
     Ok(())
 }
 
+/// If `ast_path` points at an identifier used directly as the callee of a `CallExpr` (allowing
+/// intermediate parentheses), returns the prefix slice pointing at that enclosing `CallExpr`.
+fn callee_call_expr_path(mut ast_path: &[AstParentKind]) -> Option<&[AstParentKind]> {
+    ast_path = ast_path.strip_suffix(&[AstParentKind::Expr(ExprField::Ident)])?;
+    while let Some(rest) = ast_path.strip_suffix(&[
+        AstParentKind::Expr(ExprField::Paren),
+        AstParentKind::ParenExpr(ParenExprField::Expr),
+    ]) {
+        ast_path = rest;
+    }
+    ast_path.strip_suffix(&[
+        AstParentKind::CallExpr(CallExprField::Callee),
+        AstParentKind::Callee(CalleeField::Expr),
+    ])
+}
+
 /// Returns whether the expression is replaced as a whole.
 async fn handle_free_var_reference(
     ast_path: &[AstParentKind],
@@ -4468,9 +4515,16 @@ async fn handle_free_var_reference(
         }
         FreeVarReference::Member(key, value) => {
             if key == "__turbopack_context__" && !(value == "L" && state.load_by_url_is_js_only) {
-                analysis.add_runtime_capabilities(EcmascriptRuntimeCapabilities::from_shortcut(
-                    value.as_str(),
-                ));
+                let capability = EcmascriptRuntimeCapabilities::from_shortcut(value.as_str());
+                if (capability == EcmascriptRuntimeCapabilities::REQUIRE_STUB
+                    || capability == EcmascriptRuntimeCapabilities::RUNTIME_REQUIRE)
+                    && let Some(call_path) = callee_call_expr_path(ast_path)
+                {
+                    let call_path = analysis.intern_path(call_path);
+                    analysis.record_require_callee_capability(call_path, capability);
+                } else {
+                    analysis.add_runtime_capabilities(capability);
+                }
             }
             analysis.add_code_gen(MemberReplacement::new(
                 key.clone(),

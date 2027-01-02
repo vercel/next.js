@@ -42,6 +42,8 @@ function setup(supportModuleFederation: boolean) {
     })`,
     {
       SUPPORT_MODULE_FEDERATION: supportModuleFederation,
+      SUPPORT_WORKER_RUNTIME: false,
+      SUPPORT_CSS_CHUNK_LOADER: false,
       CHUNK_LOAD_RETRY_MAX_ATTEMPTS: 1,
       CHUNK_LOAD_RETRY_BASE_DELAY_MS: 1,
       CHUNK_LOAD_RETRY_MAX_JITTER_MS: 0,
