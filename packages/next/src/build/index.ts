@@ -230,7 +230,7 @@ import { InvariantError } from '../shared/lib/invariant-error'
 import { HTML_LIMITED_BOT_UA_RE_STRING } from '../shared/lib/router/utils/is-bot'
 import type { UseCacheTrackerKey } from './webpack/plugins/telemetry-plugin/use-cache-tracker-utils'
 
-import { turbopackBuild } from './turbopack-build'
+import { turbopackBuild, TurbopackBuildWorker } from './turbopack-build'
 import { formatWarningsHeader } from './print-build-errors'
 import { inlineStaticEnv } from '../lib/inline-static-env'
 import { populateStaticEnv } from '../lib/static-env'
@@ -1409,6 +1409,8 @@ export default async function build(
   let pendingUpgradeNudge: Promise<void> | undefined
   let staticWorker: StaticWorker
   let staticWorkerForkServer: ForkServer | undefined
+  let turbopackBuildWorker: TurbopackBuildWorker | undefined
+
   // Turbopack compile warnings are deferred until after static generation.
   let deferredTurbopackWarnings: string[] | undefined
   const flushTurbopackWarnings = () => {
@@ -1530,6 +1532,7 @@ export default async function build(
           )
         }
       }
+      process.env.NEXT_DEPLOYMENT_ID = config.deploymentId || ''
 
       // Reading the config can modify environment variables that influence the bundler selection.
       bundler = finalizeBundlerFromConfig(bundler)
@@ -1595,7 +1598,6 @@ export default async function build(
         require('../server/lib/install-code-frame') as typeof import('../server/lib/install-code-frame')
       installCodeFrameSupport()
 
-      process.env.NEXT_DEPLOYMENT_ID = config.deploymentId || ''
       NextBuildContext.config = config
 
       const buildId = await getBuildId(
@@ -1629,6 +1631,24 @@ export default async function build(
       // need to populate in normal runtime env
       if (isCompileMode || isGenerateMode) {
         populateStaticEnv(config, config.deploymentId)
+      }
+
+      if (
+        bundler === Bundler.Turbopack &&
+        config.experimental.turbopackBuildWorker &&
+        !isGenerateMode
+      ) {
+        // Spawn the worker now, so it starts up while the build gets ready to
+        // compile. It inherits the environment, so this must happen after the
+        // build has set the environment variables it needs (e.g.
+        // `NEXT_DEPLOYMENT_ID` and compile mode's static env above). It also
+        // loads the native bindings, so it must start after
+        // `installBindings()` has finished: that may download and extract
+        // them, and a second, concurrent download would find the
+        // half-extracted directory and load incomplete files.
+        turbopackBuildWorker = new TurbopackBuildWorker({
+          useWasmBinary: !!config.experimental.useWasmBinary,
+        })
       }
 
       const customRoutes: CustomRoutes = await nextBuildSpan
@@ -2262,7 +2282,7 @@ export default async function build(
             shutdownPromise: p,
             warnings,
             ...rest
-          } = await turbopackBuild(telemetry)
+          } = await turbopackBuild(telemetry, turbopackBuildWorker)
           shutdownPromise = p
           deferredTurbopackWarnings = warnings
           traceMemoryUsage('Finished build', nextBuildSpan)
@@ -5458,6 +5478,9 @@ export default async function build(
       // to report their exit.
       staticWorkerForkServer?.shutdown()
     }
+    // Normally ended once Turbopack has shut down. This ends it if the build
+    // failed (after waiting for the cache to be persisted, if it compiled).
+    await turbopackBuildWorker?.end()
     // Ensure we wait for lockfile patching if present
     await lockfilePatchPromise.cur
 
