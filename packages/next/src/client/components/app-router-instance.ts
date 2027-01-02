@@ -1,5 +1,6 @@
 import {
   type AppRouterState,
+  type NavigateAction,
   type ReducerActions,
   type ReducerState,
   ACTION_REFRESH,
@@ -27,12 +28,19 @@ import { prefetchRoute } from './prefetch'
 
 export type DispatchStatePromise = React.Dispatch<ReducerState>
 
+type ActiveNavigation = {
+  payload: NavigateAction
+  action: ActionQueueNode
+  resultState: AppRouterState | null
+}
+
 export type AppRouterActionQueue = {
   state: AppRouterState
   dispatch: (payload: ReducerActions, setState: DispatchStatePromise) => void
   action: (state: AppRouterState, action: ReducerActions) => ReducerState
 
   pending: ActionQueueNode | null
+  activeNavigation?: ActiveNavigation | null
   needsRefresh?: boolean
   wasPreempted?: boolean
   last: ActionQueueNode | null
@@ -104,7 +112,20 @@ function runAction({
 
   const payload = action.payload
 
+  if (payload.type === ACTION_NAVIGATE) {
+    actionQueue.activeNavigation = {
+      payload,
+      action,
+      resultState: null,
+    }
+  } else if (actionQueue.activeNavigation != null) {
+    actionQueue.activeNavigation = null
+  }
+
   function handleError(err: Error) {
+    if (actionQueue.activeNavigation?.action === action) {
+      actionQueue.activeNavigation = null
+    }
     runRemainingActions(actionQueue, action, setState)
     action.reject(err)
   }
@@ -125,6 +146,14 @@ function runAction({
       // if the queue has already drained, it flushes the refresh now.
       runRemainingActions(actionQueue, action, setState)
       return
+    }
+
+    if (actionQueue.activeNavigation?.action === action) {
+      if (nextState === prevState || nextState.pushRef.mpaNavigation) {
+        actionQueue.activeNavigation = null
+      } else {
+        actionQueue.activeNavigation.resultState = nextState
+      }
     }
 
     actionQueue.state = nextState
@@ -149,11 +178,35 @@ function runAction({
   }
 }
 
+function isDuplicateNavigation(
+  active: NavigateAction,
+  payload: NavigateAction
+): boolean {
+  return (
+    payload.preparation === null &&
+    active.preparation === null &&
+    payload.url.href === active.url.href &&
+    payload.navigateType === active.navigateType &&
+    payload.scrollBehavior === active.scrollBehavior &&
+    payload.isExternalUrl === active.isExternalUrl &&
+    payload.locationSearch === active.locationSearch
+  )
+}
+
 function dispatchAction(
   actionQueue: AppRouterActionQueue,
   payload: ReducerActions,
   setState: DispatchStatePromise
 ) {
+  if (
+    payload.type === ACTION_NAVIGATE &&
+    (actionQueue.pending === null || actionQueue.pending.next === null) &&
+    actionQueue.activeNavigation != null &&
+    isDuplicateNavigation(actionQueue.activeNavigation.payload, payload)
+  ) {
+    return
+  }
+
   let resolvers: {
     resolve: (value: ReducerState) => void
     reject: (reason: any) => void
@@ -258,6 +311,15 @@ export function createMutableActionQueue(
 
 export function getCurrentAppRouterState(): AppRouterState | null {
   return globalActionQueue !== null ? globalActionQueue.state : null
+}
+
+export function markNavigationCommitted(state: AppRouterState): void {
+  if (
+    globalActionQueue !== null &&
+    globalActionQueue.activeNavigation?.resultState === state
+  ) {
+    globalActionQueue.activeNavigation = null
+  }
 }
 
 /**

@@ -39,6 +39,7 @@ import {
 } from './router-reducer/compute-changed-path'
 import { useNavFailureHandler } from './nav-failure-handler'
 import {
+  markNavigationCommitted,
   publicAppRouterInstance,
   type AppRouterActionQueue,
   type GlobalErrorState,
@@ -123,6 +124,7 @@ function HistoryUpdater({
         // Skip the write: it would overwrite the traversed-to entry's state.
         // The tree was rendered even though the history write is skipped.
         setLastCommittedTree(tree)
+        markNavigationCommitted(appRouterState)
         return
       }
     }
@@ -155,6 +157,7 @@ function HistoryUpdater({
     }
 
     setLastCommittedTree(tree)
+    markNavigationCommitted(appRouterState)
   }, [appRouterState])
 
   useEffect(() => {
