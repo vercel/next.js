@@ -288,7 +288,10 @@ mod tests {
 
     use super::{
         BumpVec, JsValue,
-        graph::{ConditionalKind, Effect, EffectArg, EvalContext, VarGraph, create_graph},
+        graph::{
+            ConditionalKind, Effect, EffectArg, EvalContext, ExternalReferences, VarGraph,
+            create_graph, is_external_reference,
+        },
         linker::link,
     };
     use crate::{
@@ -374,6 +377,7 @@ mod tests {
             anyhow::Ok((eval_context, var_graph))
         })?;
         let var_cache = Default::default();
+        let external_references = ExternalReferences::new(&var_graph);
 
         let mut named_values = var_graph
             .values
@@ -456,6 +460,7 @@ mod tests {
                     JsValue::Variable(id.clone()),
                     ImportAttributes::empty_ref(),
                     &var_cache,
+                    &external_references,
                 )
                 .await;
                 let time = start.elapsed();
@@ -511,6 +516,7 @@ mod tests {
                     queue: &mut Vec<(usize, Effect<'a>)>,
                     var_graph: &VarGraph<'a>,
                     var_cache: &Mutex<FxHashMap<Id, JsValue<'a>>>,
+                    external_references: &ExternalReferences,
                     i: usize,
                 ) -> Vec<JsValue<'a>> {
                     let mut new_args = Vec::with_capacity(args.len());
@@ -527,6 +533,7 @@ mod tests {
                                         v,
                                         ImportAttributes::empty_ref(),
                                         var_cache,
+                                        external_references,
                                     )
                                     .await
                                     .0,
@@ -540,6 +547,7 @@ mod tests {
                                         v,
                                         ImportAttributes::empty_ref(),
                                         var_cache,
+                                        external_references,
                                     )
                                     .await
                                     .0,
@@ -573,6 +581,7 @@ mod tests {
                             take(&mut *condition),
                             ImportAttributes::empty_ref(),
                             &var_cache,
+                            &external_references,
                         )
                         .await;
                         resolved.push((format!("{parent} -> {i} conditional"), condition));
@@ -653,10 +662,19 @@ mod tests {
                             take(&mut *func),
                             eval_context.imports.get_attributes(span),
                             &var_cache,
+                            &external_references,
                         )
                         .await;
-                        let new_args =
-                            handle_args(&arena, args, &mut queue, &var_graph, &var_cache, i).await;
+                        let new_args = handle_args(
+                            &arena,
+                            args,
+                            &mut queue,
+                            &var_graph,
+                            &var_cache,
+                            &external_references,
+                            i,
+                        )
+                        .await;
                         resolved.push((
                             format!("{parent} -> {i} call"),
                             if new {
@@ -681,6 +699,7 @@ mod tests {
                             take(&mut *arg),
                             ImportAttributes::empty_ref(),
                             &var_cache,
+                            &external_references,
                         )
                         .await;
                         resolved.push((
@@ -701,6 +720,7 @@ mod tests {
                             take(&mut *obj),
                             ImportAttributes::empty_ref(),
                             &var_cache,
+                            &external_references,
                         )
                         .await;
                         let (prop, prop_steps) = resolve(
@@ -709,10 +729,19 @@ mod tests {
                             take(&mut *prop),
                             ImportAttributes::empty_ref(),
                             &var_cache,
+                            &external_references,
                         )
                         .await;
-                        let new_args =
-                            handle_args(&arena, args, &mut queue, &var_graph, &var_cache, i).await;
+                        let new_args = handle_args(
+                            &arena,
+                            args,
+                            &mut queue,
+                            &var_graph,
+                            &var_cache,
+                            &external_references,
+                            i,
+                        )
+                        .await;
                         resolved.push((
                             format!("{parent} -> {i} member call"),
                             JsValue::member_call_from_iter(
@@ -725,8 +754,16 @@ mod tests {
                         obj_steps + prop_steps
                     }
                     Effect::DynamicImport { args, .. } => {
-                        let new_args =
-                            handle_args(&arena, args, &mut queue, &var_graph, &var_cache, i).await;
+                        let new_args = handle_args(
+                            &arena,
+                            args,
+                            &mut queue,
+                            &var_graph,
+                            &var_cache,
+                            &external_references,
+                            i,
+                        )
+                        .await;
                         resolved.push((
                             format!("{parent} -> {i} dynamic import"),
                             JsValue::call_from_iter(
@@ -869,10 +906,12 @@ mod tests {
         val: JsValue<'a>,
         attributes: &ImportAttributes,
         var_cache: &Mutex<FxHashMap<Id, JsValue<'a>>>,
+        external_references: &ExternalReferences,
     ) -> (JsValue<'a>, u32) {
+        let unlinked = val.clone_in(arena.get_or_default());
         // The caller (`fixture`) runs us inside `tt.run_once`, so a real
         // turbo-tasks task context is already established here.
-        async {
+        let result = async {
             let compile_time_info = CompileTimeInfo::builder(
                 Environment::new(ExecutionEnvironment::NodeJsLambda(
                     NodeJsEnvironment {
@@ -912,6 +951,19 @@ mod tests {
             .await
         }
         .await
-        .unwrap()
+        .unwrap();
+
+        // Effects on values that can't reach an external reference are skipped without linking, so
+        // linking such a value must never lead to one.
+        let mut is_external = false;
+        result
+            .0
+            .visit(&mut |value| is_external |= is_external_reference(value));
+        assert!(
+            !is_external || external_references.can_reach(&unlinked),
+            "{unlinked} links to an external reference, but is considered internal: {}",
+            result.0
+        );
+        result
     }
 }

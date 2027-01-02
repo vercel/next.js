@@ -10,6 +10,7 @@ pub use crate::analyzer::graph::{
     effects::{ConditionalKind, Effect, EffectArg, EffectsBlock, ValueUsage},
     eval_context::EvalContext,
     namespace_access::NamespaceAccess,
+    reachability::ExternalReferences,
 };
 use crate::{
     AnalyzeMode, SpecifiedModuleType,
@@ -22,6 +23,9 @@ use crate::{
 mod effects;
 mod eval_context;
 pub(crate) mod namespace_access;
+mod reachability;
+#[cfg(test)]
+pub(crate) use reachability::is_external_reference;
 pub(crate) mod visitor;
 
 #[derive(Debug)]
