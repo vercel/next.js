@@ -3305,6 +3305,7 @@ export async function cache(
     // published content instead of the draft.
     const skipCrossRequestDedupe =
       (isPrivate && !process.env.__NEXT_DEV_SERVER) || workStore.isDraftMode
+    let skippedStaleInvocations: Set<Promise<SharedCacheResult>> | undefined
 
     try {
       // The loop handles cross-request root param mismatches: when a
@@ -3313,9 +3314,14 @@ export async function cache(
       // exits when stream is assigned (cross-request joiner match or leader
       // path) or via early return (prerender-dynamic).
       while (stream === undefined) {
-        const crossRequestPendingCacheInvocation = skipCrossRequestDedupe
+        const candidateInvocation = skipCrossRequestDedupe
           ? undefined
           : crossRequestPendingCacheInvocations.get(cacheHandlerKey)
+        const crossRequestPendingCacheInvocation =
+          candidateInvocation &&
+          !skippedStaleInvocations?.has(candidateInvocation)
+            ? candidateInvocation
+            : undefined
 
         if (crossRequestPendingCacheInvocation) {
           const cacheSignal = getCacheSignal(workUnitStore)
@@ -3381,6 +3387,34 @@ export async function cache(
                 cacheHandlerKey = newCacheHandlerKey
                 continue // stream is not used → retry with new key
               }
+            }
+
+            const currentTime = performance.timeOrigin + performance.now()
+            if (
+              willConsumerServerCache(workUnitStore) &&
+              currentTime > metadata.timestamp + metadata.revalidate * 1000
+            ) {
+              // The leader served a stale entry that this consumer must not
+              // persist into a server cache. Evict the settled stale map entry
+              // if it is still active and retry so concurrent server-cache
+              // consumers coalesce on a single regenerating leader instead of
+              // stampeding.
+              debug?.(
+                logPrefix,
+                'cross-request invocation entry is stale for server cache consumer, regenerating',
+                cacheHandlerKey
+              )
+              if (
+                crossRequestPendingCacheInvocations.get(cacheHandlerKey) ===
+                crossRequestPendingCacheInvocation
+              ) {
+                crossRequestPendingCacheInvocations.delete(cacheHandlerKey)
+              }
+              ;(skippedStaleInvocations ??= new Set()).add(
+                crossRequestPendingCacheInvocation
+              )
+              cacheSignal?.endRead()
+              continue
             }
 
             // Key matches — safe to fork.
