@@ -10,17 +10,16 @@ use std::{
 
 use anyhow::{Result, bail};
 use bincode::{Decode, Encode};
-use bitflags::bitflags;
 use jsonc_parser::{ParseOptions, parse_to_serde_value};
 use mime::Mime;
-use serde_json::Value;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{NonLocalValue, ReadRef, ValueToString, Vc, trace::TraceRawVcs};
+use turbo_tasks::{NonLocalValue, OrderedJsonValue, ReadRef, ValueToString, Vc};
 use turbo_tasks_hash::{
     DeterministicHash, DeterministicHasher, HashAlgorithm, deterministic_hash, hash_xxh3_hash64,
 };
 
 use crate::{
+    FileSystemEntryType, FileSystemPath, RealPathErrorType,
     json::UnparsableJson,
     retry::retry_blocking,
     rope::{Rope, RopeReader},
@@ -92,7 +91,7 @@ impl From<File> for FileContent {
 /// [`FileContent`] uses `serialization = "hash"`, so only a hash is kept in the persistent cache.
 /// When reading the file content back from the cache, the hash is compared to detect changes, but
 /// the actual data is not available. `PersistedFileContent` provides the full data so that
-/// [`DiskFileSystem::write`] can retrieve it without re-reading from disk.
+/// `DiskFileSystem::write` can retrieve it without re-reading from disk.
 #[turbo_tasks::value(shared)]
 #[derive(Clone, Debug, DeterministicHash, PartialOrd, Ord)]
 pub enum PersistedFileContent {
@@ -122,8 +121,9 @@ impl PersistedFileContent {
             // handle open. In which case, we just pretend the file never existed.
             return Ok(FileComparison::Create);
         };
-        // If the meta is different, we need to rewrite the file to update it.
-        if new_file.meta != old_meta.into() {
+        // If the permissions differ, we need to rewrite the file to update them. They are the
+        // only part of the meta that is stored on disk.
+        if new_file.meta.permissions != Permissions::from(old_meta.permissions()) {
             return Ok(FileComparison::NotEqual);
         }
 
@@ -163,61 +163,129 @@ pub(crate) enum FileComparison {
     NotEqual,
 }
 
-bitflags! {
-  #[derive(
-    Default,
-    TraceRawVcs,
-    NonLocalValue,
-    DeterministicHash,
-    Encode,
-    Decode,
-  )]
-  pub struct LinkType: u8 {
-      const DIRECTORY = 0b00000001;
-      const ABSOLUTE = 0b00000010;
-  }
-}
-
-/// The contents of a symbolic link. On Windows, this may be a junction point.
+/// The target of a symbolic link, as read from a filesystem.
 ///
-/// When reading, we treat symbolic links and junction points on Windows as equivalent. When
-/// creating a new link, we always create junction points, because symlink creation may fail if
-/// Windows "developer mode" is not enabled and we're running in an unprivileged environment.
-#[turbo_tasks::value(shared)]
-#[derive(Debug, DeterministicHash)]
-pub enum LinkContent {
-    /// A valid symbolic link pointing to `target`, a unix-style path.
-    ///
-    /// If [`LinkType::ABSOLUTE`] is set, `target` is normalized and relative to the *filesystem
-    /// root* (so that absolute system paths never end up in the persistent cache). Otherwise,
-    /// `target` is the raw value read from the link — unnormalized, may contain `..` — and is
-    /// relative to the *directory containing the link*.
-    ///
-    /// A relative `target` must stay raw so that [`FileSystem::write_link`] round-trips it
-    /// exactly: the value is written verbatim and compared against [`std::fs::read_link`] to
-    /// skip unchanged links.
-    Link {
-        target: RcStr,
-        link_type: LinkType,
+/// Every variant carries the `resolved` path the link points at, computed once by
+/// [`crate::FileSystem::read_link`]. A link whose target cannot be resolved into its filesystem
+/// or another configured filesystem is [`LinkContent::Invalid`] instead.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, NonLocalValue, Encode, Decode)]
+pub enum LinkTarget {
+    /// The link is an absolute path on disk.
+    Absolute {
+        raw: RcStr,
+        resolved: FileSystemPath,
     },
-    // Invalid means the link is invalid it points out of the filesystem root
-    Invalid,
-    // The target was not found
-    NotFound,
+    Relative {
+        /// The value read from the link. The path is lexically converted to a [unix-style
+        /// path][turbo_unix_path::sys_to_unix], but it may contain `..` relative to the *directory
+        /// containing the link*.
+        raw: RcStr,
+        /// The link target relative the a `DiskFileSystem` root.
+        resolved: FileSystemPath,
+    },
 }
 
-#[turbo_tasks::value_impl]
-impl LinkContent {
-    /// Hashes the link itself (its target and type), not the content of whatever the link points
-    /// at. This mirrors [`FileContent::hash`] and is the right content hash for consumers that
-    /// re-create a symlink as a symlink instead of copying the resolved file.
-    #[turbo_tasks::function]
-    pub async fn hash(&self, salt: Vc<RcStr>, algorithm: HashAlgorithm) -> Result<Vc<RcStr>> {
-        Ok(Vc::cell(RcStr::from(deterministic_hash(
-            &salt.await?,
-            self,
+impl LinkTarget {
+    /// The path this link points at.
+    pub fn file_system_path(&self) -> &FileSystemPath {
+        match self {
+            LinkTarget::Absolute { resolved, .. } | LinkTarget::Relative { resolved, .. } => {
+                resolved
+            }
+        }
+    }
+
+    /// The type of the file this link points at.
+    ///
+    /// This only follows a single link: if the target is itself a symbolic link, this returns
+    /// [`FileSystemEntryType::Symlink`]. Use [`FileSystemPath::realpath`] to follow a chain of
+    /// links.
+    ///
+    /// A dangling link returns [`FileSystemEntryType::NotFound`].
+    pub async fn target_type(&self) -> Result<FileSystemEntryType> {
+        Ok(*self.file_system_path().get_type().await?)
+    }
+
+    /// The type of the file this link ultimately points at.
+    ///
+    /// This follows a chain of links. A dangling link returns
+    /// [`FileSystemEntryType::NotFound`], while any other unresolvable link returns
+    /// [`FileSystemEntryType::Error`].
+    pub async fn resolved_type(&self) -> Result<FileSystemEntryType> {
+        match self.file_system_path().realpath().await? {
+            Ok(path) => Ok(*path.get_type().await?),
+            Err(error) => Ok(match error.kind() {
+                RealPathErrorType::NotFound => FileSystemEntryType::NotFound,
+                _ => FileSystemEntryType::Error,
+            }),
+        }
+    }
+}
+
+/// The contents of a symbolic link, as read from a filesystem. On Windows, this may be a junction
+/// point.
+///
+/// We treat symbolic links and junction points on Windows as equivalent when reading.
+///
+/// This describes the link itself and never the type of the file it points at. Use
+/// [`LinkTarget::target_type`] if you need the type of the target.
+#[turbo_tasks::value(shared)]
+#[derive(Debug)]
+pub enum LinkContent {
+    /// A valid symbolic link pointing to `target`.
+    Link { target: LinkTarget },
+    /// The link itself does not exist at the path given to [`FileSystemPath::read_link`].
+    ///
+    /// This says nothing about whether the link's target exists: a dangling link is still
+    /// returned as [`LinkContent::Link`].
+    NotFound,
+    /// The link could not be read.
+    ///
+    /// This includes all I/O errors other than `NotFound`, denied paths, and targets that leave the
+    /// filesystem root. A relative target that steps out of the root and back into it is also
+    /// invalid, since resolving it would need the names of the root's own ancestors, which a
+    /// root-relative path doesn't carry.
+    Invalid { reason: RcStr },
+}
+
+/// The file type of the target of a newly written link. This value is only used on Windows.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, NonLocalValue, DeterministicHash, Encode, Decode)]
+pub enum WriteLinkTargetType {
+    /// Represents a link to a file or a symbolic link that is not a junction point. This is likely
+    /// to fail on Windows, where symbolic links are not enabled by default.
+    FileNonPortable,
+    /// Represents a link to a directory. On Windows, this may also be a link to a junction point.
+    DirectoryOrJunctionPoint,
+}
+
+/// The symbolic link to create at a path, passed to [`FileSystemPath::write_link`].
+///
+/// This is separate from [`LinkContent`] because writing needs to know whether the target is a
+/// directory, while reading a link does not: on Windows we always create junction points for
+/// directories, because symlink creation may fail if "developer mode" is not enabled and we're
+/// running in an unprivileged environment.
+#[turbo_tasks::value(shared)]
+#[derive(Clone, Debug)]
+pub struct WriteLinkContent {
+    pub target: FileSystemPath,
+    pub target_type: WriteLinkTargetType,
+}
+
+impl WriteLinkContent {
+    /// Hashes the link target and target type, not the target's contents. Returns a hash that is
+    /// stable across builds.
+    pub async fn hash(&self, salt: &RcStr, algorithm: HashAlgorithm) -> Result<RcStr> {
+        // convert the fs Vc (which is not stable across cold builds therefore cannot implement
+        // DeterministicHash) to its name, which should be globally unique and stable across cold
+        // builds. Only read the name: the whole filesystem may also contain location-dependent
+        // data, like the absolute root of a disk filesystem.
+        let target_fs_name = &*self.target.fs.to_string().await?;
+
+        Ok(RcStr::from(deterministic_hash(
+            salt,
+            (target_fs_name, &self.target.path, &self.target_type),
             algorithm,
-        ))))
+        )))
     }
 }
 
@@ -268,6 +336,23 @@ impl File {
     /// Sets the content type associated with this file.
     pub fn with_content_type(mut self, content_type: Mime) -> Self {
         self.meta.content_type = Some(content_type);
+        self
+    }
+
+    /// Sets the permissions used when materializing this file.
+    pub fn with_permissions(mut self, permissions: Permissions) -> Self {
+        self.meta.permissions = permissions;
+        self
+    }
+
+    /// Writes this file atomically: a concurrent reader sees the previous or the new content,
+    /// never an empty or partial file. Use it for files that other processes read while they may
+    /// be rewritten.
+    ///
+    /// The new content is written to a temporary file in the same directory, which then replaces
+    /// the file. That costs an extra create and rename per write, and the file gets a new inode.
+    pub fn with_atomic_write(mut self) -> Self {
+        self.meta.atomic_write = true;
         self
     }
 
@@ -347,6 +432,12 @@ impl File {
         &self.meta
     }
 
+    /// Replaces this file's [FileMeta].
+    pub fn with_meta(mut self, meta: FileMeta) -> Self {
+        self.meta = meta;
+        self
+    }
+
     /// Returns the immutable contents of this file.
     pub fn content(&self) -> &Rope {
         &self.content
@@ -359,9 +450,11 @@ pub struct FileMeta {
     // Size of the file
     // len: u64,
     pub(crate) permissions: Permissions,
+    #[turbo_tasks(unsafe_ignore)]
     #[bincode(with = "turbo_bincode::mime_option")]
-    #[turbo_tasks(trace_ignore)]
     content_type: Option<Mime>,
+    /// See [`File::with_atomic_write`]. Not stored on disk.
+    pub(crate) atomic_write: bool,
 }
 
 impl Ord for FileMeta {
@@ -369,6 +462,7 @@ impl Ord for FileMeta {
         self.permissions
             .cmp(&other.permissions)
             .then_with(|| self.content_type.as_ref().cmp(&other.content_type.as_ref()))
+            .then_with(|| self.atomic_write.cmp(&other.atomic_write))
     }
 }
 
@@ -385,6 +479,7 @@ impl From<std::fs::Metadata> for FileMeta {
         Self {
             permissions,
             content_type: None,
+            atomic_write: false,
         }
     }
 }
@@ -395,6 +490,7 @@ impl DeterministicHash for FileMeta {
         if let Some(content_type) = &self.content_type {
             content_type.to_string().deterministic_hash(state);
         }
+        // `atomic_write` is left out: it changes how the file is written, not what is written.
     }
 }
 
@@ -442,7 +538,7 @@ impl FileContent {
                     },
                 ) {
                     Ok(data) => match data {
-                        Some(value) => FileJsonContent::Content(value),
+                        Some(value) => FileJsonContent::Content(value.into()),
                         None => FileJsonContent::unparsable(rcstr!(
                             "text content doesn't contain any json data"
                         )),
@@ -469,7 +565,7 @@ impl FileContent {
                     },
                 ) {
                     Ok(data) => match data {
-                        Some(value) => FileJsonContent::Content(value),
+                        Some(value) => FileJsonContent::Content(value.into()),
                         None => FileJsonContent::unparsable(rcstr!(
                             "text content doesn't contain any json data"
                         )),
@@ -552,7 +648,7 @@ impl FileContent {
     /// Converts this [`FileContent`] into a [`PersistedFileContent`] by cloning.
     ///
     /// Use this in contexts where the full file content must be serialized to the persistent
-    /// task cache (e.g., in [`DiskFileSystem::write`]).
+    /// task cache (e.g., in `DiskFileSystem::write`).
     #[turbo_tasks::function]
     pub fn persist(&self) -> Vc<PersistedFileContent> {
         match self {
@@ -584,7 +680,9 @@ impl FileContent {
 /// A file's content interpreted as a JSON value.
 #[turbo_tasks::value(shared, serialization = "skip")]
 pub enum FileJsonContent {
-    Content(Value),
+    /// Ordered: consumers read key order, e.g. `package.json` `exports` conditions are matched in
+    /// order.
+    Content(OrderedJsonValue),
     Unparsable(Box<UnparsableJson>),
     NotFound,
 }
@@ -608,7 +706,7 @@ impl ValueToString for FileJsonContent {
 #[turbo_tasks::value_impl]
 impl FileJsonContent {
     #[turbo_tasks::function]
-    pub async fn content(self: Vc<Self>) -> Result<Vc<Value>> {
+    pub async fn content(self: Vc<Self>) -> Result<Vc<OrderedJsonValue>> {
         match &*self.await? {
             FileJsonContent::Content(json) => Ok(Vc::cell(json.clone())),
             FileJsonContent::Unparsable(e) => bail!("File is not valid JSON: {}", e),
@@ -655,7 +753,7 @@ impl FileLine {
 
 #[turbo_tasks::value(shared, serialization = "skip")]
 pub enum FileLinesContent {
-    Lines(#[turbo_tasks(trace_ignore)] Vec<FileLine>),
+    Lines(#[turbo_tasks(unsafe_ignore)] Vec<FileLine>),
     Unparsable,
     NotFound,
 }

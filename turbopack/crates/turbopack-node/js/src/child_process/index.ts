@@ -1,15 +1,9 @@
-import { createConnection } from 'node:net'
+import { closeSync, openSync } from 'node:fs'
+import { Socket } from 'node:net'
+import { devNull } from 'node:os'
 import { Writable } from 'node:stream'
 import { structuredError } from '../error'
-
-type State =
-  | {
-      type: 'waiting'
-    }
-  | {
-      type: 'packet'
-      length: number
-    }
+import { PacketReader } from './packet-reader'
 
 export type Ipc<TIncoming, TOutgoing> = {
   recv(): Promise<TIncoming>
@@ -18,13 +12,46 @@ export type Ipc<TIncoming, TOutgoing> = {
   sendReady(): Promise<void>
 }
 
-function createIpc<TIncoming, TOutgoing>(
-  port: number
-): Ipc<TIncoming, TOutgoing> {
-  const socket = createConnection({
-    port,
-    host: '127.0.0.1',
-  })
+/**
+ * Names the file descriptor of the channel to the parent.
+ *
+ * Keep in sync with `IPC_FD_ENV` in `process_pool/child_channel.rs`.
+ */
+const IPC_FD_ENV = 'TURBOPACK_IPC_FD'
+
+/**
+ * Opens the bidirectional channel that the parent passes us: a socket pair on
+ * Unix, and a duplex named pipe on Windows (see `process_pool/child_channel.rs`).
+ * Unlike a loopback TCP connection, this works in sandboxes that block local
+ * networking, and is private to this process.
+ */
+function openChannel(): Socket {
+  const fd = Number(process.env[IPC_FD_ENV])
+  // Processes we spawn don't get the channel, so they shouldn't see this.
+  delete process.env[IPC_FD_ENV]
+  if (!Number.isInteger(fd) || fd < 0) {
+    throw new Error(
+      `${IPC_FD_ENV} must be set to the file descriptor of the channel to the parent process`
+    )
+  }
+
+  const socket = new Socket({ fd, readable: true, writable: true })
+
+  if (fd === 0) {
+    // On Windows the channel is our stdin, the only handle we can inherit
+    // besides stdout and stderr. libuv now reads from a private, non-inheritable
+    // duplicate of it, so replace fd 0 with the null device. Processes that
+    // code we run (e.g. a loader) spawns with inherited stdin then get the null
+    // device as well, rather than the channel.
+    closeSync(0)
+    openSync(devNull, 'r')
+  }
+
+  return socket
+}
+
+function createIpc<TIncoming, TOutgoing>(): Ipc<TIncoming, TOutgoing> {
+  const socket = openChannel()
 
   /**
    * A writable stream that writes to the socket.
@@ -45,54 +72,8 @@ function createIpc<TIncoming, TOutgoing>(
     },
   })
 
-  const packetQueue: Buffer[] = []
-  const recvPromiseResolveQueue: Array<(message: TIncoming) => void> = []
-
-  function pushPacket(packet: Buffer) {
-    const recvPromiseResolve = recvPromiseResolveQueue.shift()
-    if (recvPromiseResolve != null) {
-      recvPromiseResolve(JSON.parse(packet.toString('utf8')) as TIncoming)
-    } else {
-      packetQueue.push(packet)
-    }
-  }
-
-  let state: State = { type: 'waiting' }
-  let buffer: Buffer = Buffer.alloc(0)
-  socket.once('connect', () => {
-    socket.setNoDelay(true)
-    socket.on('data', (chunk) => {
-      buffer = Buffer.concat([buffer, chunk])
-
-      loop: while (true) {
-        switch (state.type) {
-          case 'waiting': {
-            if (buffer.length >= 4) {
-              const length = buffer.readUInt32BE(0)
-              buffer = buffer.subarray(4)
-              state = { type: 'packet', length }
-            } else {
-              break loop
-            }
-            break
-          }
-          case 'packet': {
-            if (buffer.length >= state.length) {
-              const packet = buffer.subarray(0, state.length)
-              buffer = buffer.subarray(state.length)
-              state = { type: 'waiting' }
-              pushPacket(packet)
-            } else {
-              break loop
-            }
-            break
-          }
-          default:
-            invariant(state, (state) => `Unknown state type: ${state?.type}`)
-        }
-      }
-    })
-  })
+  const reader = new PacketReader<TIncoming>()
+  socket.on('data', (chunk) => reader.push(chunk))
   // When the socket is closed, this process is no longer needed.
   // This might happen e. g. when parent process is killed or
   // node.js pool is garbage collected.
@@ -127,19 +108,8 @@ function createIpc<TIncoming, TOutgoing>(
   }
 
   return {
-    async recv() {
-      const packet = packetQueue.shift()
-      if (packet != null) {
-        return JSON.parse(packet.toString('utf8')) as TIncoming
-      }
-
-      const result = await new Promise<TIncoming>((resolve) => {
-        recvPromiseResolveQueue.push((result) => {
-          resolve(result)
-        })
-      })
-
-      return result
+    recv() {
+      return reader.recv()
     },
 
     send(message: TOutgoing) {
@@ -167,9 +137,7 @@ function createIpc<TIncoming, TOutgoing>(
   }
 }
 
-const PORT = process.argv[2]
-
-export const IPC = createIpc<unknown, unknown>(parseInt(PORT, 10))
+export const IPC = createIpc<unknown, unknown>()
 
 process.on('uncaughtException', (err) => {
   IPC.sendError(err)
@@ -213,10 +181,3 @@ improveConsole('timeEnd', 'stdout', true)
 improveConsole('timeLog', 'stdout', true)
 improveConsole('timeStamp', 'stdout', true)
 improveConsole('assert', 'stderr', true)
-
-/**
- * Utility function to ensure all variants of an enum are handled.
- */
-function invariant(never: never, computeMessage: (arg: any) => string): never {
-  throw new Error(`Invariant: ${computeMessage(never)}`)
-}

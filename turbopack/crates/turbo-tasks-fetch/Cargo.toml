@@ -47,8 +47,9 @@ reqwest = { workspace = true, features = ["rustls"] }
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
-# On Linux, we need to add webpki-roots, in case the user is building a bare-bones docker image that
-# does not contain any root certs (e.g. `oven/bun:slim`). See footnote #2 here:
+# On Linux, fall back to webpki-root-certs when the system store is empty, in case the user is
+# building a bare-bones docker image that does not contain any root certs (e.g. Debian `-slim`
+# images like `node:lts-slim`). See footnote #2 here:
 # https://github.com/rustls/rustls-platform-verifier/tree/93f729c6309680486d33f982e3ba3c42b976f774?tab=readme-ov-file#user-content-fn-3-7402e7116652999a2e8c2860b94080eb
 #
 # It would be more ideal to use the smaller `webpki-roots` crate instead of `webpki-root-certs`, but
@@ -60,6 +61,11 @@ webpki-root-certs = "1"
 # On Windows ARM64, use native-tls because rustls with ring has build issues.
 [target.'cfg(all(windows, target_arch = "aarch64"))'.dependencies]
 reqwest = { workspace = true, features = ["native-tls"] }
+
+# On wasm there is no usable HTTP client (see `src/wasm_reqwest.rs`), so `reqwest` is not a
+# dependency there and the local stand-in is used instead. It only needs a hash map.
+[target.'cfg(target_family = "wasm")'.dependencies]
+rustc-hash = { workspace = true }
 
 [dev-dependencies]
 mockito = { version = "1.7.0", default-features = false }

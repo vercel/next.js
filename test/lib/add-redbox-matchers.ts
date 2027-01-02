@@ -8,7 +8,6 @@ import {
   getRedboxComponentStack,
   getRedboxDescription,
   getRedboxEnvironmentLabel,
-  getRedboxErrorCode,
   getRedboxSource,
   getRedboxLabel,
   getRedboxTotalErrorCount,
@@ -19,7 +18,6 @@ import { NextInstance } from 'e2e-utils'
 
 declare global {
   namespace jest {
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- module augmentation needs to match generic params even if unused
     interface Matchers<R> {
       /**
        * Inline snapshot matcher for a Redbox that's popped up by default.
@@ -89,7 +87,6 @@ export interface ErrorSnapshot {
   componentStack?: string
   cause?: SanitizedCauseEntry[]
   aggregateErrors?: SanitizedCauseEntry[]
-  code?: string
   source: string | null
   stack: string[] | null
 }
@@ -196,7 +193,6 @@ async function createErrorSnapshot(
     componentStack,
     cause,
     aggregateErrors,
-    code,
   ] = await Promise.all([
     includeLabel ? getRedboxLabel(browser) : null,
     getRedboxEnvironmentLabel(browser),
@@ -206,7 +202,6 @@ async function createErrorSnapshot(
     getRedboxComponentStack(browser),
     getRedboxCause(browser),
     getRedboxAggregateErrors(browser),
-    getRedboxErrorCode(browser),
   ])
 
   // We don't need to test the codeframe logic everywhere.
@@ -259,10 +254,6 @@ async function createErrorSnapshot(
   // so we hide them from the snapshots unless they are present.
   if (componentStack !== null) {
     snapshot.componentStack = componentStack
-  }
-
-  if (code !== null) {
-    snapshot.code = code
   }
 
   // Error.cause chain is only relevant when present.

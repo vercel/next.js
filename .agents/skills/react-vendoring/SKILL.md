@@ -6,7 +6,7 @@ description: >
   or taskfile.js copy_vendor_react. Covers the entry-base.ts boundary
   (all react-server-dom-webpack/* imports must go through it), vendored
   React channels, type declarations, Turbopack remap to
-  react-server-dom-turbopack, ComponentMod access patterns, and ESLint
+  react-server-dom-turbopack, ComponentMod access patterns, and Oxlint
   suppression for guarded requires.
 metadata:
   internal: true
@@ -42,7 +42,7 @@ These exist in `.node` builds but not in the type definitions. Steps:
 
 ```typescript
 // In entry-base.ts (react-server layer) only:
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 export let renderToPipeableStream: ... | undefined
 if (process.env.__NEXT_USE_NODE_STREAMS) {
   renderToPipeableStream = (
@@ -51,15 +51,15 @@ if (process.env.__NEXT_USE_NODE_STREAMS) {
 } else {
   renderToPipeableStream = undefined
 }
-/* eslint-enable import/no-extraneous-dependencies */
+/* oxlint-enable import-js/no-extraneous-dependencies */
 
 // In other files, access via ComponentMod:
 ComponentMod.renderToPipeableStream!(payload, clientModules, opts)
 ```
 
-## ESLint Practical Rule
+## Oxlint Practical Rule
 
-For guarded runtime `require()` blocks that need `import/no-extraneous-dependencies` suppression, prefer scoped block disable/enable. If using `eslint-disable-next-line`, the comment must be on the line immediately before the `require()` call, NOT before the `const` declaration. When the `const` and `require()` are on different lines, this is error-prone.
+For guarded runtime `require()` blocks that need `import-js/no-extraneous-dependencies` suppression, prefer scoped block disable/enable. If using `oxlint-disable-next-line`, the comment must be on the line immediately before the `require()` call, NOT before the `const` declaration. When the `const` and `require()` are on different lines, this is error-prone.
 
 ## Turbopack Remap
 

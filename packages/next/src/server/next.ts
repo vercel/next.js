@@ -15,6 +15,7 @@ import * as log from '../build/output/log'
 import loadConfig from './config'
 import path from 'node:path'
 import { NON_STANDARD_NODE_ENV } from '../lib/constants'
+import { warnWebpackDeprecated } from '../lib/bundler'
 import {
   PHASE_DEVELOPMENT_SERVER,
   SERVER_FILES_MANIFEST,
@@ -26,10 +27,6 @@ import { formatUrl } from '../shared/lib/router/utils/format-url'
 import type { ServerFields } from './lib/router-utils/setup-dev-bundler'
 import type { ServerInitResult } from './lib/render-server'
 import { AsyncCallbackSet } from './lib/async-callback-set'
-import {
-  RouterServerContextSymbol,
-  routerServerGlobal,
-} from './lib/router-utils/router-server-context'
 
 let ServerImpl: typeof NextNodeServer
 
@@ -47,7 +44,7 @@ const getServerImpl = async () => {
 export type NextServerOptions = Omit<
   ServerOptions | DevServerOptions,
   // This is assigned in this server abstraction.
-  'conf'
+  'conf' | 'compileMode'
 > &
   Partial<Pick<ServerOptions | DevServerOptions, 'conf'>>
 
@@ -56,7 +53,7 @@ export type NextBundlerOptions = {
   turbo?: boolean
   /** Selects Turbopack as the bundler */
   turbopack?: boolean
-  /** Selects Webpack as the bundler */
+  /** @deprecated Webpack support will be removed in Next.js 17. Use `turbopack` instead. */
   webpack?: boolean
 }
 
@@ -217,6 +214,15 @@ export class NextServer implements NextWrapperServer {
     }
   }
 
+  /** @internal Bind once during router initialization, not per request. */
+  async getRouterServerHelpers() {
+    const server = await this.getServer()
+    return {
+      invokeRouteModule: server.invokeRouteModule.bind(server),
+      onClose: server.onServerClose.bind(server),
+    }
+  }
+
   /**
    * @internal - this method is internal to Next.js and should not be used
    * directly by end-users, only used in testing
@@ -255,6 +261,13 @@ export class NextServer implements NextWrapperServer {
     }
   }
 
+  getAssetPrefix(): string {
+    if (!this.server) {
+      throw new Error('prepare() must be called before getting assetPrefix')
+    }
+    return this.server.getAssetPrefix()
+  }
+
   logError(...args: Parameters<NextWrapperServer['logError']>) {
     if (this.server) {
       this.server.logError(...args)
@@ -264,7 +277,11 @@ export class NextServer implements NextWrapperServer {
   async logErrorWithOriginalStack(err: unknown, type: string) {
     const server = await this.getServer()
     // this is only available on dev server
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     if ((server as any).logErrorWithOriginalStack) {
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       return (server as any).logErrorWithOriginalStack(err, type)
     }
   }
@@ -362,8 +379,13 @@ export class NextServer implements NextWrapperServer {
           )
         ).config
 
-        config.experimental.isExperimentalCompile =
-          serializedConfig.experimental.isExperimentalCompile
+        return {
+          config,
+          compileMode: {
+            isExperimentalCompile:
+              serializedConfig.experimental.isExperimentalCompile,
+          },
+        }
       } catch (_) {
         // if distDir is customized we don't know until we
         // load the config so fallback to loading the config
@@ -371,12 +393,13 @@ export class NextServer implements NextWrapperServer {
       }
     }
 
-    return config
+    return { config, compileMode: undefined }
   }
 
   private async getServer() {
     if (!this.serverPromise) {
-      this.serverPromise = this[SYMBOL_LOAD_CONFIG]().then(async (conf) => {
+      this.serverPromise = this[SYMBOL_LOAD_CONFIG]().then(async (result) => {
+        const { config: conf, compileMode } = result
         if (!this.options.dev) {
           if (conf.output === 'standalone') {
             if (!process.env.__NEXT_PRIVATE_STANDALONE_CONFIG) {
@@ -394,6 +417,7 @@ export class NextServer implements NextWrapperServer {
         this.server = await this.createServer({
           ...this.options,
           conf,
+          compileMode,
         })
         if (this.preparedAssetPrefix) {
           this.server.setAssetPrefix(this.preparedAssetPrefix)
@@ -494,6 +518,8 @@ class NextCustomServer implements NextWrapperServer {
   ) {
     if (!this.didWebSocketSetup) {
       this.didWebSocketSetup = true
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       customServer = customServer || (_req?.socket as any)?.server
 
       if (customServer) {
@@ -544,22 +570,6 @@ class NextCustomServer implements NextWrapperServer {
   setAssetPrefix(assetPrefix: string): void {
     warnDeprecatedCustomServerMethod('setAssetPrefix')
     this.server.setAssetPrefix(assetPrefix)
-
-    // update the router-server nextConfig instance as
-    // this is the source of truth for "handler" in serverful
-    const relativeProjectDir = path.relative(
-      process.cwd(),
-      this.options.dir || ''
-    )
-
-    if (
-      routerServerGlobal[RouterServerContextSymbol]?.[relativeProjectDir]
-        ?.nextConfig
-    ) {
-      routerServerGlobal[RouterServerContextSymbol][
-        relativeProjectDir
-      ].nextConfig.assetPrefix = assetPrefix
-    }
   }
 
   getUpgradeHandler(): UpgradeHandler {
@@ -608,6 +618,13 @@ class NextCustomServer implements NextWrapperServer {
       this.init?.server.close(),
       this.cleanupListeners?.runAll(),
     ])
+
+    if (this.options.dev) {
+      // Custom servers own their shutdown and do not run startServer's cleanup.
+      const { flushAllTraces } =
+        require('../trace') as typeof import('../trace')
+      flushAllTraces()
+    }
   }
 }
 
@@ -633,6 +650,8 @@ function createServer(
       process.env.TURBOPACK ??= '1'
     } else if (!selectWebpack && !selectRspack) {
       process.env.TURBOPACK ??= 'auto'
+    } else if (options.webpack && !selectRspack) {
+      warnWebpackDeprecated('webpack')
     }
   } else {
     if (options && (options.webpack || options.turbo || options.turbopack)) {
@@ -646,11 +665,15 @@ function createServer(
   if (
     options &&
     'typescript' in options &&
+    // TODO(as-any): pre-existing cast, not yet reviewed
+    // eslint-disable-next-line @next/internal/no-as-any
     'version' in (options as any).typescript
   ) {
     const pluginMod: typeof import('./next-typescript') =
       require('./next-typescript') as typeof import('./next-typescript')
     return pluginMod.createTSPlugin(
+      // TODO(as-any): pre-existing cast, not yet reviewed
+      // eslint-disable-next-line @next/internal/no-as-any
       options as any
     ) as unknown as NextWrapperServer
   }

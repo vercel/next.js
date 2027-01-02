@@ -2,8 +2,8 @@
 
 import fs from 'fs-extra'
 import { join } from 'path'
-import { FileRef, nextTestSetup } from 'e2e-utils'
-import { check, fetchViaHTTP, waitFor } from 'next-test-utils'
+import { FileRef, nextTestSetup, isNextDev, isNextStart } from 'e2e-utils'
+import { check, fetchViaHTTP, retry } from 'next-test-utils'
 
 describe('Middleware Runtime trailing slash', () => {
   const { next } = nextTestSetup({
@@ -71,7 +71,7 @@ describe('Middleware Runtime trailing slash', () => {
       })
     })
 
-    if ((global as any).isNextDev) {
+    if (isNextDev) {
       it('refreshes the page when middleware changes ', async () => {
         const browser = await next.browser(`/about/`)
         await browser.eval('window.didrefresh = "hello"')
@@ -84,10 +84,11 @@ describe('Middleware Runtime trailing slash', () => {
 
         try {
           fs.writeFileSync(middlewarePath, editedContent)
-          await waitFor(1000)
-          const textb = await browser.elementByCss('h1').text()
+          await retry(async () => {
+            const textb = await browser.elementByCss('h1').text()
+            expect(textb).toEqual('AboutB')
+          })
           expect(await browser.eval('window.itdidnotrefresh')).not.toBe('hello')
-          expect(textb).toEqual('AboutB')
         } finally {
           fs.writeFileSync(middlewarePath, originalContent)
           await browser.close()
@@ -95,7 +96,7 @@ describe('Middleware Runtime trailing slash', () => {
       })
     }
 
-    if ((global as any).isNextStart) {
+    if (isNextStart) {
       it('should have valid middleware field in manifest', async () => {
         const manifest = await fs.readJSON(
           join(next.testDir, '.next/server/middleware-manifest.json')
@@ -136,8 +137,10 @@ describe('Middleware Runtime trailing slash', () => {
 
       it('should not run middleware for on-demand revalidate', async () => {
         const bypassToken = (
-          await fs.readJSON(join(next.testDir, '.next/prerender-manifest.json'))
-        ).preview.previewModeId
+          await fs.readJSON(
+            join(next.testDir, '.next/server/preview-props.json')
+          )
+        ).previewModeId
 
         const res = await fetchViaHTTP(next.url, '/ssg/first/', undefined, {
           headers: {
@@ -377,7 +380,7 @@ describe('Middleware Runtime trailing slash', () => {
       const res = await fetchViaHTTP(next.url, `/%2/`)
       expect(res.status).toBe(400)
 
-      if ((global as any).isNextStart) {
+      if (isNextStart) {
         expect(await res.text()).toContain('Bad Request')
       }
     })

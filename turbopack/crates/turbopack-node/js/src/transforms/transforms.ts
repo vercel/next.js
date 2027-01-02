@@ -2,8 +2,8 @@
  * Shared utilities for our 2 transform implementations.
  */
 
+import path from 'path'
 import type { Channel as Ipc } from '../types'
-import { relative, isAbsolute, join, sep } from 'path'
 import { type StructuredError } from '../error'
 import { type StackFrame } from '../compiled/stacktrace-parser'
 
@@ -14,6 +14,11 @@ export type IpcInfoMessage =
       directories?: Array<[string, string]>
       filePaths?: string[]
       buildFilePaths?: string[]
+      buildDependencyRequests?: Array<[string, boolean]>
+      loadedBuildFilePaths?: string[]
+      buildModulePaths?: string[]
+      loaderResolutions?: Array<[string[], string, string]>
+      buildModuleRequests?: Array<[string, string, string]>
     }
   | {
       type: 'emittedError'
@@ -42,29 +47,21 @@ export type IpcRequestMessage =
       file: string
     }
   | {
+      type: 'trackDirectoryRead'
+      directory: string
+      recursive: boolean
+    }
+  | {
+      type: 'trackFileStat'
+      file: string
+    }
+  | {
       type: 'importModule'
       lookupPath: string
       request: string
     }
 
 export type TransformIpc = Ipc<IpcInfoMessage, IpcRequestMessage>
-
-const contextDir = process.cwd()
-export const toPath = (file: string) => {
-  const relPath = relative(contextDir, file)
-  if (isAbsolute(relPath)) {
-    throw new Error(
-      `Cannot depend on path (${file}) outside of root directory (${contextDir})`
-    )
-  }
-  return sep !== '/' ? relPath.replaceAll(sep, '/') : relPath
-}
-export const fromPath = (path: string) => {
-  return join(
-    /* turbopackIgnore: true */ contextDir,
-    sep !== '/' ? path.replaceAll('/', sep) : path
-  )
-}
 
 // Patch process.env to track which env vars are read
 const originalEnv = process.env
@@ -87,4 +84,21 @@ process.env = new Proxy(originalEnv, {
 
 export function getReadEnvVariables(): string[] {
   return Array.from(readEnvVars)
+}
+
+export function normalizeEmittedFileName(name: string): string {
+  const queryIndex = name.indexOf('?')
+  if (queryIndex !== -1) {
+    name = name.slice(0, queryIndex)
+  }
+  if (path.sep !== '/') {
+    name = name.replaceAll(path.sep, '/')
+  }
+  name = name.replace(/^\/+/, '')
+  if (name === '') {
+    return ''
+  }
+  // Keep trailing `.` / `..` segments as directory paths so `a/.` and `a/b/..`
+  // aren't normalized into a regular file name `a`.
+  return path.posix.normalize(/(?:^|\/)\.\.?$/.test(name) ? `${name}/` : name)
 }

@@ -14,6 +14,7 @@ import {
   removeFromUint8Array,
 } from './uint8array-helpers'
 import { MISSING_ROOT_TAGS_ERROR } from '../../shared/lib/errors/constants'
+import { InvariantError } from '../../shared/lib/invariant-error'
 import {
   RSC_HEADER,
   NEXT_ROUTER_PREFETCH_HEADER,
@@ -22,6 +23,7 @@ import {
 } from '../../client/components/app-router-headers'
 import { computeCacheBustingSearchParam } from '../../shared/lib/router/utils/cache-busting-search-param'
 import type { AnyStream } from '../app-render/stream-ops'
+import { htmlEscapeAttributeString } from '../../shared/lib/htmlescape'
 
 function voidCatch() {
   // this catcher is designed to be used with pipeTo where we expect the underlying
@@ -33,6 +35,60 @@ function voidCatch() {
 // Notably we cannot do the same for TextDecoder because it is stateful
 // when handling streaming data
 const encoder = new TextEncoder()
+
+function allocBytes(length: number): Uint8Array {
+  return typeof Buffer !== 'undefined'
+    ? Buffer.allocUnsafe(length)
+    : new Uint8Array(length)
+}
+
+/** Encode only when a consumer requires bytes; retain binary views as-is. */
+export function encodeTextChunk(chunk: string | Uint8Array): Uint8Array {
+  return typeof chunk === 'string' ? encoder.encode(chunk) : chunk
+}
+
+/** Adapt a Node stream to the byte contract used by Web response consumers. */
+export function nodeToWebByteStream(
+  stream: import('node:stream').Readable
+): ReadableStream<Uint8Array> {
+  if (process.env.NEXT_RUNTIME === 'edge') {
+    throw new InvariantError(
+      'Node.js Readable cannot be converted to a web stream in the edge runtime'
+    )
+  } else {
+    let Readable: typeof import('node:stream').Readable
+    if (process.env.TURBOPACK) {
+      Readable = (require('node:stream') as typeof import('node:stream'))
+        .Readable
+    } else if (
+      process.env.__NEXT_BUNDLER === 'Webpack' ||
+      process.env.__NEXT_BUNDLER === 'Rspack'
+    ) {
+      Readable = (
+        __non_webpack_require__('node:stream') as typeof import('node:stream')
+      ).Readable
+    } else {
+      Readable = (require('node:stream') as typeof import('node:stream'))
+        .Readable
+    }
+
+    const webStream = Readable.toWeb(stream) as ReadableStream<
+      string | Uint8Array
+    >
+    // Readable.toWeb preserves object-mode strings; it does not encode them.
+    // Already-byte streams need no additional transform.
+    if (!stream.readableObjectMode && stream.readableEncoding === null) {
+      return webStream as ReadableStream<Uint8Array>
+    }
+    return webStream.pipeThrough(
+      new TransformStream<string | Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          controller.enqueue(encodeTextChunk(chunk))
+        },
+      })
+    )
+  }
+}
 
 export function chainStreams<T>(
   ...streams: ReadableStream<T>[]
@@ -87,6 +143,17 @@ export function streamFromString(str: string): ReadableStream<Uint8Array> {
   })
 }
 
+/**
+ * Creates a stream that delivers `chunk` and then closes.
+ *
+ * The stream is a default stream, and it has to stay one. A byte stream (`type:
+ * 'bytes'`) transfers the buffer of each chunk that it receives, which detaches
+ * `chunk`. A caller that keeps `chunk` to serve more than one read, such as an
+ * in-memory cache handler, loses the data on the first read.
+ *
+ * Every reader receives the same `chunk` instance. A reader that modifies it
+ * changes what later readers see.
+ */
 export function streamFromBuffer(chunk: Buffer): ReadableStream<Uint8Array> {
   return new ReadableStream({
     start(controller) {
@@ -242,14 +309,23 @@ export function createBufferedTransformStream(
 
   const flush = (controller: TransformStreamDefaultController) => {
     try {
-      if (bufferedChunks.length === 0) {
+      const count = bufferedChunks.length
+      if (count === 0) {
         return
       }
 
-      const chunk = new Uint8Array(bufferByteLength)
+      if (count === 1) {
+        const single = bufferedChunks[0]
+        bufferedChunks.length = 0
+        bufferByteLength = 0
+        controller.enqueue(single)
+        return
+      }
+
+      const chunk = allocBytes(bufferByteLength)
       let copiedBytes = 0
 
-      for (let i = 0; i < bufferedChunks.length; i++) {
+      for (let i = 0; i < count; i++) {
         const bufferedChunk = bufferedChunks[i]
         chunk.set(bufferedChunk, copiedBytes)
         copiedBytes += bufferedChunk.byteLength
@@ -354,97 +430,81 @@ export function createMetadataTransformStream(
   let chunkIndex = -1
   let isMarkRemoved = false
 
+  function spliceInsertion(
+    chunk: Uint8Array,
+    iconMarkIndex: number,
+    iconMarkLength: number,
+    insertion: string
+  ): Uint8Array {
+    const encodedInsertion = encoder.encode(insertion)
+    const insertionLength = encodedInsertion.length
+    const replaced = allocBytes(chunk.length - iconMarkLength + insertionLength)
+    replaced.set(chunk.subarray(0, iconMarkIndex))
+    replaced.set(encodedInsertion, iconMarkIndex)
+    replaced.set(
+      chunk.subarray(iconMarkIndex + iconMarkLength),
+      iconMarkIndex + insertionLength
+    )
+    return replaced
+  }
+
   return new TransformStream({
-    async transform(chunk, controller) {
-      let iconMarkIndex = -1
-      let closedHeadIndex = -1
+    transform(chunk, controller) {
       chunkIndex++
 
       if (isMarkRemoved) {
         controller.enqueue(chunk)
         return
       }
-      let iconMarkLength = 0
-      // Only search for the closed head tag once
+
+      const iconMarkIndex = indexOfUint8Array(
+        chunk,
+        ENCODED_TAGS.META.ICON_MARK
+      )
       if (iconMarkIndex === -1) {
-        iconMarkIndex = indexOfUint8Array(chunk, ENCODED_TAGS.META.ICON_MARK)
-        if (iconMarkIndex === -1) {
-          controller.enqueue(chunk)
-          return
-        } else {
-          // When we found the `<meta name="«nxt-icon»"` tag prefix, we will remove it from the chunk.
-          // Its close tag could either be `/>` or `>`, checking the next char to ensure we cover both cases.
-          iconMarkLength = ENCODED_TAGS.META.ICON_MARK.length
-          // Check if next char is /, this is for xml mode.
-          if (chunk[iconMarkIndex + iconMarkLength] === 47) {
-            iconMarkLength += 2
-          } else {
-            // The last char is `>`
-            iconMarkLength++
-          }
-        }
+        controller.enqueue(chunk)
+        return
+      }
+
+      // When we found the `<meta name="«nxt-icon»"` tag prefix, we will remove it from the chunk.
+      // Its close tag could either be `/>` or `>`, checking the next char to ensure we cover both cases.
+      let iconMarkLength = ENCODED_TAGS.META.ICON_MARK.length
+      if (chunk[iconMarkIndex + iconMarkLength] === 47) {
+        iconMarkLength += 2
+      } else {
+        iconMarkLength++
       }
 
       // Check if icon mark is inside <head> tag in the first chunk.
-      if (chunkIndex === 0) {
-        closedHeadIndex = indexOfUint8Array(chunk, ENCODED_TAGS.CLOSED.HEAD)
-        if (iconMarkIndex !== -1) {
-          // The mark icon is located in the 1st chunk before the head tag.
-          // We do not need to insert the script tag in this case because it's in the head.
-          // Just remove the icon mark from the chunk.
-          if (iconMarkIndex < closedHeadIndex) {
-            const replaced = new Uint8Array(chunk.length - iconMarkLength)
-
-            // Remove the icon mark from the chunk.
-            replaced.set(chunk.subarray(0, iconMarkIndex))
-            replaced.set(
-              chunk.subarray(iconMarkIndex + iconMarkLength),
-              iconMarkIndex
-            )
-            chunk = replaced
-          } else {
-            // The icon mark is after the head tag, replace and insert the script tag at that position.
-            const insertion = await insert()
-            const encodedInsertion = encoder.encode(insertion)
-            const insertionLength = encodedInsertion.length
-            const replaced = new Uint8Array(
-              chunk.length - iconMarkLength + insertionLength
-            )
-            replaced.set(chunk.subarray(0, iconMarkIndex))
-            replaced.set(encodedInsertion, iconMarkIndex)
-            replaced.set(
-              chunk.subarray(iconMarkIndex + iconMarkLength),
-              iconMarkIndex + insertionLength
-            )
-            chunk = replaced
-          }
-          isMarkRemoved = true
-        }
-        // If there's no icon mark located, it will be handled later when if present in the following chunks.
-      } else {
-        // When it's appeared in the following chunks, we'll need to
-        // remove the mark and then insert the script tag at that position.
-        const insertion = await insert()
-        const encodedInsertion = encoder.encode(insertion)
-        const insertionLength = encodedInsertion.length
-        // Replace the icon mark with the hoist script or empty string.
-        const replaced = new Uint8Array(
-          chunk.length - iconMarkLength + insertionLength
-        )
-        // Set the first part of the chunk, before the icon mark.
+      if (
+        chunkIndex === 0 &&
+        iconMarkIndex < indexOfUint8Array(chunk, ENCODED_TAGS.CLOSED.HEAD)
+      ) {
+        const replaced = allocBytes(chunk.length - iconMarkLength)
         replaced.set(chunk.subarray(0, iconMarkIndex))
-        // Set the insertion after the icon mark.
-        replaced.set(encodedInsertion, iconMarkIndex)
-
-        // Set the rest of the chunk after the icon mark.
         replaced.set(
           chunk.subarray(iconMarkIndex + iconMarkLength),
-          iconMarkIndex + insertionLength
+          iconMarkIndex
         )
-        chunk = replaced
         isMarkRemoved = true
+        controller.enqueue(replaced)
+        return
       }
-      controller.enqueue(chunk)
+
+      isMarkRemoved = true
+      const insertion = insert()
+      if (typeof insertion === 'string') {
+        controller.enqueue(
+          spliceInsertion(chunk, iconMarkIndex, iconMarkLength, insertion)
+        )
+        return
+      }
+
+      return insertion.then((resolved) => {
+        controller.enqueue(
+          spliceInsertion(chunk, iconMarkIndex, iconMarkLength, resolved)
+        )
+      })
     },
   })
 }
@@ -482,16 +542,16 @@ export function createHeadInsertionTransformStream(
             // chunk = <head><meta charset="utf-8"></head>
             // insertion = <script>...</script>
             // output = <head><meta charset="utf-8"> [ <script>...</script> ] </head>
-            const insertedHeadContent = new Uint8Array(
+            const insertedHeadContent = allocBytes(
               chunk.length + encodedInsertion.length
             )
             // Append the first part of the chunk, before the head tag
-            insertedHeadContent.set(chunk.slice(0, index))
+            insertedHeadContent.set(chunk.subarray(0, index))
             // Append the server inserted content
             insertedHeadContent.set(encodedInsertion, index)
             // Append the rest of the chunk
             insertedHeadContent.set(
-              chunk.slice(index),
+              chunk.subarray(index),
               index + encodedInsertion.length
             )
             controller.enqueue(insertedHeadContent)
@@ -526,9 +586,9 @@ export function createHeadInsertionTransformStream(
   })
 }
 
-async function createClientResumeScriptInsertionTransformStream(): Promise<
-  TransformStream<Uint8Array, Uint8Array>
-> {
+async function createClientResumeScriptInsertionTransformStream(
+  nonce: string | undefined
+): Promise<TransformStream<Uint8Array, Uint8Array>> {
   const segmentPath = '/_full'
   const cacheBustingHeader = await computeCacheBustingSearchParam(
     '1', //            headers[NEXT_ROUTER_PREFETCH_HEADER]
@@ -537,7 +597,10 @@ async function createClientResumeScriptInsertionTransformStream(): Promise<
     undefined //       headers[NEXT_URL]
   )
   const searchStr = `${NEXT_RSC_UNION_QUERY}=${cacheBustingHeader}`
-  const NEXT_CLIENT_RESUME_SCRIPT = `<script>__NEXT_CLIENT_RESUME=fetch(location.pathname+'?${searchStr}',{credentials:'same-origin',headers:{'${RSC_HEADER}': '1','${NEXT_ROUTER_PREFETCH_HEADER}': '1','${NEXT_ROUTER_SEGMENT_PREFETCH_HEADER}': '${segmentPath}'}})</script>`
+  const nonceAttribute = nonce
+    ? ` nonce="${htmlEscapeAttributeString(nonce)}"`
+    : ''
+  const NEXT_CLIENT_RESUME_SCRIPT = `<script${nonceAttribute}>__NEXT_CLIENT_RESUME=fetch(location.pathname+'?${searchStr}',{credentials:'same-origin',headers:{'${RSC_HEADER}': '1','${NEXT_ROUTER_PREFETCH_HEADER}': '1','${NEXT_ROUTER_SEGMENT_PREFETCH_HEADER}': '${segmentPath}'}})</script>`
 
   let didAlreadyInsert = false
   return new TransformStream({
@@ -566,16 +629,16 @@ async function createClientResumeScriptInsertionTransformStream(): Promise<
       // chunk = <head><meta charset="utf-8"></head>
       // insertion = <script>...</script>
       // output = <head><meta charset="utf-8"> [ <script>...</script> ] </head>
-      const insertedHeadContent = new Uint8Array(
+      const insertedHeadContent = allocBytes(
         chunk.length + encodedInsertion.length
       )
       // Append the first part of the chunk, before the head tag
-      insertedHeadContent.set(chunk.slice(0, headClosingTagIndex))
+      insertedHeadContent.set(chunk.subarray(0, headClosingTagIndex))
       // Append the server inserted content
       insertedHeadContent.set(encodedInsertion, headClosingTagIndex)
       // Append the rest of the chunk
       insertedHeadContent.set(
-        chunk.slice(headClosingTagIndex),
+        chunk.subarray(headClosingTagIndex),
         headClosingTagIndex + encodedInsertion.length
       )
 
@@ -742,14 +805,14 @@ export function createMoveSuffixStream(): TransformStream<
         }
 
         // Write out the part before the suffix.
-        const before = chunk.slice(0, index)
+        const before = chunk.subarray(0, index)
         controller.enqueue(before)
 
         // In the case where the suffix is in the middle of the chunk, we need
         // to split the chunk into two parts.
         if (chunk.length > ENCODED_TAGS.CLOSED.BODY_AND_HTML.length + index) {
           // Write out the part after the suffix.
-          const after = chunk.slice(
+          const after = chunk.subarray(
             index + ENCODED_TAGS.CLOSED.BODY_AND_HTML.length
           )
           controller.enqueue(after)
@@ -819,9 +882,7 @@ export function createHtmlDataDplIdTransformStream(
       const insertionPoint = htmlTagIndex + ENCODED_TAGS.OPENING.HTML.length
       const attribute = ` data-dpl-id="${dplId}"`
       const encodedAttribute = encoder.encode(attribute)
-      const modifiedChunk = new Uint8Array(
-        chunk.length + encodedAttribute.length
-      )
+      const modifiedChunk = allocBytes(chunk.length + encodedAttribute.length)
 
       // Copy everything before the insertion point
       modifiedChunk.set(chunk.subarray(0, insertionPoint))
@@ -1005,8 +1066,8 @@ export async function continueDynamicPrerender(
   ])
 }
 
-type ContinueStaticPrerenderOptions = {
-  inlinedDataStream: ReadableStream<Uint8Array>
+type ContinueStaticPrerenderOptions<TStream = ReadableStream<Uint8Array>> = {
+  inlinedDataStream: TStream
   getServerInsertedHTML: () => Promise<string>
   getServerInsertedMetadata: () => Promise<string>
   deploymentId: string | undefined
@@ -1038,6 +1099,12 @@ export async function continueStaticPrerender(
   ])
 }
 
+export type ContinueStaticFallbackPrerenderOptions<
+  TStream = ReadableStream<Uint8Array>,
+> = ContinueStaticPrerenderOptions<TStream> & {
+  nonce: string | undefined
+}
+
 export async function continueStaticFallbackPrerender(
   prerenderStream: ReadableStream<Uint8Array>,
   {
@@ -1045,7 +1112,8 @@ export async function continueStaticFallbackPrerender(
     getServerInsertedHTML,
     getServerInsertedMetadata,
     deploymentId,
-  }: ContinueStaticPrerenderOptions
+    nonce,
+  }: ContinueStaticFallbackPrerenderOptions
 ) {
   // Same as `continueStaticPrerender`, but also inserts an additional script
   // to instruct the client to start fetching the hydration data as early
@@ -1058,7 +1126,7 @@ export async function continueStaticFallbackPrerender(
     // Insert generated tags to head
     createHeadInsertionTransformStream(getServerInsertedHTML),
     // Insert the client resume script into the head
-    await createClientResumeScriptInsertionTransformStream(),
+    await createClientResumeScriptInsertionTransformStream(nonce),
     // Transform metadata
     createMetadataTransformStream(getServerInsertedMetadata),
     // Insert the inlined data (Flight data, form state, etc.) stream into the HTML
@@ -1193,7 +1261,7 @@ export function createRuntimePrefetchTransformStream(
         controller.enqueue(replace)
         // If there are bytes in the currentChunk after the match enqueue them
         if (currentIndex + searchLen < currentChunk.length) {
-          controller.enqueue(currentChunk.slice(currentIndex + searchLen))
+          controller.enqueue(currentChunk.subarray(currentIndex + searchLen))
         }
         // If we have a next chunk we enqueue it now
         if (nextChunk) {

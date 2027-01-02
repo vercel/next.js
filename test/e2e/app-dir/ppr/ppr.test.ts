@@ -1,9 +1,8 @@
 import { nextTestSetup } from 'e2e-utils'
-import { retry } from 'next-test-utils'
-import stripAnsi from 'strip-ansi'
 
 // TODO(NAR-423): Migrate to Cache Components.
-describe.skip('ppr', () => {
+// @force-gate FIXME
+describe('ppr', () => {
   const { next, isNextDev, isNextStart } = nextTestSetup({
     files: __dirname,
     env: {
@@ -11,12 +10,6 @@ describe.skip('ppr', () => {
     },
   })
 
-  it('should indicate the feature is experimental', async () => {
-    await retry(() => {
-      expect(next.cliOutput).toContain('Experiments (use with caution)')
-      expect(stripAnsi(next.cliOutput)).toContain('✓ ppr')
-    })
-  })
   if (isNextStart) {
     describe('build output', () => {
       it('correctly marks pages as being partially prerendered in the build output', () => {

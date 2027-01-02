@@ -1,9 +1,8 @@
 'use client'
 
-import type {
-  ScrollHandlerRef,
-  PrefetchKind,
-} from '../../client/components/router-reducer/router-reducer-types'
+import type { RouteTree } from '../../client/components/segment-cache/cache'
+
+import type { ScrollHandlerRef } from '../../client/components/router-reducer/router-reducer-types'
 import type { Params } from '../../server/request/params'
 import type {
   FlightRouterState,
@@ -11,7 +10,8 @@ import type {
   CacheNode,
   LoadingModuleData,
 } from './app-router-types'
-import React from 'react'
+import type React from 'react'
+import { createContext } from 'react'
 
 export interface NavigateOptions {
   scroll?: boolean
@@ -25,8 +25,25 @@ export interface NavigateOptions {
   transitionTypes?: string[]
 }
 
+/**
+ * A navigation started by `router.experimental_prepare()`. Call `push` or
+ * `replace` to commit it. A prepared navigation can only be committed once;
+ * later calls have no effect.
+ * @experimental
+ */
+export interface PreparedNavigation {
+  /**
+   * Commit the navigation, pushing a new history entry.
+   */
+  push(options?: NavigateOptions): void
+  /**
+   * Commit the navigation, replacing the current history entry.
+   */
+  replace(options?: NavigateOptions): void
+}
+
 export interface PrefetchOptions {
-  kind: PrefetchKind
+  kind?: 'auto' | 'full' | 'shell' | 'prefetch' | 'navigation'
   onInvalidate?: () => void
 }
 
@@ -69,6 +86,23 @@ export interface AppRouterInstance {
    */
   experimental_gesturePush?(href: string, options?: NavigateOptions): void
   /**
+   * Start a navigation without committing it. The navigation's data is
+   * requested immediately; calling `push` or `replace` on the result commits
+   * the navigation, reusing that data. For example, prepare on `pointerdown`
+   * and commit on `click`.
+   *
+   * Unlike `prefetch`, this issues the full dynamic request for the route, the
+   * same as a regular navigation.
+   *
+   * If the navigation is never committed, its data remains in the router's
+   * back/forward cache, where a back/forward navigation to an overlapping
+   * route may display it.
+   *
+   * Only available when experimental.prepareNavigation is enabled.
+   * @experimental
+   */
+  experimental_prepare?(href: string): PreparedNavigation
+  /**
    * An opaque string identifier scoped to the current route segment.
    *
    * Changes when the surrounding segment is freshly created by a push or
@@ -89,12 +123,10 @@ export interface AppRouterInstance {
   bfcacheId: string
 }
 
-export const AppRouterContext = React.createContext<AppRouterInstance | null>(
-  null
-)
-export const LayoutRouterContext = React.createContext<{
+export const AppRouterContext = createContext<AppRouterInstance | null>(null)
+export const LayoutRouterContext = createContext<{
   parentTree: FlightRouterState
-  parentCacheNode: CacheNode
+  parentRenderTree: RouteTree<CacheNode>
   parentSegmentPath: FlightSegmentPath | null
   parentParams: Params
   parentLoadingData: LoadingModuleData | null
@@ -103,14 +135,16 @@ export const LayoutRouterContext = React.createContext<{
   isActive: boolean
 } | null>(null)
 
-export const GlobalLayoutRouterContext = React.createContext<{
+export const GlobalLayoutRouterContext = createContext<{
   tree: FlightRouterState
   scrollRef: ScrollHandlerRef
   nextUrl: string | null
   previousNextUrl: string | null
+  // TODO(as-any): pre-existing cast, not yet reviewed
+  // eslint-disable-next-line @next/internal/no-as-any
 }>(null as any)
 
-export const TemplateContext = React.createContext<React.ReactNode>(null as any)
+export const TemplateContext = createContext<React.ReactNode>(null)
 
 if (process.env.NODE_ENV !== 'production') {
   AppRouterContext.displayName = 'AppRouterContext'
@@ -119,4 +153,4 @@ if (process.env.NODE_ENV !== 'production') {
   TemplateContext.displayName = 'TemplateContext'
 }
 
-export const MissingSlotContext = React.createContext<Set<string>>(new Set())
+export const MissingSlotContext = createContext<Set<string>>(new Set())

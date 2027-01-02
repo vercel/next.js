@@ -1,3 +1,5 @@
-import { runMatrixTests } from './matrix.util'
+import { registerMatrixTest } from './matrix.util'
 
-runMatrixTests({ pagesOrApp: 'pages', shard: 2, totalShards: 3 })
+describe('CNA options matrix - pages', () => {
+  registerMatrixTest({ pagesOrApp: 'pages', variant: 2 })
+})

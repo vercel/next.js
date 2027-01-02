@@ -10,7 +10,7 @@ use lightningcss::{
     stylesheet::{
         MinifyOptions, ParserFlags, ParserOptions, PrinterOptions, StyleSheet, ToCssResult,
     },
-    targets::{BrowserslistConfig, Features, Targets},
+    targets::{Browsers, Features, Targets},
     traits::ToCss,
     values::url::Url,
     visit_types,
@@ -21,12 +21,12 @@ use smallvec::smallvec;
 use swc_core::base::sourcemap::SourceMapBuilder;
 use tracing::Instrument;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{FxIndexMap, ResolvedVc, ValueToString, Vc};
+use turbo_tasks::{FxIndexMap, ResolvedVc, TryFlatJoinIterExt, ValueToString, Vc};
 use turbo_tasks_fs::{FileContent, FileSystemPath};
 use turbopack_core::{
     SOURCE_URL_PROTOCOL,
     asset::{Asset, AssetContent},
-    chunk::{ChunkingContext, MinifyType},
+    chunk::ChunkingContext,
     environment::Environment,
     issue::{
         AdditionalIssueSource, Issue, IssueExt, IssueSeverity, IssueSource, IssueStage,
@@ -36,7 +36,10 @@ use turbopack_core::{
     reference_type::ImportContext,
     resolve::origin::ResolveOrigin,
     source::Source,
-    source_map::{structured::StructuredSourceMap, utils::add_default_ignore_list},
+    source_map::{
+        SourceMapGenerationOptions, SourceMaps, structured::StructuredSourceMap,
+        utils::add_default_ignore_list,
+    },
     source_pos::SourcePos,
 };
 
@@ -49,14 +52,72 @@ use crate::{
     },
 };
 
-pub type CssOutput = (ToCssResult, Option<StructuredSourceMap>);
+pub type CssOutput = (ToCssResult, SourceMaps<StructuredSourceMap>);
 
 #[turbo_tasks::value(transparent)]
 struct LightningCssTargets(
-    #[turbo_tasks(trace_ignore)]
+    #[turbo_tasks(unsafe_ignore)]
     #[bincode(with_serde)]
     pub Targets,
 );
+
+/// Resolves a comma-separated browserslist query into LightningCSS browser
+/// targets using the workspace `browserslist-rs` crate (matching
+/// `lightningcss::targets::Browsers::from_browserslist_with_config`).
+fn browsers_from_browserslist(query: &str) -> Result<Option<Browsers>> {
+    let distribs = browserslist::resolve(
+        query.split(','),
+        &browserslist::Opts {
+            ignore_unknown_versions: true,
+            ..Default::default()
+        },
+    )?;
+
+    let mut browsers = Browsers::default();
+    let mut has_any = false;
+    for distrib in distribs {
+        macro_rules! browser {
+            ($browser:ident) => {{
+                if let Some(v) = parse_browserslist_version(distrib.version()) {
+                    if browsers.$browser.is_none_or(|cur| v < cur) {
+                        browsers.$browser = Some(v);
+                        has_any = true;
+                    }
+                }
+            }};
+        }
+
+        match distrib.name() {
+            "android" => browser!(android),
+            "chrome" | "and_chr" => browser!(chrome),
+            "edge" => browser!(edge),
+            "firefox" | "and_ff" => browser!(firefox),
+            "ie" => browser!(ie),
+            "ios_saf" => browser!(ios_saf),
+            "opera" | "op_mob" => browser!(opera),
+            "safari" => browser!(safari),
+            "samsung" => browser!(samsung),
+            _ => {}
+        }
+    }
+
+    Ok(has_any.then_some(browsers))
+}
+
+fn parse_browserslist_version(version: &str) -> Option<u32> {
+    let version = version.split('-').next()?;
+    let mut parts = version.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts
+        .next()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0);
+    let patch = parts
+        .next()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0);
+    Some(((major & 0xff) << 16) | ((minor & 0xff) << 8) | (patch & 0xff))
+}
 
 /// Returns the LightningCSS targets for the given browserslist query.
 ///
@@ -72,14 +133,7 @@ async fn get_lightningcss_browser_targets(
     match environment {
         Some(environment) => {
             let browserslist_query = environment.browserslist_query().owned().await?;
-            let browserslist_browsers =
-                lightningcss::targets::Browsers::from_browserslist_with_config(
-                    browserslist_query.split(','),
-                    BrowserslistConfig {
-                        ignore_unknown_versions: true,
-                        ..Default::default()
-                    },
-                )?;
+            let browserslist_browsers = browsers_from_browserslist(&browserslist_query)?;
 
             let mut include = Features::MediaRangeSyntax;
             if handle_nesting {
@@ -103,14 +157,14 @@ async fn get_lightningcss_browser_targets(
 async fn stylesheet_to_css(
     ss: &StyleSheet<'_>,
     code: &str,
-    minify_type: MinifyType,
-    enable_srcmap: bool,
+    minify: bool,
+    generation: SourceMapGenerationOptions,
     handle_nesting: bool,
     mut origin_source_map: Option<parcel_sourcemap::SourceMap>,
     environment: Option<ResolvedVc<Environment>>,
     feature_flags: LightningCssFeatureFlags,
 ) -> Result<CssOutput> {
-    let mut srcmap = if enable_srcmap {
+    let mut srcmap = if generation.should_generate_any_source_maps() {
         Some(parcel_sourcemap::SourceMap::new(""))
     } else {
         None
@@ -124,50 +178,73 @@ async fn stylesheet_to_css(
     .await?;
 
     let result = ss.to_css(PrinterOptions {
-        minify: matches!(minify_type, MinifyType::Minify { .. }),
+        minify,
         source_map: srcmap.as_mut(),
         targets,
         analyze_dependencies: None,
         ..Default::default()
     })?;
 
-    if let Some(srcmap) = &mut srcmap {
-        debug_assert_eq!(ss.sources.len(), 1);
-
-        if let Some(origin_source_map) = origin_source_map.as_mut() {
-            let _ = srcmap.extends(origin_source_map);
+    let shared_source_map = generation.full && generation.shallow && origin_source_map.is_none();
+    let shallow_source_map = if generation.shallow {
+        let mut shallow_map = if generation.full && !shared_source_map {
+            srcmap.as_ref().unwrap().clone()
         } else {
-            srcmap.add_sources(ss.sources.clone());
-            srcmap.set_source_content(0, code)?;
+            srcmap.take().unwrap()
+        };
+        let map = &mut shallow_map;
+        map.add_sources(ss.sources.clone());
+        if generation.shallow_sources_content || shared_source_map {
+            map.set_source_content(0, code)?;
         }
-    }
-
-    let srcmap = match srcmap {
-        Some(srcmap) => Some(generate_css_source_map(&srcmap)?),
-        None => None,
+        Some(generate_css_source_map(map)?)
+    } else {
+        None
     };
 
-    Ok((result, srcmap))
+    let source_map = if generation.full && !shared_source_map {
+        let map = srcmap.as_mut().unwrap();
+        debug_assert_eq!(ss.sources.len(), 1);
+        if let Some(origin_source_map) = origin_source_map.as_mut() {
+            let _ = map.extends(origin_source_map);
+        } else {
+            map.add_sources(ss.sources.clone());
+            map.set_source_content(0, code)?;
+        }
+        Some(generate_css_source_map(map)?)
+    } else {
+        None
+    };
+
+    let source_maps = if shared_source_map {
+        let map = shallow_source_map.unwrap();
+        if generation.shallow_sources_content {
+            SourceMaps::Shared(map)
+        } else {
+            SourceMaps::new(Some(map.clone()), Some(map.without_sources_content()))
+        }
+    } else {
+        SourceMaps::new(source_map, shallow_source_map)
+    };
+    Ok((result, source_maps))
 }
 
 /// Multiple [ModuleReference]s
 #[turbo_tasks::value(transparent)]
-pub struct UnresolvedUrlReferences(pub Vec<(String, ResolvedVc<UrlAssetReference>)>);
+pub struct UnresolvedUrlReferences(pub Vec<(RcStr, ResolvedVc<UrlAssetReference>)>);
 
 #[turbo_tasks::value(shared, serialization = "skip", eq = "manual", cell = "new")]
 #[allow(clippy::large_enum_variant)] // This is a turbo-tasks value
 pub enum ParseCssResult {
     Ok {
         code: ResolvedVc<FileContent>,
-
-        #[turbo_tasks(trace_ignore)]
+        #[turbo_tasks(unsafe_ignore)]
         stylesheet: StyleSheet<'static>,
 
         references: ResolvedVc<ModuleReferences>,
 
         url_references: ResolvedVc<UnresolvedUrlReferences>,
-
-        #[turbo_tasks(trace_ignore)]
+        #[turbo_tasks(unsafe_ignore)]
         options: ParserOptions<'static>,
     },
     Unparsable,
@@ -182,11 +259,9 @@ pub enum CssWithPlaceholderResult {
         references: ResolvedVc<ModuleReferences>,
 
         url_references: ResolvedVc<UnresolvedUrlReferences>,
-
-        #[turbo_tasks(trace_ignore)]
+        #[turbo_tasks(unsafe_ignore)]
         exports: Option<FxIndexMap<String, CssModuleExport>>,
-
-        #[turbo_tasks(trace_ignore)]
+        #[turbo_tasks(unsafe_ignore)]
         placeholders: FxHashMap<String, Url<'static>>,
     },
     Unparsable,
@@ -197,10 +272,9 @@ pub enum CssWithPlaceholderResult {
 #[allow(clippy::large_enum_variant)] // This is a turbo-tasks value
 pub enum FinalCssResult {
     Ok {
-        #[turbo_tasks(trace_ignore)]
         output_code: String,
 
-        source_map: Option<StructuredSourceMap>,
+        source_maps: SourceMaps<StructuredSourceMap>,
     },
     Unparsable,
     NotFound,
@@ -233,8 +307,8 @@ pub async fn process_css_with_placeholder(
             let (result, _) = stylesheet_to_css(
                 stylesheet,
                 &code,
-                MinifyType::NoMinify,
                 false,
+                SourceMapGenerationOptions::NONE,
                 false,
                 None,
                 environment,
@@ -268,8 +342,9 @@ pub async fn process_css_with_placeholder(
 pub async fn finalize_css(
     result: Vc<CssWithPlaceholderResult>,
     chunking_context: Vc<Box<dyn ChunkingContext>>,
-    minify_type: MinifyType,
+    minify: bool,
     origin_source_map: Vc<FileContent>,
+    source_map_generation_options: SourceMapGenerationOptions,
     environment: Option<ResolvedVc<Environment>>,
     feature_flags: LightningCssFeatureFlags,
 ) -> Result<Vc<FinalCssResult>> {
@@ -293,14 +368,20 @@ pub async fn finalize_css(
 
             let url_references = *url_references;
 
-            let mut url_map = FxHashMap::default();
-
-            for (src, reference) in (*url_references.await?).iter() {
-                let resolved = resolve_url_reference(**reference, chunking_context).await?;
-                if let Some(v) = resolved.as_ref().cloned() {
-                    url_map.insert(RcStr::from(src.as_str()), v);
-                }
-            }
+            // Resolving a reference needs the content of the referenced asset to compute its hashed
+            // path. Do that concurrently, as getting the content can be slow, e.g. when it needs to
+            // be downloaded.
+            let url_map: FxHashMap<RcStr, RcStr> = url_references
+                .await?
+                .iter()
+                .map(async |(src, reference)| {
+                    let resolved = resolve_url_reference(**reference, chunking_context).await?;
+                    Ok(resolved.as_ref().map(|url| (src.clone(), url.clone())))
+                })
+                .try_flat_join()
+                .await?
+                .into_iter()
+                .collect();
 
             replace_url_references(&mut stylesheet, &url_map);
 
@@ -319,11 +400,11 @@ pub async fn finalize_css(
                 None
             };
 
-            let (result, srcmap) = stylesheet_to_css(
+            let (result, source_maps) = stylesheet_to_css(
                 &stylesheet,
                 &code,
-                minify_type,
-                true,
+                minify,
+                source_map_generation_options,
                 true,
                 origin_source_map,
                 environment,
@@ -333,7 +414,7 @@ pub async fn finalize_css(
 
             Ok(FinalCssResult::Ok {
                 output_code: result.code,
-                source_map: srcmap,
+                source_maps,
             }
             .cell())
         }
@@ -357,7 +438,7 @@ pub trait ProcessCss: ParseCss {
     async fn finalize_css(
         self: Vc<Self>,
         chunking_context: Vc<Box<dyn ChunkingContext>>,
-        minify_type: MinifyType,
+        minify: bool,
     ) -> Result<Vc<FinalCssResult>>;
 }
 
@@ -369,6 +450,7 @@ pub async fn parse_css(
     ty: CssModuleType,
     environment: Option<ResolvedVc<Environment>>,
     feature_flags: LightningCssFeatureFlags,
+    module_css_debuggable_idents: bool,
 ) -> Result<Vc<ParseCssResult>> {
     let span = tracing::info_span!(
         "parse css",
@@ -378,7 +460,7 @@ pub async fn parse_css(
         let content = source.content();
         let ident_str = &*source.ident().to_string().await?;
         Ok(match &*content.await? {
-            AssetContent::Redirect { .. } => ParseCssResult::Unparsable.cell(),
+            AssetContent::Redirect(..) => ParseCssResult::Unparsable.cell(),
             AssetContent::File(file_content) => match &*file_content.await? {
                 FileContent::NotFound => ParseCssResult::NotFound.cell(),
                 FileContent::Content(file) => match file.content().to_str() {
@@ -394,6 +476,7 @@ pub async fn parse_css(
                             ty,
                             environment,
                             feature_flags,
+                            module_css_debuggable_idents,
                         )
                         .await?
                     }
@@ -466,6 +549,7 @@ async fn process_content(
     ty: CssModuleType,
     environment: Option<ResolvedVc<Environment>>,
     feature_flags: LightningCssFeatureFlags,
+    module_css_debuggable_idents: bool,
 ) -> Result<Vc<ParseCssResult>> {
     #[allow(clippy::needless_lifetimes)]
     fn without_warnings<'i>(config: ParserOptions<'i>) -> ParserOptions<'static> {
@@ -497,13 +581,21 @@ async fn process_content(
         css_modules: match ty {
             CssModuleType::Module => Some(lightningcss::css_modules::Config {
                 pattern: Pattern {
-                    segments: smallvec![
-                        Segment::Name,
-                        Segment::Literal(Cow::Borrowed("__")),
-                        Segment::Hash,
-                        Segment::Literal(Cow::Borrowed("__")),
-                        Segment::Local,
-                    ],
+                    segments: if module_css_debuggable_idents {
+                        smallvec![
+                            Segment::Name,
+                            Segment::Literal(Cow::Borrowed("__")),
+                            Segment::Hash,
+                            Segment::Literal(Cow::Borrowed("__")),
+                            Segment::Local,
+                        ]
+                    } else {
+                        smallvec![
+                            Segment::Hash,
+                            Segment::Literal(Cow::Borrowed("_")),
+                            Segment::Local,
+                        ]
+                    },
                 },
                 dashed_idents: false,
                 grid: false,
@@ -756,7 +848,12 @@ fn generate_css_source_map(
     let mut builder = SourceMapBuilder::new(None);
 
     for src in source_map.get_sources() {
-        builder.add_source(format!("{SOURCE_URL_PROTOCOL}///{src}").into());
+        let source = if src.starts_with(&*SOURCE_URL_PROTOCOL) {
+            src.clone()
+        } else {
+            format!("{SOURCE_URL_PROTOCOL}///{src}")
+        };
+        builder.add_source(source.into());
     }
 
     for (idx, content) in source_map.get_sources_content().iter().enumerate() {
@@ -769,7 +866,7 @@ fn generate_css_source_map(
             m.generated_column,
             m.original.map(|v| v.original_line).unwrap_or_default(),
             m.original.map(|v| v.original_column).unwrap_or_default(),
-            Some(0),
+            m.original.map(|v| v.source).or(Some(0)),
             None,
             false,
         );
@@ -835,7 +932,10 @@ mod tests {
         visitor::Visit,
     };
 
-    use super::{CssError, CssValidator, source_pos_for_loc, strip_bom};
+    use super::{
+        CssError, CssValidator, browsers_from_browserslist, parse_browserslist_version,
+        source_pos_for_loc, strip_bom,
+    };
 
     fn lint_lightningcss(code: &str) -> Vec<CssError> {
         let mut ss = StyleSheet::parse(
@@ -869,6 +969,8 @@ mod tests {
         assert_ne!(lint_lightningcss(code), vec![], "lightningcss: {code}");
     }
 
+    // Lightning CSS currently triggers a Miri Stacked Borrows violation in its string parser.
+    #[cfg(not(miri))]
     #[test]
     fn css_module_pure_lint() {
         assert_lint_success(
@@ -997,6 +1099,8 @@ mod tests {
         );
     }
 
+    // Lightning CSS currently triggers a Miri Stacked Borrows violation in its string parser.
+    #[cfg(not(miri))]
     #[test]
     fn strip_bom_lets_lightningcss_parse() {
         let with_bom = "\u{feff}@layer a {}";
@@ -1034,5 +1138,38 @@ mod tests {
             source_pos_for_loc(&later_line, true).column,
             source_pos_for_loc(&later_line, false).column,
         );
+    }
+
+    #[test]
+    fn browsers_from_browserslist_maps_versions_ranges_and_aliases() {
+        assert_eq!(
+            parse_browserslist_version("15.2-15.3"),
+            Some((15 << 16) | (2 << 8))
+        );
+        assert_eq!(
+            parse_browserslist_version("120.1.3"),
+            Some((120 << 16) | (1 << 8) | 3)
+        );
+        assert_eq!(parse_browserslist_version("TP"), None);
+
+        // Empty query produces None (same as LightningCSS's Browsers::from_browserslist).
+        assert_eq!(browsers_from_browserslist("").unwrap(), None);
+
+        // Selects minimum version across matching entries and ignores unknown versions.
+        let targets =
+            browsers_from_browserslist("chrome 110, chrome 120, safari 15.2, chrome 999999")
+                .unwrap()
+                .expect("expected resolved browsers");
+        assert_eq!(targets.chrome, Some(110 << 16));
+        assert_eq!(targets.safari, Some((15 << 16) | (2 << 8)));
+        assert_eq!(targets.firefox, None);
+
+        // Mobile browser aliases map onto their corresponding LightningCSS fields.
+        let mobile = browsers_from_browserslist("last 1 and_chr version, last 1 and_ff version")
+            .unwrap()
+            .expect("expected resolved mobile browsers");
+        assert!(mobile.chrome.is_some());
+        assert!(mobile.firefox.is_some());
+        assert_eq!(mobile.safari, None);
     }
 }

@@ -2,26 +2,24 @@ use anyhow::Result;
 use bincode::{Decode, Encode};
 use next_core::emit_assets;
 use rustc_hash::{FxHashMap, FxHashSet};
+use turbo_frozenmap::FrozenSet;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{
-    FxIndexSet, NonLocalValue, OperationValue, OperationVc, ResolvedVc, State, TryFlatJoinIterExt,
-    TryJoinIterExt, Vc, debug::ValueDebugFormat, trace::TraceRawVcs, turbobail,
+    FxIndexSet, GcRoot, NonLocalValue, OperationValue, OperationVc, ResolvedVc, TransientState,
+    TryFlatJoinIterExt, TryJoinIterExt, Vc, debug::ValueDebugFormat, turbo_tasks, turbobail,
 };
 use turbo_tasks_fs::{FileContent, FileSystemPath};
 use turbopack_core::{
     asset::{Asset, AssetContent},
     output::{ExpandedOutputAssets, OptionOutputAsset, OutputAsset},
-    source_map::GenerateSourceMap,
+    source_map::{GenerateSourceMap, SourceMapType},
     version::OptionVersionedContent,
 };
+use turbopack_nodejs::ecmascript::node::entry::chunk_list_content::EcmascriptBuildNodeChunkListContent;
 
-use crate::aggregate_hmr::{
-    HmrChunkWithContent, HmrChunksWithContent, is_entry_chunk_list_content,
-};
+use crate::aggregate_hmr::{ServerHmrChunkList, ServerHmrChunkLists};
 
-#[derive(
-    Clone, TraceRawVcs, PartialEq, Eq, ValueDebugFormat, Debug, NonLocalValue, Encode, Decode,
-)]
+#[derive(Clone, PartialEq, Eq, ValueDebugFormat, Debug, NonLocalValue, Encode, Decode)]
 struct MapEntry {
     assets_operation: OperationVc<ExpandedOutputAssets>,
     /// Precomputed map for quick access to output asset by filepath
@@ -34,7 +32,7 @@ unsafe impl OperationValue for MapEntry {}
 #[turbo_tasks::value(transparent, operation)]
 struct OptionMapEntry(Option<MapEntry>);
 
-#[derive(Clone, TraceRawVcs, PartialEq, Eq, ValueDebugFormat, Debug, NonLocalValue)]
+#[derive(Clone, PartialEq, Eq, ValueDebugFormat, Debug, NonLocalValue)]
 pub struct PathToOutputOperation(
     /// We need to use an operation for outputs as it's stored for later usage and we want to
     /// reconnect this operation when it's received from the map again.
@@ -45,15 +43,22 @@ pub struct PathToOutputOperation(
     FxHashMap<FileSystemPath, ExpandedOutputAssetsOperationSet>,
 );
 
-#[derive(Clone, Default, TraceRawVcs, PartialEq, Eq, ValueDebugFormat, Debug, NonLocalValue)]
-struct ExpandedOutputAssetsOperationSet(FxIndexSet<OperationVc<ExpandedOutputAssets>>);
+/// The operations that produce the assets at one path.
+#[derive(Clone, Default, PartialEq, Eq, ValueDebugFormat, Debug, NonLocalValue)]
+struct ExpandedOutputAssetsOperationSet(FxIndexSet<GcRoot<ExpandedOutputAssets>>);
 
 // HACK: This is technically incorrect because the map's key contains a `ResolvedVc`...
 unsafe impl OperationValue for PathToOutputOperation {}
 
+/// The pinned assets operation and the compute entry derived from it.
+#[derive(Clone, PartialEq, Eq, ValueDebugFormat, Debug, NonLocalValue, OperationValue)]
+struct ComputeEntry {
+    assets_operation: GcRoot<ExpandedOutputAssets>,
+    compute_entry: GcRoot<OptionMapEntry>,
+}
+
 // A precomputed map for quick access to output asset by filepath
-type OutputOperationToComputeEntry =
-    FxHashMap<OperationVc<ExpandedOutputAssets>, OperationVc<OptionMapEntry>>;
+type OutputOperationToComputeEntry = FxHashMap<OperationVc<ExpandedOutputAssets>, ComputeEntry>;
 
 /// Tracks all the output assets produced in a session. This allows us to compute fine grained
 /// change information which drives HMR sessions.
@@ -66,17 +71,18 @@ pub struct VersionedContentMap {
     // TODO: turn into a bi-directional multimap, ExpandedOutputAssets ->
     // FxIndexSet<FileSystemPath>
 
-    // Because the cell is not serialized, these `State`s -- and the sets of invalidators
-    // registered on them by `State::get` -- start out empty in every new session. A task that
-    // restores clean would therefore serve stale entries forever, since it never re-runs and so
-    // never re-registers its invalidator. Every `#[turbo_tasks::function]` that touches these
+    // Because the cell is not serialized, these `TransientState`s -- and the sets of invalidators
+    // registered on them by `TransientState::get` -- start out empty in every new session. A task
+    // that restores clean would therefore serve stale entries forever, since it never re-runs and
+    // so never re-registers its invalidator. Every `#[turbo_tasks::function]` that touches these
     // must be `session_dependent` so it re-executes once per session and rebuilds that wiring.
+    // `TransientState::get` panics otherwise.
     //
-    // Keep those accesses inside this file. A plain `async fn` helper reading a `State` runs in
-    // its *caller's* task frame, which silently pushes the `session_dependent` obligation onto
-    // every transitive caller.
-    map_path_to_op: State<PathToOutputOperation>,
-    map_op_to_compute_entry: State<OutputOperationToComputeEntry>,
+    // Keep those accesses inside this file. A plain `async fn` helper reading a `TransientState`
+    // runs in its *caller's* task frame, which silently pushes the `session_dependent` obligation
+    // onto every transitive caller.
+    map_path_to_op: TransientState<PathToOutputOperation>,
+    map_op_to_compute_entry: TransientState<OutputOperationToComputeEntry>,
 }
 
 impl VersionedContentMap {
@@ -84,8 +90,8 @@ impl VersionedContentMap {
     // should be a singleton for each project.
     pub fn new() -> ResolvedVc<Self> {
         VersionedContentMap {
-            map_path_to_op: State::new(PathToOutputOperation(FxHashMap::default())),
-            map_op_to_compute_entry: State::new(FxHashMap::default()),
+            map_path_to_op: TransientState::new(PathToOutputOperation(FxHashMap::default())),
+            map_op_to_compute_entry: TransientState::new(FxHashMap::default()),
         }
         .resolved_cell()
     }
@@ -93,11 +99,13 @@ impl VersionedContentMap {
 
 #[turbo_tasks::value_impl]
 impl VersionedContentMap {
-    /// Lists the aggregate-HMR *entry* chunks under `root` with their
-    /// [`VersionedContent`], sorted by path. Only entry-chunk-list content is
-    /// returned (see [`is_entry_chunk_list_content`]). Callers scope which
-    /// entries are included by narrowing `root` (e.g. the aggregate server-HMR
-    /// subscription passes `server/app` to include App Router entries only).
+    /// Lists the aggregate-HMR *entry* chunks under `root` whose path relative to `root` is one of
+    /// `entry_paths`, with their
+    /// [`VersionedContent`](turbopack_core::version::VersionedContent), sorted by path. Only
+    /// Node.js chunk-list content is returned.
+    ///
+    /// Paths are filtered before any asset is read, so a pull only depends on the requested
+    /// entries' assets, not on every server asset written so far.
     ///
     /// `map_path_to_op` is an `FxHashMap`, whose iteration order depends on
     /// bucket layout rather than insertion order, so the same set of paths can
@@ -106,12 +114,13 @@ impl VersionedContentMap {
     /// can shift the internals of the map, making iteration order different
     /// for the same set of paths.
     #[turbo_tasks::function(session_dependent)]
-    pub async fn hmr_chunks_in_path(
+    pub async fn server_hmr_chunks_in_path(
         self: Vc<Self>,
         root: FileSystemPath,
-    ) -> Result<Vc<HmrChunksWithContent>> {
+        entry_paths: FrozenSet<RcStr>,
+    ) -> Result<Vc<ServerHmrChunkLists>> {
         let this = self.await?;
-        // `State::get` returns a lock guard, which can't be held across the
+        // `TransientState::get` returns a lock guard, which can't be held across the
         // awaits below, so snapshot the keys and release it.
         let paths: Vec<FileSystemPath> = {
             let map = &this.map_path_to_op.get().0;
@@ -121,10 +130,10 @@ impl VersionedContentMap {
         let mut chunks = paths
             .into_iter()
             .filter_map(|path| {
-                let rel = root.get_path_to(&path)?;
-                Some((RcStr::from(rel), path))
+                let rel = RcStr::from(root.get_path_to(&path)?);
+                entry_paths.contains(&rel).then_some((rel, path))
             })
-            .map(|(name, path)| async move {
+            .map(async |(name, path)| {
                 // Skip Redirect assets: they're symlinks with no file content,
                 // so versioning them would bail with "not a file".
                 let Some(asset) = *self.get_asset(path).await? else {
@@ -138,18 +147,20 @@ impl VersionedContentMap {
                 // *Important*: only chunk lists are subscribed to. Individual chunks are already
                 // covered by the chunk list that owns them, so including them here
                 // would produce duplicate updates for the same change.
-                if !is_entry_chunk_list_content(content) {
+                let Some(versioned_content) =
+                    ResolvedVc::try_downcast_type::<EcmascriptBuildNodeChunkListContent>(content)
+                else {
                     return Ok(None);
-                }
+                };
 
-                Ok(Some(HmrChunkWithContent {
-                    path: name,
-                    content,
+                Ok(Some(ServerHmrChunkList {
+                    relative_path: name,
+                    versioned_content,
                 }))
             })
             .try_flat_join()
             .await?;
-        chunks.sort_by(|a, b| a.path.cmp(&b.path));
+        chunks.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
         Ok(Vc::cell(chunks))
     }
 
@@ -173,7 +184,22 @@ impl VersionedContentMap {
             client_output_path,
         );
         this.map_op_to_compute_entry.update_conditionally(|map| {
-            map.insert(assets_operation, compute_entry) != Some(compute_entry)
+            if let Some(existing) = map.get(&assets_operation)
+                && *existing.compute_entry == compute_entry
+            {
+                // No-op update.
+                return false;
+            }
+
+            let tt = turbo_tasks();
+            map.insert(
+                assets_operation,
+                ComputeEntry {
+                    assets_operation: GcRoot::pin(tt.clone(), assets_operation),
+                    compute_entry: GcRoot::pin(tt, compute_entry),
+                },
+            );
+            true
         });
         Ok(())
     }
@@ -197,30 +223,31 @@ impl VersionedContentMap {
         self.map_path_to_op.update_conditionally(|map| {
             let mut changed = false;
 
+            let tt = turbo_tasks();
+
             // get current map's keys, subtract keys that don't exist in operation
             let mut stale_assets = map.0.keys().cloned().collect::<FxHashSet<_>>();
 
             for (k, _) in entries.iter().flatten() {
-                let res = map
-                    .0
-                    .entry(k.clone())
-                    .or_default()
-                    .0
-                    .insert(assets_operation);
+                let set = &mut map.0.entry(k.clone()).or_default().0;
+                let inserted = !set.contains(&assets_operation);
+                if inserted {
+                    set.insert(GcRoot::pin(tt.clone(), assets_operation));
+                }
                 stale_assets.remove(k);
-                changed = changed || res;
+                changed = changed || inserted;
             }
 
-            // Make more efficient with reverse map
+            // Make more efficient with reverse map. Removing the entry drops its pin.
             for k in &stale_assets {
-                let res = map
+                let removed = map
                     .0
                     .get_mut(k)
                     // guaranteed
                     .unwrap()
                     .0
                     .swap_remove(&assets_operation);
-                changed = changed || res
+                changed = changed || removed
             }
             changed
         });
@@ -254,6 +281,7 @@ impl VersionedContentMap {
         self: Vc<Self>,
         path: FileSystemPath,
         section: Option<RcStr>,
+        ty: SourceMapType,
     ) -> Result<Vc<FileContent>> {
         let Some(asset) = &*self.get_asset(path.clone()).await? else {
             return Ok(FileContent::NotFound.cell());
@@ -263,9 +291,9 @@ impl VersionedContentMap {
             ResolvedVc::try_sidecast::<Box<dyn GenerateSourceMap>>(*asset)
         {
             Ok(if let Some(section) = section {
-                generate_source_map.by_section(section)
+                generate_source_map.by_section(section, ty)
             } else {
-                generate_source_map.generate_source_map()
+                generate_source_map.generate_source_map(ty)
             })
         } else {
             turbobail!("no source map for path {path}");
@@ -295,12 +323,8 @@ impl VersionedContentMap {
         };
         let keys = keys
             .into_iter()
-            .map(|path| {
-                let root = root.clone();
-                async move { Ok(root.get_path_to(&path).map(RcStr::from)) }
-            })
-            .try_flat_join()
-            .await?;
+            .filter_map(|path| root.get_path_to(&path).map(RcStr::from))
+            .collect();
         Ok(Vc::cell(keys))
     }
 
@@ -308,7 +332,7 @@ impl VersionedContentMap {
     fn raw_get(&self, path: FileSystemPath) -> Vc<OptionMapEntry> {
         let assets = {
             let map = &self.map_path_to_op.get().0;
-            map.get(&path).and_then(|m| m.0.iter().next().copied())
+            map.get(&path).and_then(|m| m.0.first().map(|pin| **pin))
         };
         let Some(assets) = assets else {
             return Vc::cell(None);
@@ -318,7 +342,7 @@ impl VersionedContentMap {
 
         let compute_entry = {
             let map = self.map_op_to_compute_entry.get();
-            map.get(&assets).copied()
+            map.get(&assets).map(|entry| *entry.compute_entry)
         };
         let Some(compute_entry) = compute_entry else {
             return Vc::cell(None);
@@ -337,7 +361,7 @@ async fn get_entries(assets: OperationVc<ExpandedOutputAssets>) -> Result<Vc<Get
     let assets_ref = assets.connect().await?;
     let entries = assets_ref
         .iter()
-        .map(|&asset| async move {
+        .map(async |&asset| {
             let path = asset.path().owned().await?;
             Ok((path, asset))
         })

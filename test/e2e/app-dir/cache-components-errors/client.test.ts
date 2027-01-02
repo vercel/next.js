@@ -1,16 +1,14 @@
 import { isNextDev, nextTestSetup } from 'e2e-utils'
 import { getPrerenderOutput } from './utils'
 
+// TODO(deploy-test-completion): Re-enable this suite in deploy mode.
+// It likely asserts local CLI or runtime output that deploy tests do not expose.
+// @force-gate !deploy
 describe('Cache Components Errors - Client Components', () => {
-  const { next, isTurbopack, isNextStart, skipped } = nextTestSetup({
+  const { next, isTurbopack, isNextStart } = nextTestSetup({
     files: __dirname + '/fixtures/client',
     skipStart: !isNextDev,
-    skipDeployment: true,
   })
-
-  if (skipped) {
-    return
-  }
 
   let cliOutputLength: number
 
@@ -81,7 +79,6 @@ describe('Cache Components Errors - Client Components', () => {
 
           await expect(browser).toDisplayCollapsedRedbox(`
            {
-             "code": "E1440",
              "description": "Next.js encountered uncached data during prerendering.",
              "environmentLabel": "Server",
              "label": "Blocking Route",
@@ -250,7 +247,6 @@ describe('Cache Components Errors - Client Components', () => {
 
           await expect(browser).toDisplayCollapsedRedbox(`
            {
-             "code": "E1433",
              "description": "Next.js encountered URL data useSearchParams() in a Client Component outside of Suspense.",
              "environmentLabel": "Server",
              "label": "Blocking Route",
@@ -317,13 +313,13 @@ describe('Cache Components Errors - Client Components', () => {
                  - [block] Set \`export const instant = false\` to allow a blocking route
 
                Learn more: https://nextjs.org/docs/messages/blocking-prerender-client-hook
-                   at <unknown> (app/client-use-search-params/client.tsx:6:3)
+                   at <unknown> (app/client-use-search-params/client.tsx:6:18)
                    at body (<anonymous>)
                    at html (<anonymous>)
                  4 |
                  5 | export function Client() {
                > 6 |   useSearchParams()
-                   |   ^
+                   |                  ^
                  7 |   return <p>hello world</p>
                  8 | }
                  9 | {
@@ -399,7 +395,6 @@ describe('Cache Components Errors - Client Components', () => {
 
           await expect(browser).toDisplayCollapsedRedbox(`
            {
-             "code": "E1433",
              "description": "Next.js encountered URL data usePathname() in a Client Component outside of Suspense.",
              "environmentLabel": "Server",
              "label": "Blocking Route",
@@ -466,13 +461,13 @@ describe('Cache Components Errors - Client Components', () => {
                  - [block] Set \`export const instant = false\` to allow a blocking route
 
                Learn more: https://nextjs.org/docs/messages/blocking-prerender-client-hook
-                   at <unknown> (app/client-use-pathname/[id]/client.tsx:6:3)
+                   at <unknown> (app/client-use-pathname/[id]/client.tsx:6:14)
                    at body (<anonymous>)
                    at html (<anonymous>)
                  4 |
                  5 | export function Client() {
                > 6 |   usePathname()
-                   |   ^
+                   |              ^
                  7 |   return <p>hello world</p>
                  8 | }
                  9 | {

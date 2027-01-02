@@ -3,21 +3,16 @@ import { getPrerenderOutput } from './utils'
 import type { CacheComponentsErrorsContext } from './shared.util'
 
 export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
-  const { next, isTurbopack, isRspack, isDebugPrerender, prerender, skipped } =
-    ctx
-
-  let cliOutputLength: number
-  beforeEach(() => {
-    cliOutputLength = next.cliOutput.length
-  })
+  const { next, isTurbopack, isDebugPrerender, prerender } = ctx
 
   describe('Sync Dynamic Platform', () => {
+    let cliOutputLength: number
+    beforeEach(() => {
+      cliOutputLength = next.cliOutput.length
+    })
+
     describe('With Fallback - Math.random()', () => {
       const pathname = '/sync-random-with-fallback'
-
-      if (skipped) {
-        return
-      }
 
       if (isNextDev) {
         it('should show a collapsed redbox error', async () => {
@@ -25,7 +20,6 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
 
           await expect(browser).toDisplayCollapsedRedbox(`
            {
-             "code": "E1432",
              "description": "Next.js encountered the unstable value Math.random() while prerendering.",
              "environmentLabel": "Server",
              "label": "Blocking Route",
@@ -60,9 +54,9 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
                This value can change between renders, so it must be either prerendered or computed later.
 
                Ways to fix this:
-                 - [dynamic] Render at request time by adding a dynamic data access (e.g. \`await connection()\`) before this call
+                 - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
                  - [cache] Prerender and cache the value with \`"use cache"\`
-                 - [client] Render the value on the client with \`"use client"\`
+                 - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
                Learn more: https://nextjs.org/docs/messages/blocking-prerender-random
                    at RandomReadingComponent (app/sync-random-with-fallback/page.tsx:37:23)
@@ -87,9 +81,9 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
                This value can change between renders, so it must be either prerendered or computed later.
 
                Ways to fix this:
-                 - [dynamic] Render at request time by adding a dynamic data access (e.g. \`await connection()\`) before this call
+                 - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
                  - [cache] Prerender and cache the value with \`"use cache"\`
-                 - [client] Render the value on the client with \`"use client"\`
+                 - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
                Learn more: https://nextjs.org/docs/messages/blocking-prerender-random
                    at RandomReadingComponent (webpack:///app/sync-random-with-fallback/page.tsx:37:23)
@@ -116,9 +110,9 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
                This value can change between renders, so it must be either prerendered or computed later.
 
                Ways to fix this:
-                 - [dynamic] Render at request time by adding a dynamic data access (e.g. \`await connection()\`) before this call
+                 - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
                  - [cache] Prerender and cache the value with \`"use cache"\`
-                 - [client] Render the value on the client with \`"use client"\`
+                 - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
                Learn more: https://nextjs.org/docs/messages/blocking-prerender-random
                    at a (app/sync-random-with-fallback/page.tsx:37:23)
@@ -142,9 +136,9 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
                This value can change between renders, so it must be either prerendered or computed later.
 
                Ways to fix this:
-                 - [dynamic] Render at request time by adding a dynamic data access (e.g. \`await connection()\`) before this call
+                 - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
                  - [cache] Prerender and cache the value with \`"use cache"\`
-                 - [client] Render the value on the client with \`"use client"\`
+                 - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
                Learn more: https://nextjs.org/docs/messages/blocking-prerender-random
                    at a (<next-dist-dir>)
@@ -163,17 +157,12 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
     describe('Without Fallback - Math.random()', () => {
       const pathname = '/sync-random-without-fallback'
 
-      if (skipped) {
-        return
-      }
-
       if (isNextDev) {
         it('should show a collapsed redbox error', async () => {
           const browser = await next.browser(pathname)
 
           await expect(browser).toDisplayCollapsedRedbox(`
            {
-             "code": "E1432",
              "description": "Next.js encountered the unstable value Math.random() while prerendering.",
              "environmentLabel": "Server",
              "label": "Blocking Route",
@@ -209,9 +198,9 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
                This value can change between renders, so it must be either prerendered or computed later.
 
                Ways to fix this:
-                 - [dynamic] Render at request time by adding a dynamic data access (e.g. \`await connection()\`) before this call
+                 - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
                  - [cache] Prerender and cache the value with \`"use cache"\`
-                 - [client] Render the value on the client with \`"use client"\`
+                 - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
                Learn more: https://nextjs.org/docs/messages/blocking-prerender-random
                    at getRandomNumber (app/sync-random-without-fallback/page.tsx:32:15)
@@ -237,9 +226,9 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
                This value can change between renders, so it must be either prerendered or computed later.
 
                Ways to fix this:
-                 - [dynamic] Render at request time by adding a dynamic data access (e.g. \`await connection()\`) before this call
+                 - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
                  - [cache] Prerender and cache the value with \`"use cache"\`
-                 - [client] Render the value on the client with \`"use client"\`
+                 - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
                Learn more: https://nextjs.org/docs/messages/blocking-prerender-random
                    at getRandomNumber (webpack:///app/sync-random-without-fallback/page.tsx:32:15)
@@ -267,9 +256,9 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
                This value can change between renders, so it must be either prerendered or computed later.
 
                Ways to fix this:
-                 - [dynamic] Render at request time by adding a dynamic data access (e.g. \`await connection()\`) before this call
+                 - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
                  - [cache] Prerender and cache the value with \`"use cache"\`
-                 - [client] Render the value on the client with \`"use client"\`
+                 - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
                Learn more: https://nextjs.org/docs/messages/blocking-prerender-random
                    at a (app/sync-random-without-fallback/page.tsx:32:15)
@@ -293,9 +282,9 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
                This value can change between renders, so it must be either prerendered or computed later.
 
                Ways to fix this:
-                 - [dynamic] Render at request time by adding a dynamic data access (e.g. \`await connection()\`) before this call
+                 - [dynamic] Render at request time by calling \`await io()\` before this read inside a parent \`<Suspense>\` boundary
                  - [cache] Prerender and cache the value with \`"use cache"\`
-                 - [client] Render the value on the client with \`"use client"\`
+                 - [client] Move the read into a Client Component and wrap it in a parent \`<Suspense>\` boundary
 
                Learn more: https://nextjs.org/docs/messages/blocking-prerender-random
                    at a (<next-dist-dir>)
@@ -312,13 +301,20 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
     })
   })
 
-  describe('Sync Dynamic Request', () => {
+  // Keep searchParams with the platform tests to balance Webpack dev shards.
+  const split = isNextDev && !isTurbopack && !ctx.isRspack
+  registerSyncDynamicRequestTests(ctx, split ? 'searchParams' : 'all')
+}
+
+export function registerSyncDynamicRequestTests(
+  ctx: CacheComponentsErrorsContext,
+  group: 'all' | 'searchParams' | 'remaining' = 'remaining'
+) {
+  const { next, isTurbopack, isRspack, isDebugPrerender, prerender } = ctx
+
+  function registerSearchParamsTests() {
     describe('client searchParams', () => {
       const pathname = '/sync-client-search'
-
-      if (skipped) {
-        return
-      }
 
       if (isNextDev) {
         it('should return `undefined` for `searchParams.foo`', async () => {
@@ -334,7 +330,6 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
 
           await expect(browser).toDisplayCollapsedRedbox(`
              {
-               "code": "E394",
                "description": "A searchParam property was accessed directly with \`searchParams.foo\`. \`searchParams\` is a Promise and must be unwrapped with \`React.use()\` before accessing its properties. Learn more: https://nextjs.org/docs/messages/sync-dynamic-apis",
                "environmentLabel": null,
                "label": "Console Error",
@@ -353,10 +348,6 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
 
     describe('server searchParams', () => {
       const pathname = '/sync-server-search'
-
-      if (skipped) {
-        return
-      }
 
       if (isNextDev) {
         it('should return `undefined` for `searchParams.foo`', async () => {
@@ -387,13 +378,23 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
         })
       }
     })
+  }
+
+  describe('Sync Dynamic Request', () => {
+    if (group !== 'remaining') {
+      registerSearchParamsTests()
+    }
+    if (group === 'searchParams') {
+      return
+    }
+
+    let cliOutputLength: number
+    beforeEach(() => {
+      cliOutputLength = next.cliOutput.length
+    })
 
     describe('cookies', () => {
       const pathname = '/sync-cookies'
-
-      if (skipped) {
-        return
-      }
 
       if (isNextDev) {
         it('should show a redbox with a sync access error and a runtime error', async () => {
@@ -569,10 +570,6 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
     })
 
     describe('cookies at runtime', () => {
-      if (skipped) {
-        return
-      }
-
       if (isNextDev) {
         it('should show a redbox with a sync access error and a runtime error', async () => {
           const browser = await next.browser('/sync-cookies-runtime')
@@ -669,10 +666,6 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
     describe('draftMode', () => {
       const pathname = '/sync-draft-mode'
 
-      if (skipped) {
-        return
-      }
-
       if (isNextDev) {
         it('should return `undefined` for `draftMode().isEnabled`', async () => {
           const browser = await next.browser(`${pathname}`)
@@ -722,10 +715,6 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
 
     describe('headers', () => {
       const pathname = '/sync-headers'
-
-      if (skipped) {
-        return
-      }
 
       if (isNextDev) {
         it('should show a redbox with a sync access error and a runtime error', async () => {
@@ -901,10 +890,6 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
     })
 
     describe('headers at runtime', () => {
-      if (skipped) {
-        return
-      }
-
       if (isNextDev) {
         it('should show a redbox with a sync access error and a runtime error', async () => {
           const browser = await next.browser('/sync-headers-runtime')
@@ -1001,10 +986,6 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
     describe('client params', () => {
       const pathname = '/sync-client-params'
 
-      if (skipped) {
-        return
-      }
-
       if (isNextDev) {
         it('should return `undefined` for `params.slug`', async () => {
           const browser = await next.browser(`${pathname}/test`)
@@ -1017,7 +998,6 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
 
           await expect(browser).toDisplayCollapsedRedbox(`
              {
-               "code": "E394",
                "description": "A param property was accessed directly with \`params.slug\`. \`params\` is a Promise and must be unwrapped with \`React.use()\` before accessing its properties. Learn more: https://nextjs.org/docs/messages/sync-dynamic-apis",
                "environmentLabel": null,
                "label": "Console Error",
@@ -1036,10 +1016,6 @@ export function registerSyncDynamicTests(ctx: CacheComponentsErrorsContext) {
 
     describe('server params', () => {
       const pathname = '/sync-server-params'
-
-      if (skipped) {
-        return
-      }
 
       if (isNextDev) {
         it('should return `undefined` for `params.slug`', async () => {

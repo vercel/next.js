@@ -22,7 +22,10 @@ import {
 import { getLayoutOrPageModule } from '../lib/app-dir-module'
 import type { LoaderTree } from '../lib/app-dir-module'
 import { interopDefault } from './interop-default'
-import { parseLoaderTree } from '../../shared/lib/router/utils/parse-loader-tree'
+import {
+  getChildrenParallelRoute,
+  parseLoaderTree,
+} from '../../shared/lib/router/utils/parse-loader-tree'
 import type { AppRenderContext, GetDynamicParamFromSegment } from './app-render'
 import { createComponentStylesAndScripts } from './create-component-styles-and-scripts'
 import { getLayerAssets } from './get-layer-assets'
@@ -47,10 +50,7 @@ import type {
   UseCacheLayoutProps,
   UseCachePageProps,
 } from '../use-cache/use-cache-wrapper'
-import {
-  addSearchParamsIfPageSegment,
-  DEFAULT_SEGMENT_KEY,
-} from '../../shared/lib/segment'
+import { DEFAULT_SEGMENT_KEY } from '../../shared/lib/segment'
 import {
   BOUNDARY_PREFIX,
   BOUNDARY_SUFFIX,
@@ -72,7 +72,7 @@ type CreateComponentTreeProps = {
   missingSlots?: Set<string>
   preloadCallbacks: PreloadCallbacks
   authInterrupts: boolean
-  MetadataOutlet: ComponentType
+  MetadataOutlet: ComponentType<{ tree: LoaderTree }>
   isPrerendering: boolean
   hintTree: PrefetchHints | null
 }
@@ -153,7 +153,7 @@ async function createComponentTreeInternal(
     missingSlots?: Set<string>
     preloadCallbacks: PreloadCallbacks
     authInterrupts: boolean
-    MetadataOutlet: ComponentType | null
+    MetadataOutlet: ComponentType<{ tree: LoaderTree }> | null
     isPrerendering: boolean
     hintTree: PrefetchHints | null
   },
@@ -191,7 +191,7 @@ async function createComponentTreeInternal(
     parseLoaderTree(tree)
 
   const prefetchInliningEnabled = Boolean(experimental.prefetchInlining)
-  const partialPrefetching = ctx.renderOpts.partialPrefetching
+  const partialPrefetching = Boolean(ctx.renderOpts.partialPrefetching)
 
   const {
     layout,
@@ -325,7 +325,6 @@ async function createComponentTreeInternal(
       workStore.dynamicShouldError = true
     } else if (dynamic === 'force-dynamic') {
       workStore.forceDynamic = true
-
       if (isPrerendering) {
         const err = new DynamicServerError(
           `Page with \`dynamic = "force-dynamic"\` won't be rendered statically.`
@@ -368,7 +367,7 @@ async function createComponentTreeInternal(
       case 'prerender-client':
       case 'validation-client':
       case 'unstable-cache':
-      case 'generate-static-params':
+      case 'build-time-generator':
         break
       default:
         workUnitStore satisfies never
@@ -412,7 +411,7 @@ async function createComponentTreeInternal(
       case 'prerender-client':
       case 'validation-client':
       case 'unstable-cache':
-      case 'generate-static-params':
+      case 'build-time-generator':
         break
       default:
         workUnitStore satisfies never
@@ -470,10 +469,7 @@ async function createComponentTreeInternal(
 
   // The segment's identity on the wire.
   const transportSegment = segmentToTransportSegment(
-    addSearchParamsIfPageSegment(
-      segmentParam ? segmentParam.treeSegment : segment,
-      query
-    )
+    segmentParam ? segmentParam.treeSegment : segment
   )
 
   // Create object holding the parent params and current params
@@ -532,12 +528,11 @@ async function createComponentTreeInternal(
   // TODO: Combine this `map` traversal with the loop below that turns the array
   // into an object.
   const parallelRouteMap = await Promise.all(
-    Object.keys(parallelRoutes).map(
-      async (
-        parallelRouteKey
-      ): Promise<[string, React.ReactNode, PartialTransportNode]> => {
+    parallelRoutes.map(
+      async ([parallelRouteKey, parallelRoute]): Promise<
+        [string, React.ReactNode, PartialTransportNode]
+      > => {
         const isChildrenRouteKey = parallelRouteKey === 'children'
-        const parallelRoute = parallelRoutes[parallelRouteKey]
         const childHintTree = hintTree?.slots?.[parallelRouteKey] ?? null
 
         const notFoundComponent = isChildrenRouteKey
@@ -600,7 +595,7 @@ async function createComponentTreeInternal(
             ctx.missingPrefetchHintPolicy,
             partialPrefetching,
             getDynamicParamFromSegment,
-            query,
+            ctx.renderOpts.notFoundParams,
             rootLayoutIncludedAtThisLevelOrAbove
           )
         } else {
@@ -630,9 +625,10 @@ async function createComponentTreeInternal(
               missingSlots,
               preloadCallbacks,
               authInterrupts,
-              // `StreamingMetadataOutlet` is used to conditionally throw. In the case of parallel routes we will have more than one page
-              // but we only want to throw on the first one.
-              MetadataOutlet: isChildrenRouteKey ? MetadataOutlet : null,
+              MetadataOutlet:
+                experimental.parallelRouteMetadata || isChildrenRouteKey
+                  ? MetadataOutlet
+                  : null,
               isPrerendering,
               hintTree: childHintTree,
             },
@@ -740,7 +736,8 @@ async function createComponentTreeInternal(
     prefetchInliningEnabled,
     ctx.missingPrefetchHintPolicy,
     partialPrefetching,
-    !rootLayoutIncluded
+    !rootLayoutIncluded,
+    ctx.renderOpts.notFoundParams
   )
 
   // Convert the parallel route map into an object after all promises have been resolved.
@@ -924,7 +921,7 @@ async function createComponentTreeInternal(
         },
         wrappedPageElement,
         layerAssets,
-        MetadataOutlet ? createElement(MetadataOutlet, null) : null
+        MetadataOutlet ? createElement(MetadataOutlet, { tree }) : null
       ),
       parallelRouteNodes,
       loadingData,
@@ -936,8 +933,8 @@ async function createComponentTreeInternal(
     const SegmentComponent = Component
     const isRootLayoutWithChildrenSlotAndAtLeastOneMoreSlot =
       rootLayoutAtThisLevel &&
-      'children' in parallelRoutes &&
-      Object.keys(parallelRoutes).length > 1
+      getChildrenParallelRoute(parallelRoutes) !== undefined &&
+      parallelRoutes.length > 1
 
     let segmentNode: React.ReactNode
 
@@ -1217,10 +1214,11 @@ function getRootParamsImpl(
   }
 
   const isRootLayout = typeof layout !== 'undefined'
+  const childrenParallelRoute = getChildrenParallelRoute(parallelRoutes)
 
   if (isRootLayout) {
     return currentParams
-  } else if (!parallelRoutes.children) {
+  } else if (!childrenParallelRoute) {
     // This should really be an error but there are bugs in Turbopack that cause
     // the _not-found LoaderTree to not have any layouts. For rootParams sake
     // this is somewhat irrelevant when you are not customizing the 404 page.
@@ -1232,9 +1230,9 @@ function getRootParamsImpl(
       currentParams,
       // We stop looking for root params as soon as we hit the first layout
       // and it is not possible to use parallel route children above the root layout
-      // so every parallelRoutes object that this function can visit will necessarily
-      // have a single `children` prop and no others.
-      parallelRoutes.children,
+      // so every parallelRoutes array that this function can visit will necessarily
+      // have a single `children` entry and no others.
+      childrenParallelRoute,
       getDynamicParamFromSegment
     )
   }

@@ -14,14 +14,14 @@ import { workUnitAsyncStorage } from '../app-render/work-unit-async-storage.exte
 import { getServerModuleMap } from '../app-render/manifests-singleton'
 import { createSnapshot } from '../app-render/async-local-storage'
 import { createRequestStore } from '../async-storage/request-store'
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 import {
   decodeReply,
   decodeReplyFromAsyncIterable,
   createTemporaryReferenceSet,
 } from 'react-server-dom-webpack/server'
 import type { CacheKeyParts } from '../use-cache/use-cache-wrapper'
-/* eslint-enable import/no-extraneous-dependencies */
+/* oxlint-enable import-js/no-extraneous-dependencies */
 
 // Round-trippable view of `encodedArguments: FormData | string` from
 // `generateCacheEntryImpl`. The flattened `encodeFormData()` string used as a
@@ -57,6 +57,7 @@ export type ProbeMessage = {
     httpAgentOptions: NextConfigComplete['httpAgentOptions']
     cacheLifeProfiles: NextConfigComplete['cacheLife']
     useCacheTimeout: number
+    durableUseCacheEntries: boolean
     staticPageGenerationTimeout: number
   }
   timeoutMs: number
@@ -147,7 +148,7 @@ export async function probeUseCache(msg: ProbeMessage): Promise<boolean> {
       )
     }
 
-    const args = decoded[2]
+    const args = decoded[1]
     const workStore: WorkStore = buildProbeWorkStore(msg)
 
     // The outer store is `'request'`-typed and built from the forwarded
@@ -168,7 +169,7 @@ export async function probeUseCache(msg: ProbeMessage): Promise<boolean> {
       isHmrRefresh: msg.request.isHmrRefresh,
       serverComponentsHmrCache: undefined,
       hmrRefreshHash: msg.request.hmrRefreshHash,
-      fallbackParams: null,
+      stagedFallbackParams: null,
     })
 
     await workAsyncStorage.run(workStore, () =>
@@ -202,6 +203,7 @@ function buildProbeWorkStore(msg: ProbeMessage): WorkStore {
     useCacheProbeMode: { timeoutMs: msg.timeoutMs },
     isDraftMode: msg.request.isDraftMode,
     useCacheTimeout: msg.nextConfigSerializable.useCacheTimeout,
+    durableUseCacheEntries: msg.nextConfigSerializable.durableUseCacheEntries,
     staticPageGenerationTimeout:
       msg.nextConfigSerializable.staticPageGenerationTimeout,
     cacheLifeProfiles: msg.nextConfigSerializable.cacheLifeProfiles,
@@ -215,6 +217,7 @@ function buildProbeWorkStore(msg: ProbeMessage): WorkStore {
     refreshTagsByCacheKind: new Map(),
     runInCleanSnapshot: createSnapshot(),
     shouldTrackFetchMetrics: false,
+    clientComponentLoadTracker: undefined,
     reactServerErrorsByDigest: new Map(),
     afterContext,
     cacheComponentsEnabled: true,

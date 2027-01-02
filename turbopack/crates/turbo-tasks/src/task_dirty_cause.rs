@@ -8,7 +8,7 @@ pub enum TaskDirtyCause {
     InitialDirty,
     CellChange {
         value_type: ValueTypeId,
-        keys: SmallVec<[Option<u64>; 2]>,
+        keys: SmallVec<[Option<u32>; 2]>,
     },
     CellRemoved {
         value_type: ValueTypeId,

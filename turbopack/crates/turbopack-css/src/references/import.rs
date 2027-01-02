@@ -25,11 +25,11 @@ use crate::{
 #[derive(PartialEq)]
 pub enum ImportAttributes {
     LightningCss {
-        #[turbo_tasks(trace_ignore)]
+        #[turbo_tasks(unsafe_ignore)]
         layer_name: Option<LayerName<'static>>,
-        #[turbo_tasks(trace_ignore)]
+        #[turbo_tasks(unsafe_ignore)]
         supports: Option<SupportsCondition<'static>>,
-        #[turbo_tasks(trace_ignore)]
+        #[turbo_tasks(unsafe_ignore)]
         media: MediaList<'static>,
     },
 }
@@ -111,7 +111,7 @@ impl ImportAssetReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for ImportAssetReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         let own_attrs = self.attributes.await?.as_reference_import_attributes();
         let import_context = match (&self.import_context, own_attrs.is_empty()) {

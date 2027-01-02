@@ -8,6 +8,7 @@ import escapeRegex from 'escape-string-regexp'
 import assert from 'assert'
 import {
   fetchViaHTTP,
+  fetchViaRawHttp,
   renderViaHTTP,
   waitFor,
   normalizeRegEx,
@@ -36,6 +37,11 @@ async function addDefaultLocaleCookie(browser) {
 }
 
 export function runTests(ctx) {
+  runRoutingTests(ctx)
+  runLocaleTests(ctx)
+}
+
+export function runRoutingTests(ctx) {
   if (ctx.basePath) {
     it('should handle basePath like pathname', async () => {
       const { basePath } = ctx
@@ -2122,7 +2128,7 @@ export function runTests(ctx) {
       })
       expect(res.status).toBe(308)
 
-      const parsed = new URL(res.headers.get('location'))
+      const parsed = new URL(res.headers.get('location'), res.url)
       expect(parsed.pathname).toBe(path)
 
       if (hostname === 'localhost') {
@@ -2158,7 +2164,7 @@ export function runTests(ctx) {
       expect(res.status).toBe(shouldRedirect ? 307 : 200)
 
       if (shouldRedirect) {
-        const parsed = new URL(res.headers.get('location'))
+        const parsed = new URL(res.headers.get('location'), res.url)
         expect(parsed.pathname).toBe(
           `${ctx.basePath}${locale || ''}${pathname || '/somewhere-else'}`
         )
@@ -2357,7 +2363,29 @@ export function runTests(ctx) {
       expect(json.external).toBe(true)
     }
   })
+}
 
+const localeTestGroups = {
+  'link-navigation': runLocaleLinkNavigationTests,
+  'locale-selection': runLocaleSelectionTests,
+  'page-generation': runLocalePageGenerationTests,
+  'fallback-404': runLocaleFallback404Tests,
+  'blocking-fallback-404': runLocaleBlockingFallback404Tests,
+  'page-rendering': runLocalePageRenderingTests,
+}
+
+export function runLocaleTests(ctx, group?: keyof typeof localeTestGroups) {
+  if (group) {
+    localeTestGroups[group](ctx)
+    return
+  }
+
+  for (const register of Object.values(localeTestGroups)) {
+    register(ctx)
+  }
+}
+
+function runLocaleLinkNavigationTests(ctx) {
   it('should navigate with locale prop correctly', async () => {
     const browser = await ctx.browser(`${ctx.basePath}/links?nextLocale=fr`)
     await addDefaultLocaleCookie(browser)
@@ -2800,7 +2828,9 @@ export function runTests(ctx) {
       expect(await browser.elementByCss('#router-pathname').text()).toBe('/')
     }
   })
+}
 
+function runLocaleSelectionTests(ctx) {
   if (!ctx.isDev) {
     it('should handle fallback correctly after generating', async () => {
       const browser = await ctx.browser(
@@ -2826,16 +2856,13 @@ export function runTests(ctx) {
   }
 
   it('should use correct default locale for locale domains', async () => {
-    const res = await fetchViaHTTP(
-      ctx.appPort,
-      `${ctx.basePath || '/'}`,
-      undefined,
-      {
-        headers: {
-          host: 'example.do',
-        },
-      }
-    )
+    // Global fetch derives the Host header from the URL authority and cannot
+    // override it, so locale-domain tests use a raw HTTP request.
+    const res = await fetchViaRawHttp(ctx.appPort, `${ctx.basePath || '/'}`, {
+      headers: {
+        host: 'example.do',
+      },
+    })
 
     expect(res.status).toBe(200)
 
@@ -2849,16 +2876,11 @@ export function runTests(ctx) {
     // expect(JSON.parse($('#router-locales').text())).toEqual(['fr','fr-BE'])
     expect(JSON.parse($('#router-locales').text())).toEqual(locales)
 
-    const res2 = await fetchViaHTTP(
-      ctx.appPort,
-      `${ctx.basePath || '/'}`,
-      undefined,
-      {
-        headers: {
-          host: 'example.com',
-        },
-      }
-    )
+    const res2 = await fetchViaRawHttp(ctx.appPort, `${ctx.basePath || '/'}`, {
+      headers: {
+        host: 'example.com',
+      },
+    })
 
     expect(res2.status).toBe(200)
 
@@ -2874,17 +2896,12 @@ export function runTests(ctx) {
   })
 
   it('should not strip locale prefix for default locale with locale domains', async () => {
-    const res = await fetchViaHTTP(
-      ctx.appPort,
-      `${ctx.basePath}/do`,
-      undefined,
-      {
-        headers: {
-          host: 'example.do',
-        },
-        redirect: 'manual',
-      }
-    )
+    const res = await fetchViaRawHttp(ctx.appPort, `${ctx.basePath}/do`, {
+      headers: {
+        host: 'example.do',
+      },
+      redirect: 'manual',
+    })
 
     expect(res.status).toBe(200)
 
@@ -2892,17 +2909,12 @@ export function runTests(ctx) {
     // expect(result.pathname).toBe('/')
     // expect(result.query).toEqual({})
 
-    const res2 = await fetchViaHTTP(
-      ctx.appPort,
-      `${ctx.basePath}/go`,
-      undefined,
-      {
-        headers: {
-          host: 'example.com',
-        },
-        redirect: 'manual',
-      }
-    )
+    const res2 = await fetchViaRawHttp(ctx.appPort, `${ctx.basePath}/go`, {
+      headers: {
+        host: 'example.com',
+      },
+      redirect: 'manual',
+    })
 
     expect(res2.status).toBe(200)
 
@@ -2965,18 +2977,13 @@ export function runTests(ctx) {
     for (const check of checks) {
       const [domain, locale, location] = check
 
-      const res = await fetchViaHTTP(
-        ctx.appPort,
-        `${ctx.basePath || '/'}`,
-        undefined,
-        {
-          headers: {
-            host: domain,
-            'accept-language': locale,
-          },
-          redirect: 'manual',
-        }
-      )
+      const res = await fetchViaRawHttp(ctx.appPort, `${ctx.basePath || '/'}`, {
+        headers: {
+          host: domain,
+          'accept-language': locale,
+        },
+        redirect: 'manual',
+      })
 
       expect(res.status).toBe(307)
       expect(res.headers.get('location')).toBe(location)
@@ -3007,10 +3014,9 @@ export function runTests(ctx) {
       it.each(domainItems.reduce((prev, cur) => [...prev, ...cur.locales], []))(
         'should handle locale %s',
         async (locale) => {
-          const res = await fetchViaHTTP(
+          const res = await fetchViaRawHttp(
             ctx.appPort,
             `${ctx.basePath || '/'}`,
-            undefined,
             {
               headers: {
                 host: domain,
@@ -3067,17 +3073,12 @@ export function runTests(ctx) {
       { host: 'example.do', locale: 'do' },
       { host: 'example.com', locale: 'go' },
     ]) {
-      const res = await fetchViaHTTP(
-        ctx.appPort,
-        `${ctx.basePath}/gssp`,
-        undefined,
-        {
-          redirect: 'manual',
-          headers: {
-            host,
-          },
-        }
-      )
+      const res = await fetchViaRawHttp(ctx.appPort, `${ctx.basePath}/gssp`, {
+        redirect: 'manual',
+        headers: {
+          host,
+        },
+      })
 
       expect(res.status).toBe(200)
       const html = await res.text()
@@ -3093,7 +3094,9 @@ export function runTests(ctx) {
       expect(JSON.parse($('#router-locales').text())).toEqual(locales)
     }
   })
+}
 
+function runLocalePageGenerationTests(ctx) {
   it('should generate fallbacks with all locales', async () => {
     for (const locale of nonDomainLocales) {
       const html = await renderViaHTTP(
@@ -3246,7 +3249,9 @@ export function runTests(ctx) {
     expect(props.locale).toBe('en')
     expect(await browser.eval('window.beforeNav')).toBe(1)
   })
+}
 
+function runLocaleFallback404Tests(ctx) {
   it('should render 404 for fallback page that returned 404 on client transition', async () => {
     const browser = await ctx.browser(`${ctx.basePath}/en`, {
       retryWaitHydration: true,
@@ -3308,7 +3313,9 @@ export function runTests(ctx) {
     }
     expect(await browser.eval('window.beforeNav')).toBe(1)
   })
+}
 
+function runLocaleBlockingFallback404Tests(ctx) {
   it('should render 404 for blocking fallback page that returned 404 on client transition', async () => {
     const browser = await ctx.browser(`${ctx.basePath}/en`, {
       retryWaitHydration: true,
@@ -3370,7 +3377,9 @@ export function runTests(ctx) {
     }
     expect(await browser.eval('window.beforeNav')).toBe(1)
   })
+}
 
+function runLocalePageRenderingTests(ctx) {
   it('should not remove locale prefix for default locale', async () => {
     const res = await fetchViaHTTP(
       ctx.appPort,
@@ -3487,7 +3496,7 @@ export function runTests(ctx) {
     )
     expect(res.status).toBe(307)
 
-    const parsedUrl = new URL(res.headers.get('location'))
+    const parsedUrl = new URL(res.headers.get('location'), res.url)
     expect(parsedUrl.pathname).toBe(`${ctx.basePath}/nl-NL`)
     expect(Object.fromEntries(parsedUrl.searchParams.entries())).toEqual({})
 
@@ -3504,7 +3513,7 @@ export function runTests(ctx) {
     )
     expect(res2.status).toBe(307)
 
-    const parsedUrl2 = new URL(res2.headers.get('location'))
+    const parsedUrl2 = new URL(res2.headers.get('location'), res2.url)
     expect(parsedUrl2.pathname).toBe(`${ctx.basePath}/en`)
     expect(Object.fromEntries(parsedUrl2.searchParams.entries())).toEqual({
       hello: 'world',

@@ -1,24 +1,34 @@
 import { isNextDev, nextTestSetup } from 'e2e-utils'
-import { retry } from 'next-test-utils'
+import { rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { retry, shouldUseTurbopack } from 'next-test-utils'
+import { parseTraceFile } from '../../../../lib/parse-trace-file'
 
+// These tests send SIGINT/SIGTERM to server.mjs and check that after() finishes.
+// Deploy mode does not launch this custom server or give the test runner control
+// over the deployed process's shutdown.
+// @force-gate !deploy
 describe('after during server shutdown - custom server', () => {
-  const { next, skipped } = nextTestSetup({
+  // Turbopack can flush traces from its compilation event stream during close.
+  // Exercise the shared close-time flush without that second writer.
+  const checkCloseTrace = isNextDev && !shouldUseTurbopack()
+  const { next } = nextTestSetup({
     files: __dirname,
     startCommand: 'node server.mjs',
     serverReadyPattern: /Custom server started/,
     forcedPort: 'random',
     skipStart: true,
-    skipDeployment: true, // the tests use cli logs and a custom server
     env: {
       NODE_ENV: isNextDev ? 'development' : 'production',
       DEBUG: '1',
+      TEST_CHECK_CLOSE_TRACE: checkCloseTrace ? '1' : '0',
     },
   })
-  if (skipped) {
-    return
-  }
+
+  const tracePath = () => join(next.testDir, '.next/dev/trace')
 
   beforeEach(async () => {
+    if (checkCloseTrace) rmSync(tracePath(), { force: true })
     await next.start()
   })
 
@@ -38,6 +48,11 @@ describe('after during server shutdown - custom server', () => {
       })
       await next.stop(signal)
       expect(next.cliOutput).toInclude('[after] finished sleep')
+      if (checkCloseTrace) {
+        expect(
+          parseTraceFile(tracePath()).eventsByName.has('before-custom-close')
+        ).toBe(true)
+      }
     }
   )
 })

@@ -1,4 +1,4 @@
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 declare module 'next/package.json'
 declare module 'next/dist/compiled/postcss-value-parser'
 declare module 'next/dist/compiled/icss-utils'
@@ -206,7 +206,7 @@ declare module 'react-server-dom-webpack/server.edge' {
     reference: T,
     id: string,
     exportName: string | null
-  ): unknown
+  ): T
 
   export function createClientModuleProxy(moduleId: string): unknown
 }
@@ -487,16 +487,8 @@ declare module 'next/dist/compiled/commander' {
   export * from 'commander'
 }
 
-declare module 'next/dist/compiled/node-html-parser' {
-  export * from 'node-html-parser'
-}
-
 declare module 'next/dist/compiled/@mswjs/interceptors/ClientRequest' {
   export * from '@mswjs/interceptors/ClientRequest'
-}
-
-declare module 'next/dist/compiled/jest-worker' {
-  export * from 'jest-worker'
 }
 
 // TODO: Use tsconfig#paths instead
@@ -698,8 +690,8 @@ declare module 'next/dist/compiled/json5' {
   import m from 'json5'
   export = m
 }
-declare module 'next/dist/compiled/jsonwebtoken' {
-  import m from 'jsonwebtoken'
+declare module 'next/dist/compiled/fast-jwt' {
+  import * as m from 'fast-jwt'
   export = m
 }
 declare module 'next/dist/compiled/lodash.curry' {
@@ -742,6 +734,10 @@ declare module 'next/dist/compiled/string-hash' {
   import m from 'string-hash'
   export = m
 }
+declare module 'next/dist/compiled/hash.js/sha256' {
+  import { sha256 } from 'hash.js'
+  export = sha256
+}
 declare module 'next/dist/compiled/ua-parser-js' {
   import m from 'ua-parser-js'
   export = m
@@ -762,10 +758,6 @@ declare module 'next/dist/compiled/tar' {
   export * from 'tar'
 }
 
-declare module 'next/dist/compiled/terser' {
-  import * as m from 'terser'
-  export = m
-}
 declare module 'next/dist/compiled/semver' {
   import m from 'semver'
   export = m
@@ -795,7 +787,6 @@ declare module 'next/dist/compiled/web-vitals' {
   import * as m from 'web-vitals'
   export = m
 }
-declare module 'next/dist/compiled/web-vitals-attribution' {}
 
 declare module 'next/dist/compiled/write-file-atomic' {
   function writeFileAtomicSync(
@@ -876,10 +867,6 @@ declare module 'next/dist/compiled/safe-stable-stringify' {
   export = m
 }
 
-declare module 'next/dist/compiled/css.escape' {
-  export = CSS.escape
-}
-
 declare module 'next/dist/compiled/data-uri-to-buffer' {
   import m from 'data-uri-to-buffer'
   export = m
@@ -909,7 +896,7 @@ declare namespace NodeJS {
 }
 
 declare module 'next/dist/compiled/watchpack' {
-  import { EventEmitter } from 'events'
+  import type { EventEmitter } from 'events'
 
   class Watchpack extends EventEmitter {
     constructor(options?: any)
@@ -969,7 +956,7 @@ declare module 'next/dist/compiled/webpack-sources3' {
 }
 
 declare module 'next/dist/compiled/webpack/webpack' {
-  import { type Compilation, Module } from 'webpack'
+  import type { Compilation, Module } from 'webpack'
 
   export function init(): void
   export let BasicEvaluatedExpression: any

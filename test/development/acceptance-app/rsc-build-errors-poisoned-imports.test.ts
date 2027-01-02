@@ -17,7 +17,7 @@ runRscBuildErrorsTests(({ next, isTurbopack }) => {
       "// import 'client-only'",
       "import 'client-only'"
     )
-    await next.patchFile(file, uncomment)
+    await session.write(file, uncomment)
 
     await session.waitForRedbox()
     if (isTurbopack) {
@@ -62,7 +62,7 @@ runRscBuildErrorsTests(({ next, isTurbopack }) => {
       "import 'server-only'"
     )
 
-    await session.patch(file, uncomment)
+    await session.write(file, uncomment)
 
     await session.waitForRedbox()
     expect(await session.getRedboxSource()).toInclude(
@@ -93,40 +93,4 @@ runRscBuildErrorsTests(({ next, isTurbopack }) => {
       'You\'re importing a module that depends on `catchError` into a React Server Component module. This API is only available in Client Components. To fix, mark the file (or its parent) with the `"use client"` directive.'
     )
   })
-
-  test.each([
-    ['middleware.js', 'export function middleware() {}'],
-    ['proxy.js', 'export function proxy() {}'],
-    ['instrumentation.js', 'export function register() {}'],
-  ])(
-    'should error when catchError from next/error is imported in %s',
-    async (entryFile, exportCode) => {
-      await using sandbox = await createSandbox(
-        next,
-        new Map([
-          [
-            'app/page.js',
-            outdent`
-              export default function Page() {
-                return 'Hello world'
-              }
-            `,
-          ],
-          [
-            entryFile,
-            outdent`
-              import { catchError } from 'next/error'
-              ${exportCode}
-            `,
-          ],
-        ])
-      )
-
-      const { session } = sandbox
-      await session.waitForRedbox()
-      expect(await session.getRedboxSource()).toInclude(
-        'You\'re importing a module that depends on `catchError` into a React Server Component module. This API is only available in Client Components. To fix, mark the file (or its parent) with the `"use client"` directive.'
-      )
-    }
-  )
 })

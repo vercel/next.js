@@ -1,0 +1,4 @@
+interface:
+  display_name: 'Deploy Release Test'
+  short_description: 'Trigger the deploy release test workflow'
+  default_prompt: 'Use $deploy-release-test to validate the latest PR commit package and trigger the test_e2e_deploy_release.yml deployment test workflow.'

@@ -1,3 +1,5 @@
+'use turbopack: no side effects'
+
 // This module is the router's operation interface: one function per
 // user-facing operation, called directly by the corresponding entry points
 // (Link, the public router methods, the history event handlers).
@@ -25,9 +27,9 @@ export {
   navigate,
   push,
   replace,
+  prepare,
   traverse,
   restore,
-  legacyUrgentBFCacheRestore,
   refresh,
   hmrRefresh,
 } from './sequential-router-queue'

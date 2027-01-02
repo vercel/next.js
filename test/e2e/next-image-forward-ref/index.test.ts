@@ -1,7 +1,9 @@
 import { FileRef, nextTestSetup } from 'e2e-utils'
-import { waitFor } from 'next-test-utils'
+import { retry } from 'next-test-utils'
 import path from 'path'
 
+// TODO(deploy-test-completion): Remove this suite from the deploy manifest.
+// It was excluded as a known deploy failure without a documented root cause.
 describe('next-image-forward-ref', () => {
   const appDir = path.join(__dirname, 'app')
 
@@ -17,10 +19,11 @@ describe('next-image-forward-ref', () => {
     expect(
       Number(await browser.elementById('img').getComputedCss('opacity'))
     ).toBeCloseTo(1)
-    browser.elementById('img').click()
-    await waitFor(1000)
-    expect(
-      Number(await browser.elementById('img').getComputedCss('opacity'))
-    ).toBeCloseTo(0)
+    await browser.elementById('img').click()
+    await retry(async () => {
+      expect(
+        Number(await browser.elementById('img').getComputedCss('opacity'))
+      ).toBeCloseTo(0)
+    })
   })
 })

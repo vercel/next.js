@@ -9,35 +9,64 @@ use turbopack_core::{
     code_builder::{Code, CodeBuilder},
     context::AssetContext,
     environment::ChunkLoading,
+    source_map::SourceMapGenerationOptions,
 };
 use turbopack_ecmascript::utils::StringifyJs;
 
 use crate::{RuntimeType, embed_js::embed_static_code};
 
+pub fn chunk_update_listeners_global_name(chunk_loading_global: &str) -> String {
+    format!("{chunk_loading_global}_CHUNK_UPDATE_LISTENERS")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chunk_update_listeners_global_name;
+
+    #[test]
+    fn scopes_chunk_update_listeners_to_chunk_loading_global() {
+        assert_eq!(
+            chunk_update_listeners_global_name("TURBOPACK_APP"),
+            "TURBOPACK_APP_CHUNK_UPDATE_LISTENERS"
+        );
+    }
+}
+
+#[turbo_tasks::value(shared, task_input)]
+#[derive(Debug, Clone, Hash)]
+pub struct BrowserRuntimeOptions {
+    pub include_async_module_runtime: bool,
+    pub support_component_chunks: bool,
+    pub support_module_federation: bool,
+    pub bootstrap_metadata_attribute: Option<RcStr>,
+}
+
 /// Returns the code for the ECMAScript runtime.
 #[turbo_tasks::function]
 pub async fn get_browser_runtime_code(
     asset_context: ResolvedVc<Box<dyn AssetContext>>,
+    source_map_generation_options: SourceMapGenerationOptions,
     chunk_base_path: Vc<Option<RcStr>>,
     asset_suffix: Vc<AssetSuffix>,
     runtime_type: RuntimeType,
     output_root_to_root_path: RcStr,
-    generate_source_map: bool,
     chunk_loading_global: Vc<RcStr>,
     cross_origin: Vc<CrossOrigin>,
     chunk_load_retry: Vc<ChunkLoadRetry>,
-    include_async_module_runtime: bool,
     chunk_loading: Vc<ChunkLoading>,
-    support_component_chunks: bool,
+    options: BrowserRuntimeOptions,
 ) -> Result<Vc<Code>> {
+    let BrowserRuntimeOptions {
+        include_async_module_runtime,
+        support_component_chunks,
+        support_module_federation,
+        bootstrap_metadata_attribute,
+    } = options;
     let asset_context = *asset_context;
     let environment = asset_context.compile_time_info().environment();
 
-    let shared_runtime_utils_code = embed_static_code(
-        asset_context,
-        rcstr!("shared/runtime/runtime-utils.ts"),
-        generate_source_map,
-    );
+    let shared_runtime_utils_code =
+        embed_static_code(asset_context, rcstr!("shared/runtime/runtime-utils.ts"));
 
     let mut runtime_base_code = vec!["browser/runtime/base/runtime-base.ts"];
     match runtime_type {
@@ -85,15 +114,21 @@ pub async fn get_browser_runtime_code(
             panic!("This configuration is not supported in the browser runtime")
         }
     };
+    // Do not rely on the JS minifier to remove the unreferenced loader and its helpers.
+    if support_module_federation && matches!(chunk_loading, ChunkLoading::Dom) {
+        runtime_backend_code.push("browser/runtime/dom/external-script-loader.ts");
+    }
 
-    let mut code: CodeBuilder = CodeBuilder::default();
+    let mut code: CodeBuilder = CodeBuilder::new(false, source_map_generation_options);
     let relative_root_path = output_root_to_root_path;
     let chunk_base_path = chunk_base_path.await?;
-    let chunk_base_path = chunk_base_path.as_ref().map_or_else(|| "", |f| f.as_str());
+    let chunk_base_path = chunk_base_path.as_ref().map_or("", |f| f.as_str());
     let asset_suffix = asset_suffix.await?;
     let chunk_loading_global = chunk_loading_global.await?;
     let cross_origin = *cross_origin.await?;
     let chunk_lists_global = format!("{}_CHUNK_LISTS", chunk_loading_global);
+    let chunk_update_listeners_global =
+        chunk_update_listeners_global_name(chunk_loading_global.as_str());
 
     if *environment
         .runtime_versions()
@@ -122,13 +157,28 @@ pub async fn get_browser_runtime_code(
             var RELATIVE_ROOT_PATH = {};
             var RUNTIME_PUBLIC_PATH = {};
             const SUPPORT_COMPONENT_CHUNKS = {};
+            const SUPPORT_MODULE_FEDERATION = {};
         "#,
         StringifyJs(&chunk_loading_global),
         StringifyJs(chunk_base_path),
         StringifyJs(relative_root_path.as_str()),
         StringifyJs(chunk_base_path),
         support_component_chunks,
+        support_module_federation,
     )?;
+
+    if matches!(runtime_type, RuntimeType::Development) {
+        writedoc!(
+            code,
+            r#"
+                globalThis[{chunk_update_listeners_global}] ||= [];
+                var CHUNK_UPDATE_LISTENERS = {{
+                    push: (registration) => globalThis[{chunk_update_listeners_global}].push(registration),
+                }};
+            "#,
+            chunk_update_listeners_global = StringifyJs(&chunk_update_listeners_global),
+        )?;
+    }
 
     match &*asset_suffix {
         AssetSuffix::None => {
@@ -197,47 +247,45 @@ pub async fn get_browser_runtime_code(
         chunk_load_retry.max_jitter_ms,
     )?;
 
-    code.push_code(&*shared_runtime_utils_code.await?);
+    code.push_code(&*shared_runtime_utils_code.await?)?;
+    if support_module_federation {
+        code.push_code(
+            &*embed_static_code(asset_context, rcstr!("shared/runtime/module-federation.ts"))
+                .await?,
+        )?;
+    }
     if include_async_module_runtime {
+        code.push_code(
+            &*embed_static_code(asset_context, rcstr!("shared/runtime/async-module.ts")).await?,
+        )?;
+    }
+    for runtime_code in runtime_base_code {
+        code.push_code(&*embed_static_code(asset_context, runtime_code.into()).await?)?;
+    }
+    if support_module_federation {
         code.push_code(
             &*embed_static_code(
                 asset_context,
-                rcstr!("shared/runtime/async-module.ts"),
-                generate_source_map,
+                rcstr!("browser/runtime/base/module-federation.ts"),
             )
             .await?,
-        );
-    }
-    for runtime_code in runtime_base_code {
-        code.push_code(
-            &*embed_static_code(asset_context, runtime_code.into(), generate_source_map).await?,
-        );
+        )?;
     }
 
     if *environment.supports_commonjs_externals().await? {
         code.push_code(
-            &*embed_static_code(
-                asset_context,
-                rcstr!("shared-node/base-externals-utils.ts"),
-                generate_source_map,
-            )
-            .await?,
-        );
+            &*embed_static_code(asset_context, rcstr!("shared-node/base-externals-utils.ts"))
+                .await?,
+        )?;
     }
     if *environment.node_externals().await? {
         code.push_code(
-            &*embed_static_code(
-                asset_context,
-                rcstr!("shared-node/node-externals-utils.ts"),
-                generate_source_map,
-            )
-            .await?,
-        );
+            &*embed_static_code(asset_context, rcstr!("shared-node/node-externals-utils.ts"))
+                .await?,
+        )?;
     }
     for backend_code in runtime_backend_code {
-        code.push_code(
-            &*embed_static_code(asset_context, backend_code.into(), generate_source_map).await?,
-        );
+        code.push_code(&*embed_static_code(asset_context, backend_code.into()).await?)?;
     }
 
     // Registering chunks/chunk lists depends on the BACKEND variable set by the specific
@@ -262,6 +310,22 @@ pub async fn get_browser_runtime_code(
             chunk_lists_global = StringifyJs(&chunk_lists_global),
         )?;
     }
+    if matches!(chunk_loading, ChunkLoading::Dom)
+        && let Some(attribute) = &bootstrap_metadata_attribute
+    {
+        code.push_code(
+            &*embed_static_code(
+                asset_context,
+                rcstr!("browser/runtime/dom/bootstrap-metadata.ts"),
+            )
+            .await?,
+        )?;
+        writedoc!(
+            code,
+            "registerBootstrapMetadata({}, registerChunk);",
+            StringifyJs(attribute),
+        )?;
+    }
     writedoc!(
         code,
         r#"
@@ -273,13 +337,9 @@ pub async fn get_browser_runtime_code(
 }
 
 /// Returns the code for the ECMAScript worker entrypoint bootstrap.
-pub fn get_worker_runtime_code(
-    asset_context: Vc<Box<dyn AssetContext>>,
-    generate_source_map: bool,
-) -> Result<Vc<Code>> {
+pub fn get_worker_runtime_code(asset_context: Vc<Box<dyn AssetContext>>) -> Result<Vc<Code>> {
     Ok(embed_static_code(
         asset_context,
         rcstr!("browser/runtime/base/worker-entrypoint.ts"),
-        generate_source_map,
     ))
 }

@@ -11,7 +11,8 @@
  *
  */
 
-import React, { useContext } from 'react'
+import type React from 'react'
+import { Component, useContext } from 'react'
 import { useUntrackedPathname } from '../navigation-untracked'
 import {
   HTTPAccessErrorStatus,
@@ -30,8 +31,7 @@ interface HTTPAccessFallbackBoundaryProps {
   missingSlots?: Set<string>
 }
 
-interface HTTPAccessFallbackErrorBoundaryProps
-  extends HTTPAccessFallbackBoundaryProps {
+interface HTTPAccessFallbackErrorBoundaryProps extends HTTPAccessFallbackBoundaryProps {
   pathname: string | null
   missingSlots?: Set<string>
 }
@@ -41,7 +41,7 @@ interface HTTPAccessBoundaryState {
   previousPathname: string | null
 }
 
-class HTTPAccessFallbackErrorBoundary extends React.Component<
+class HTTPAccessFallbackErrorBoundary extends Component<
   HTTPAccessFallbackErrorBoundaryProps,
   HTTPAccessBoundaryState
 > {

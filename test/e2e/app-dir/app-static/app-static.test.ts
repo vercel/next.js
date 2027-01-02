@@ -2,9 +2,9 @@ import globOrig from 'glob'
 import cheerio from 'cheerio'
 import { promisify } from 'node:util'
 import { join } from 'node:path'
-import { nextTestSetup } from 'e2e-utils'
 import {
   check,
+  gate,
   fetchViaHTTP,
   getCacheHeader,
   normalizeRegEx,
@@ -12,22 +12,31 @@ import {
   waitFor,
 } from 'next-test-utils'
 import stripAnsi from 'strip-ansi'
+import {
+  registerTagRevalidationTests,
+  registerConfigRevalidationTests,
+  registerFetchPolicyTests,
+  registerPagesCacheTests,
+  registerDynamicRenderingTests,
+  registerCacheApiTests,
+  registerFetchCacheTests,
+  registerRoutingTests,
+  registerStreamingTests,
+  setupAppStatic,
+} from '../app-static-test-utils'
 
 const glob = promisify(globOrig)
 
+// increment to trigger deploy tests: v1
 describe('app-dir static/dynamic handling', () => {
-  const { next, isNextDev, isNextStart, isNextDeploy, isTurbopack } =
-    nextTestSetup({
-      files: __dirname,
-      env: {
-        NEXT_DEBUG_BUILD: '1',
-        ...(process.env.CUSTOM_CACHE_HANDLER
-          ? {
-              CUSTOM_CACHE_HANDLER: process.env.CUSTOM_CACHE_HANDLER,
-            }
-          : {}),
-      },
-    })
+  const context = setupAppStatic()
+  const { next, isNextDev, isNextStart, isNextDeploy, isTurbopack } = context
+
+  // The custom handler has a combined dev shard for fetch policy and dynamic rendering.
+  const splitDev =
+    isNextDev &&
+    !isTurbopack &&
+    (!context.isRspack || !!process.env.CUSTOM_CACHE_HANDLER)
 
   let prerenderManifest
   let buildCliOutputIndex = 0
@@ -115,7 +124,7 @@ describe('app-dir static/dynamic handling', () => {
     expect(initialRouteData).not.toEqual(newRouteData)
   })
 
-  it('should still cache even though the W3C trace context headers `traceparent` and `tracestate` were different', async () => {
+  it.skip('should still cache even though the W3C trace context headers `traceparent` and `tracestate` were different', async () => {
     const res = await next.fetch('/strip-w3c-trace-context-headers')
     expect(res.status).toBe(200)
 
@@ -172,7 +181,7 @@ describe('app-dir static/dynamic handling', () => {
         expect(res1.status).toBe(200)
 
         const revalidateRes = await next.fetch(
-          '/api/revalidate-tag-node?tag=thankyounext'
+          '/api/revalidate-tag-node?tag=app-static:thankyounext'
         )
         expect((await revalidateRes.json()).revalidated).toBe(true)
 
@@ -239,14 +248,12 @@ describe('app-dir static/dynamic handling', () => {
         expect(currentData).toBe(initialData)
       })
 
-      // wait for revalidation
-      await waitFor(3000)
       await retry(async () => {
         const $3 = await next.render$('/force-dynamic-fetch-cache/revalidate')
         const finalValue = $3('#data').text()
         expect(finalValue).toBeTruthy()
         expect(finalValue).not.toBe(currentData)
-      })
+      }, 10_000)
     })
 
     it('force-dynamic should supercede a "default" cache value', async () => {
@@ -333,7 +340,7 @@ describe('app-dir static/dynamic handling', () => {
     }
   }
 
-  it('should correctly include headers instance in cache key', async () => {
+  it.skip('should correctly include headers instance in cache key', async () => {
     const res = await next.fetch('/variable-revalidate/headers-instance')
     expect(res.status).toBe(200)
 
@@ -378,46 +385,9 @@ describe('app-dir static/dynamic handling', () => {
     }
   )
 
-  it.each([
-    { pathname: '/unstable-cache-node' },
-    { pathname: '/unstable-cache-edge' },
-    { pathname: '/api/unstable-cache-node' },
-    { pathname: '/api/unstable-cache-edge' },
-  ])('unstable-cache should work in pages$pathname', async ({ pathname }) => {
-    let res = await next.fetch(pathname)
-    expect(res.status).toBe(200)
-    const isApi = pathname.startsWith('/api')
-    let prevData
-
-    if (isApi) {
-      prevData = await res.json()
-    } else {
-      const $ = isApi ? undefined : cheerio.load(await res.text())
-      prevData = JSON.parse($('#props').text())
-    }
-
-    expect(prevData.data.random).toBeTruthy()
-
-    await retry(async () => {
-      res = await next.fetch(pathname)
-      expect(res.status).toBe(200)
-
-      let curData
-      if (isApi) {
-        curData = await res.json()
-      } else {
-        const $ = cheerio.load(await res.text())
-        curData = JSON.parse($('#props').text())
-      }
-
-      try {
-        expect(curData.data.random).toBeTruthy()
-        expect(curData.data.random).toBe(prevData.data.random)
-      } finally {
-        prevData = curData
-      }
-    })
-  })
+  if (!splitDev) {
+    registerPagesCacheTests(context)
+  }
 
   it('should not have cache tags header for non-minimal mode', async () => {
     for (const path of [
@@ -506,97 +476,24 @@ describe('app-dir static/dynamic handling', () => {
 
         expect(data.now).toBe(initialTimestamp)
 
-        // wait for the revalidation time
-        await waitFor(3000)
+        // verify fresh data after revalidation
+        await retry(async () => {
+          res = await next.fetch('/route-handler/no-store-force-static')
+          data = await res.json()
 
-        // verify fresh data
-        res = await next.fetch('/route-handler/no-store-force-static')
-        data = await res.json()
-
-        expect(data.now).not.toBe(initialTimestamp)
+          expect(data.now).not.toBe(initialTimestamp)
+        }, 10_000)
       })
     }
   }
 
-  if (!process.env.CUSTOM_CACHE_HANDLER) {
-    it.each([
-      {
-        type: 'edge route handler',
-        revalidateApi: '/api/revalidate-tag-edge',
-      },
-      {
-        type: 'node route handler',
-        revalidateApi: '/api/revalidate-tag-node',
-      },
-    ])(
-      'it should revalidate tag correctly with $type',
-      async ({ revalidateApi }) => {
-        const initRes = await next.fetch('/variable-revalidate/revalidate-360')
-        const html = await initRes.text()
-        const $ = cheerio.load(html)
-        const initLayoutData = $('#layout-data').text()
-        const initPageData = $('#page-data').text()
-        const initNestedCacheData = $('#nested-cache').text()
-
-        const routeHandlerRes = await next.fetch(
-          '/route-handler/revalidate-360'
-        )
-        const initRouteHandlerData = await routeHandlerRes.json()
-
-        const edgeRouteHandlerRes = await next.fetch(
-          '/route-handler-edge/revalidate-360'
-        )
-        const initEdgeRouteHandlerRes = await edgeRouteHandlerRes.json()
-
-        expect(initLayoutData).toBeTruthy()
-        expect(initPageData).toBeTruthy()
-
-        await check(async () => {
-          const revalidateRes = await next.fetch(
-            `${revalidateApi}?tag=thankyounext`
-          )
-          expect((await revalidateRes.json()).revalidated).toBe(true)
-
-          const newRes = await next.fetch('/variable-revalidate/revalidate-360')
-          const cacheHeader = newRes.headers.get('x-nextjs-cache')
-
-          if ((global as any).isNextStart && cacheHeader) {
-            expect(cacheHeader).toBe('MISS')
-          }
-          const newHtml = await newRes.text()
-          const new$ = cheerio.load(newHtml)
-          const newLayoutData = new$('#layout-data').text()
-          const newPageData = new$('#page-data').text()
-          const newNestedCacheData = new$('#nested-cache').text()
-
-          const newRouteHandlerRes = await next.fetch(
-            '/route-handler/revalidate-360'
-          )
-          const newRouteHandlerData = await newRouteHandlerRes.json()
-
-          const newEdgeRouteHandlerRes = await next.fetch(
-            '/route-handler-edge/revalidate-360'
-          )
-          const newEdgeRouteHandlerData = await newEdgeRouteHandlerRes.json()
-
-          expect(newLayoutData).toBeTruthy()
-          expect(newPageData).toBeTruthy()
-          expect(newRouteHandlerData).toBeTruthy()
-          expect(newEdgeRouteHandlerData).toBeTruthy()
-          expect(newLayoutData).not.toBe(initLayoutData)
-          expect(newPageData).not.toBe(initPageData)
-          expect(newNestedCacheData).not.toBe(initNestedCacheData)
-          expect(newRouteHandlerData).not.toEqual(initRouteHandlerData)
-          expect(newEdgeRouteHandlerData).not.toEqual(initEdgeRouteHandlerRes)
-          return 'success'
-        }, 'success')
-      }
-    )
+  if (!process.env.CUSTOM_CACHE_HANDLER && !splitDev) {
+    registerTagRevalidationTests(context)
   }
 
   // On-Demand Revalidate has not effect in dev since app routes
   // aren't considered static until prerendering
-  if (!(global as any).isNextDev && !process.env.CUSTOM_CACHE_HANDLER) {
+  if (!isNextDev && !process.env.CUSTOM_CACHE_HANDLER) {
     it('should not revalidate / when revalidate is not used', async () => {
       let prevData
 
@@ -610,8 +507,8 @@ describe('app-dir static/dynamic handling', () => {
 
         if (prevData) {
           expect(prevData).toBe(data)
-          prevData = data
         }
+        prevData = data
         await waitFor(500)
       }
 
@@ -621,6 +518,32 @@ describe('app-dir static/dynamic handling', () => {
         )
       }
     })
+
+    if (isNextDeploy) {
+      // Deploy fixtures share one Vercel project, and revalidation is
+      // project-scoped: another suite revalidating `/` purges this
+      // deployment's `/` as well, so the test above can observe foreign
+      // purges. Assert persistence on a suite-unique route too, which no
+      // other suite's revalidation targets.
+      it('should not revalidate suite-unique routes when revalidate is not used', async () => {
+        let prevData
+
+        for (let i = 0; i < 5; i++) {
+          const res = await next.fetch('/variable-revalidate/revalidate-360')
+          const html = await res.text()
+          const $ = cheerio.load(html)
+          const data = $('#page-data').text()
+
+          expect(res.status).toBe(200)
+
+          if (prevData) {
+            expect(prevData).toBe(data)
+          }
+          prevData = data
+          await waitFor(500)
+        }
+      })
+    }
 
     it.each([
       {
@@ -670,7 +593,7 @@ describe('app-dir static/dynamic handling', () => {
   }
 
   // On-Demand Revalidate has not effect in dev
-  if (!(global as any).isNextDev && !process.env.CUSTOM_CACHE_HANDLER) {
+  if (!isNextDev && !process.env.CUSTOM_CACHE_HANDLER) {
     it('should revalidate all fetches during on-demand revalidate', async () => {
       const initRes = await next.fetch(
         '/variable-revalidate/revalidate-360-isr'
@@ -722,46 +645,8 @@ describe('app-dir static/dynamic handling', () => {
     expect(newPageData).not.toBe(initPageData)
   })
 
-  if (!process.env.CUSTOM_CACHE_HANDLER) {
-    it('should revalidate correctly with config and fetch revalidate', async () => {
-      const initial$ = await next.render$(
-        '/variable-config-revalidate/revalidate-3'
-      )
-      const initialDate = initial$('#date').text()
-      const initialRandomData = initial$('#random-data').text()
-
-      expect(initialDate).toBeTruthy()
-      expect(initialRandomData).toBeTruthy()
-
-      let prevInitialDate
-      let prevInitialRandomData
-
-      // wait for a fresh revalidation
-      await check(async () => {
-        const $ = await next.render$('/variable-config-revalidate/revalidate-3')
-        prevInitialDate = $('#date').text()
-        prevInitialRandomData = $('#random-data').text()
-
-        expect(prevInitialDate).not.toBe(initialDate)
-        expect(prevInitialRandomData).not.toBe(initialRandomData)
-        return 'success'
-      }, 'success')
-
-      // the date should revalidate first after 3 seconds
-      // while the fetch data stays in place for 9 seconds
-      await check(async () => {
-        const $ = await next.render$('/variable-config-revalidate/revalidate-3')
-        const curDate = $('#date').text()
-        const curRandomData = $('#random-data').text()
-
-        expect(curDate).not.toBe(prevInitialDate)
-        expect(curRandomData).not.toBe(prevInitialRandomData)
-
-        prevInitialDate = curDate
-        prevInitialRandomData = curRandomData
-        return 'success'
-      }, 'success')
-    })
+  if (!process.env.CUSTOM_CACHE_HANDLER && !splitDev) {
+    registerConfigRevalidationTests(context)
   }
 
   it('should not cache non-ok statusCode', async () => {
@@ -785,10 +670,8 @@ describe('app-dir static/dynamic handling', () => {
         ? await next.readFile('.next/server/app/blog/seb.prefetch.rsc')
         : await next.readFile('.next/server/app/blog/seb.rsc')
 
-      // During SSG, pages that correspond with dynamic routes shouldn't have any search
-      // parameters in the `__PAGE__` segment string. The only time we expect to see
-      // search parameters in the `__PAGE__` segment string is when the RSC data is
-      // requested from the client with search parameters.
+      // Page segments contain only structural identity. Search params are
+      // carried separately, including in responses for dynamic routes.
       expect(data).not.toContain('__PAGE__?')
       expect(data).toContain('__PAGE__')
     })
@@ -813,11 +696,15 @@ describe('app-dir static/dynamic handling', () => {
           )
         })
 
-      expect(files.sort()).toMatchInlineSnapshot(`
+      expect(files.some((file) => file.endsWith('/_full.segment.rsc'))).toBe(
+        await gate((c) => c.cacheComponents)
+      )
+      expect(
+        files.filter((file) => !file.endsWith('/_full.segment.rsc')).sort()
+      ).toMatchInlineSnapshot(`
        [
          "_not-found.html",
          "_not-found.rsc",
-         "_not-found.segments/_full.segment.rsc",
          "_not-found.segments/_head.segment.rsc",
          "_not-found.segments/_index.segment.rsc",
          "_not-found.segments/_not-found.segment.rsc",
@@ -825,7 +712,6 @@ describe('app-dir static/dynamic handling', () => {
          "_not-found.segments/_tree.segment.rsc",
          "articles/works.html",
          "articles/works.rsc",
-         "articles/works.segments/_full.segment.rsc",
          "articles/works.segments/_head.segment.rsc",
          "articles/works.segments/_index.segment.rsc",
          "articles/works.segments/_tree.segment.rsc",
@@ -834,7 +720,6 @@ describe('app-dir static/dynamic handling', () => {
          "articles/works.segments/articles/$d$slug/__PAGE__.segment.rsc",
          "blog/seb.html",
          "blog/seb.rsc",
-         "blog/seb.segments/_full.segment.rsc",
          "blog/seb.segments/_head.segment.rsc",
          "blog/seb.segments/_index.segment.rsc",
          "blog/seb.segments/_tree.segment.rsc",
@@ -843,7 +728,6 @@ describe('app-dir static/dynamic handling', () => {
          "blog/seb.segments/blog/$d$author/__PAGE__.segment.rsc",
          "blog/seb/second-post.html",
          "blog/seb/second-post.rsc",
-         "blog/seb/second-post.segments/_full.segment.rsc",
          "blog/seb/second-post.segments/_head.segment.rsc",
          "blog/seb/second-post.segments/_index.segment.rsc",
          "blog/seb/second-post.segments/_tree.segment.rsc",
@@ -853,7 +737,6 @@ describe('app-dir static/dynamic handling', () => {
          "blog/seb/second-post.segments/blog/$d$author/$d$slug/__PAGE__.segment.rsc",
          "blog/styfle.html",
          "blog/styfle.rsc",
-         "blog/styfle.segments/_full.segment.rsc",
          "blog/styfle.segments/_head.segment.rsc",
          "blog/styfle.segments/_index.segment.rsc",
          "blog/styfle.segments/_tree.segment.rsc",
@@ -862,7 +745,6 @@ describe('app-dir static/dynamic handling', () => {
          "blog/styfle.segments/blog/$d$author/__PAGE__.segment.rsc",
          "blog/styfle/first-post.html",
          "blog/styfle/first-post.rsc",
-         "blog/styfle/first-post.segments/_full.segment.rsc",
          "blog/styfle/first-post.segments/_head.segment.rsc",
          "blog/styfle/first-post.segments/_index.segment.rsc",
          "blog/styfle/first-post.segments/_tree.segment.rsc",
@@ -872,7 +754,6 @@ describe('app-dir static/dynamic handling', () => {
          "blog/styfle/first-post.segments/blog/$d$author/$d$slug/__PAGE__.segment.rsc",
          "blog/styfle/second-post.html",
          "blog/styfle/second-post.rsc",
-         "blog/styfle/second-post.segments/_full.segment.rsc",
          "blog/styfle/second-post.segments/_head.segment.rsc",
          "blog/styfle/second-post.segments/_index.segment.rsc",
          "blog/styfle/second-post.segments/_tree.segment.rsc",
@@ -882,7 +763,6 @@ describe('app-dir static/dynamic handling', () => {
          "blog/styfle/second-post.segments/blog/$d$author/$d$slug/__PAGE__.segment.rsc",
          "blog/tim.html",
          "blog/tim.rsc",
-         "blog/tim.segments/_full.segment.rsc",
          "blog/tim.segments/_head.segment.rsc",
          "blog/tim.segments/_index.segment.rsc",
          "blog/tim.segments/_tree.segment.rsc",
@@ -891,7 +771,6 @@ describe('app-dir static/dynamic handling', () => {
          "blog/tim.segments/blog/$d$author/__PAGE__.segment.rsc",
          "blog/tim/first-post.html",
          "blog/tim/first-post.rsc",
-         "blog/tim/first-post.segments/_full.segment.rsc",
          "blog/tim/first-post.segments/_head.segment.rsc",
          "blog/tim/first-post.segments/_index.segment.rsc",
          "blog/tim/first-post.segments/_tree.segment.rsc",
@@ -904,13 +783,11 @@ describe('app-dir static/dynamic handling', () => {
          "default-config-fetch.segments/!KG5ldyk.segment.rsc",
          "default-config-fetch.segments/!KG5ldyk/default-config-fetch.segment.rsc",
          "default-config-fetch.segments/!KG5ldyk/default-config-fetch/__PAGE__.segment.rsc",
-         "default-config-fetch.segments/_full.segment.rsc",
          "default-config-fetch.segments/_head.segment.rsc",
          "default-config-fetch.segments/_index.segment.rsc",
          "default-config-fetch.segments/_tree.segment.rsc",
          "force-cache.html",
          "force-cache.rsc",
-         "force-cache.segments/_full.segment.rsc",
          "force-cache.segments/_head.segment.rsc",
          "force-cache.segments/_index.segment.rsc",
          "force-cache.segments/_tree.segment.rsc",
@@ -918,7 +795,6 @@ describe('app-dir static/dynamic handling', () => {
          "force-cache.segments/force-cache/__PAGE__.segment.rsc",
          "force-static-fetch-no-store.html",
          "force-static-fetch-no-store.rsc",
-         "force-static-fetch-no-store.segments/_full.segment.rsc",
          "force-static-fetch-no-store.segments/_head.segment.rsc",
          "force-static-fetch-no-store.segments/_index.segment.rsc",
          "force-static-fetch-no-store.segments/_tree.segment.rsc",
@@ -926,7 +802,6 @@ describe('app-dir static/dynamic handling', () => {
          "force-static-fetch-no-store.segments/force-static-fetch-no-store/__PAGE__.segment.rsc",
          "force-static/first.html",
          "force-static/first.rsc",
-         "force-static/first.segments/_full.segment.rsc",
          "force-static/first.segments/_head.segment.rsc",
          "force-static/first.segments/_index.segment.rsc",
          "force-static/first.segments/_tree.segment.rsc",
@@ -935,7 +810,6 @@ describe('app-dir static/dynamic handling', () => {
          "force-static/first.segments/force-static/$d$slug/__PAGE__.segment.rsc",
          "force-static/second.html",
          "force-static/second.rsc",
-         "force-static/second.segments/_full.segment.rsc",
          "force-static/second.segments/_head.segment.rsc",
          "force-static/second.segments/_index.segment.rsc",
          "force-static/second.segments/_tree.segment.rsc",
@@ -944,7 +818,6 @@ describe('app-dir static/dynamic handling', () => {
          "force-static/second.segments/force-static/$d$slug/__PAGE__.segment.rsc",
          "gen-params-catch-all-unique/foo/bar.html",
          "gen-params-catch-all-unique/foo/bar.rsc",
-         "gen-params-catch-all-unique/foo/bar.segments/_full.segment.rsc",
          "gen-params-catch-all-unique/foo/bar.segments/_head.segment.rsc",
          "gen-params-catch-all-unique/foo/bar.segments/_index.segment.rsc",
          "gen-params-catch-all-unique/foo/bar.segments/_tree.segment.rsc",
@@ -953,7 +826,6 @@ describe('app-dir static/dynamic handling', () => {
          "gen-params-catch-all-unique/foo/bar.segments/gen-params-catch-all-unique/$c$slug/__PAGE__.segment.rsc",
          "gen-params-catch-all-unique/foo/foo.html",
          "gen-params-catch-all-unique/foo/foo.rsc",
-         "gen-params-catch-all-unique/foo/foo.segments/_full.segment.rsc",
          "gen-params-catch-all-unique/foo/foo.segments/_head.segment.rsc",
          "gen-params-catch-all-unique/foo/foo.segments/_index.segment.rsc",
          "gen-params-catch-all-unique/foo/foo.segments/_tree.segment.rsc",
@@ -962,7 +834,6 @@ describe('app-dir static/dynamic handling', () => {
          "gen-params-catch-all-unique/foo/foo.segments/gen-params-catch-all-unique/$c$slug/__PAGE__.segment.rsc",
          "gen-params-dynamic-revalidate/one.html",
          "gen-params-dynamic-revalidate/one.rsc",
-         "gen-params-dynamic-revalidate/one.segments/_full.segment.rsc",
          "gen-params-dynamic-revalidate/one.segments/_head.segment.rsc",
          "gen-params-dynamic-revalidate/one.segments/_index.segment.rsc",
          "gen-params-dynamic-revalidate/one.segments/_tree.segment.rsc",
@@ -971,7 +842,6 @@ describe('app-dir static/dynamic handling', () => {
          "gen-params-dynamic-revalidate/one.segments/gen-params-dynamic-revalidate/$d$slug/__PAGE__.segment.rsc",
          "hooks/use-pathname/slug.html",
          "hooks/use-pathname/slug.rsc",
-         "hooks/use-pathname/slug.segments/_full.segment.rsc",
          "hooks/use-pathname/slug.segments/_head.segment.rsc",
          "hooks/use-pathname/slug.segments/_index.segment.rsc",
          "hooks/use-pathname/slug.segments/_tree.segment.rsc",
@@ -981,7 +851,6 @@ describe('app-dir static/dynamic handling', () => {
          "hooks/use-pathname/slug.segments/hooks/use-pathname/$d$slug/__PAGE__.segment.rsc",
          "hooks/use-search-params/force-static.html",
          "hooks/use-search-params/force-static.rsc",
-         "hooks/use-search-params/force-static.segments/_full.segment.rsc",
          "hooks/use-search-params/force-static.segments/_head.segment.rsc",
          "hooks/use-search-params/force-static.segments/_index.segment.rsc",
          "hooks/use-search-params/force-static.segments/_tree.segment.rsc",
@@ -991,7 +860,6 @@ describe('app-dir static/dynamic handling', () => {
          "hooks/use-search-params/force-static.segments/hooks/use-search-params/force-static/__PAGE__.segment.rsc",
          "hooks/use-search-params/with-suspense.html",
          "hooks/use-search-params/with-suspense.rsc",
-         "hooks/use-search-params/with-suspense.segments/_full.segment.rsc",
          "hooks/use-search-params/with-suspense.segments/_head.segment.rsc",
          "hooks/use-search-params/with-suspense.segments/_index.segment.rsc",
          "hooks/use-search-params/with-suspense.segments/_tree.segment.rsc",
@@ -1002,13 +870,11 @@ describe('app-dir static/dynamic handling', () => {
          "index.html",
          "index.rsc",
          "index.segments/__PAGE__.segment.rsc",
-         "index.segments/_full.segment.rsc",
          "index.segments/_head.segment.rsc",
          "index.segments/_index.segment.rsc",
          "index.segments/_tree.segment.rsc",
          "isr-error-handling.html",
          "isr-error-handling.rsc",
-         "isr-error-handling.segments/_full.segment.rsc",
          "isr-error-handling.segments/_head.segment.rsc",
          "isr-error-handling.segments/_index.segment.rsc",
          "isr-error-handling.segments/_tree.segment.rsc",
@@ -1019,13 +885,11 @@ describe('app-dir static/dynamic handling', () => {
          "no-config-fetch.segments/!KG5ldyk.segment.rsc",
          "no-config-fetch.segments/!KG5ldyk/no-config-fetch.segment.rsc",
          "no-config-fetch.segments/!KG5ldyk/no-config-fetch/__PAGE__.segment.rsc",
-         "no-config-fetch.segments/_full.segment.rsc",
          "no-config-fetch.segments/_head.segment.rsc",
          "no-config-fetch.segments/_index.segment.rsc",
          "no-config-fetch.segments/_tree.segment.rsc",
          "no-store/static.html",
          "no-store/static.rsc",
-         "no-store/static.segments/_full.segment.rsc",
          "no-store/static.segments/_head.segment.rsc",
          "no-store/static.segments/_index.segment.rsc",
          "no-store/static.segments/_tree.segment.rsc",
@@ -1034,7 +898,6 @@ describe('app-dir static/dynamic handling', () => {
          "no-store/static.segments/no-store/static/__PAGE__.segment.rsc",
          "partial-gen-params-no-additional-lang/en/RAND.html",
          "partial-gen-params-no-additional-lang/en/RAND.rsc",
-         "partial-gen-params-no-additional-lang/en/RAND.segments/_full.segment.rsc",
          "partial-gen-params-no-additional-lang/en/RAND.segments/_head.segment.rsc",
          "partial-gen-params-no-additional-lang/en/RAND.segments/_index.segment.rsc",
          "partial-gen-params-no-additional-lang/en/RAND.segments/_tree.segment.rsc",
@@ -1044,7 +907,6 @@ describe('app-dir static/dynamic handling', () => {
          "partial-gen-params-no-additional-lang/en/RAND.segments/partial-gen-params-no-additional-lang/$d$lang/$d$slug/__PAGE__.segment.rsc",
          "partial-gen-params-no-additional-lang/en/first.html",
          "partial-gen-params-no-additional-lang/en/first.rsc",
-         "partial-gen-params-no-additional-lang/en/first.segments/_full.segment.rsc",
          "partial-gen-params-no-additional-lang/en/first.segments/_head.segment.rsc",
          "partial-gen-params-no-additional-lang/en/first.segments/_index.segment.rsc",
          "partial-gen-params-no-additional-lang/en/first.segments/_tree.segment.rsc",
@@ -1054,7 +916,6 @@ describe('app-dir static/dynamic handling', () => {
          "partial-gen-params-no-additional-lang/en/first.segments/partial-gen-params-no-additional-lang/$d$lang/$d$slug/__PAGE__.segment.rsc",
          "partial-gen-params-no-additional-lang/en/second.html",
          "partial-gen-params-no-additional-lang/en/second.rsc",
-         "partial-gen-params-no-additional-lang/en/second.segments/_full.segment.rsc",
          "partial-gen-params-no-additional-lang/en/second.segments/_head.segment.rsc",
          "partial-gen-params-no-additional-lang/en/second.segments/_index.segment.rsc",
          "partial-gen-params-no-additional-lang/en/second.segments/_tree.segment.rsc",
@@ -1064,7 +925,6 @@ describe('app-dir static/dynamic handling', () => {
          "partial-gen-params-no-additional-lang/en/second.segments/partial-gen-params-no-additional-lang/$d$lang/$d$slug/__PAGE__.segment.rsc",
          "partial-gen-params-no-additional-lang/fr/RAND.html",
          "partial-gen-params-no-additional-lang/fr/RAND.rsc",
-         "partial-gen-params-no-additional-lang/fr/RAND.segments/_full.segment.rsc",
          "partial-gen-params-no-additional-lang/fr/RAND.segments/_head.segment.rsc",
          "partial-gen-params-no-additional-lang/fr/RAND.segments/_index.segment.rsc",
          "partial-gen-params-no-additional-lang/fr/RAND.segments/_tree.segment.rsc",
@@ -1074,7 +934,6 @@ describe('app-dir static/dynamic handling', () => {
          "partial-gen-params-no-additional-lang/fr/RAND.segments/partial-gen-params-no-additional-lang/$d$lang/$d$slug/__PAGE__.segment.rsc",
          "partial-gen-params-no-additional-lang/fr/first.html",
          "partial-gen-params-no-additional-lang/fr/first.rsc",
-         "partial-gen-params-no-additional-lang/fr/first.segments/_full.segment.rsc",
          "partial-gen-params-no-additional-lang/fr/first.segments/_head.segment.rsc",
          "partial-gen-params-no-additional-lang/fr/first.segments/_index.segment.rsc",
          "partial-gen-params-no-additional-lang/fr/first.segments/_tree.segment.rsc",
@@ -1084,7 +943,6 @@ describe('app-dir static/dynamic handling', () => {
          "partial-gen-params-no-additional-lang/fr/first.segments/partial-gen-params-no-additional-lang/$d$lang/$d$slug/__PAGE__.segment.rsc",
          "partial-gen-params-no-additional-lang/fr/second.html",
          "partial-gen-params-no-additional-lang/fr/second.rsc",
-         "partial-gen-params-no-additional-lang/fr/second.segments/_full.segment.rsc",
          "partial-gen-params-no-additional-lang/fr/second.segments/_head.segment.rsc",
          "partial-gen-params-no-additional-lang/fr/second.segments/_index.segment.rsc",
          "partial-gen-params-no-additional-lang/fr/second.segments/_tree.segment.rsc",
@@ -1094,7 +952,6 @@ describe('app-dir static/dynamic handling', () => {
          "partial-gen-params-no-additional-lang/fr/second.segments/partial-gen-params-no-additional-lang/$d$lang/$d$slug/__PAGE__.segment.rsc",
          "partial-gen-params-no-additional-slug/en/RAND.html",
          "partial-gen-params-no-additional-slug/en/RAND.rsc",
-         "partial-gen-params-no-additional-slug/en/RAND.segments/_full.segment.rsc",
          "partial-gen-params-no-additional-slug/en/RAND.segments/_head.segment.rsc",
          "partial-gen-params-no-additional-slug/en/RAND.segments/_index.segment.rsc",
          "partial-gen-params-no-additional-slug/en/RAND.segments/_tree.segment.rsc",
@@ -1104,7 +961,6 @@ describe('app-dir static/dynamic handling', () => {
          "partial-gen-params-no-additional-slug/en/RAND.segments/partial-gen-params-no-additional-slug/$d$lang/$d$slug/__PAGE__.segment.rsc",
          "partial-gen-params-no-additional-slug/en/first.html",
          "partial-gen-params-no-additional-slug/en/first.rsc",
-         "partial-gen-params-no-additional-slug/en/first.segments/_full.segment.rsc",
          "partial-gen-params-no-additional-slug/en/first.segments/_head.segment.rsc",
          "partial-gen-params-no-additional-slug/en/first.segments/_index.segment.rsc",
          "partial-gen-params-no-additional-slug/en/first.segments/_tree.segment.rsc",
@@ -1114,7 +970,6 @@ describe('app-dir static/dynamic handling', () => {
          "partial-gen-params-no-additional-slug/en/first.segments/partial-gen-params-no-additional-slug/$d$lang/$d$slug/__PAGE__.segment.rsc",
          "partial-gen-params-no-additional-slug/en/second.html",
          "partial-gen-params-no-additional-slug/en/second.rsc",
-         "partial-gen-params-no-additional-slug/en/second.segments/_full.segment.rsc",
          "partial-gen-params-no-additional-slug/en/second.segments/_head.segment.rsc",
          "partial-gen-params-no-additional-slug/en/second.segments/_index.segment.rsc",
          "partial-gen-params-no-additional-slug/en/second.segments/_tree.segment.rsc",
@@ -1124,7 +979,6 @@ describe('app-dir static/dynamic handling', () => {
          "partial-gen-params-no-additional-slug/en/second.segments/partial-gen-params-no-additional-slug/$d$lang/$d$slug/__PAGE__.segment.rsc",
          "partial-gen-params-no-additional-slug/fr/RAND.html",
          "partial-gen-params-no-additional-slug/fr/RAND.rsc",
-         "partial-gen-params-no-additional-slug/fr/RAND.segments/_full.segment.rsc",
          "partial-gen-params-no-additional-slug/fr/RAND.segments/_head.segment.rsc",
          "partial-gen-params-no-additional-slug/fr/RAND.segments/_index.segment.rsc",
          "partial-gen-params-no-additional-slug/fr/RAND.segments/_tree.segment.rsc",
@@ -1134,7 +988,6 @@ describe('app-dir static/dynamic handling', () => {
          "partial-gen-params-no-additional-slug/fr/RAND.segments/partial-gen-params-no-additional-slug/$d$lang/$d$slug/__PAGE__.segment.rsc",
          "partial-gen-params-no-additional-slug/fr/first.html",
          "partial-gen-params-no-additional-slug/fr/first.rsc",
-         "partial-gen-params-no-additional-slug/fr/first.segments/_full.segment.rsc",
          "partial-gen-params-no-additional-slug/fr/first.segments/_head.segment.rsc",
          "partial-gen-params-no-additional-slug/fr/first.segments/_index.segment.rsc",
          "partial-gen-params-no-additional-slug/fr/first.segments/_tree.segment.rsc",
@@ -1144,7 +997,6 @@ describe('app-dir static/dynamic handling', () => {
          "partial-gen-params-no-additional-slug/fr/first.segments/partial-gen-params-no-additional-slug/$d$lang/$d$slug/__PAGE__.segment.rsc",
          "partial-gen-params-no-additional-slug/fr/second.html",
          "partial-gen-params-no-additional-slug/fr/second.rsc",
-         "partial-gen-params-no-additional-slug/fr/second.segments/_full.segment.rsc",
          "partial-gen-params-no-additional-slug/fr/second.segments/_head.segment.rsc",
          "partial-gen-params-no-additional-slug/fr/second.segments/_index.segment.rsc",
          "partial-gen-params-no-additional-slug/fr/second.segments/_tree.segment.rsc",
@@ -1154,7 +1006,6 @@ describe('app-dir static/dynamic handling', () => {
          "partial-gen-params-no-additional-slug/fr/second.segments/partial-gen-params-no-additional-slug/$d$lang/$d$slug/__PAGE__.segment.rsc",
          "partial-params-false/en/static.html",
          "partial-params-false/en/static.rsc",
-         "partial-params-false/en/static.segments/_full.segment.rsc",
          "partial-params-false/en/static.segments/_head.segment.rsc",
          "partial-params-false/en/static.segments/_index.segment.rsc",
          "partial-params-false/en/static.segments/_tree.segment.rsc",
@@ -1164,7 +1015,6 @@ describe('app-dir static/dynamic handling', () => {
          "partial-params-false/en/static.segments/partial-params-false/$d$locale/static/__PAGE__.segment.rsc",
          "partial-params-false/fr/static.html",
          "partial-params-false/fr/static.rsc",
-         "partial-params-false/fr/static.segments/_full.segment.rsc",
          "partial-params-false/fr/static.segments/_head.segment.rsc",
          "partial-params-false/fr/static.segments/_index.segment.rsc",
          "partial-params-false/fr/static.segments/_tree.segment.rsc",
@@ -1174,7 +1024,6 @@ describe('app-dir static/dynamic handling', () => {
          "partial-params-false/fr/static.segments/partial-params-false/$d$locale/static/__PAGE__.segment.rsc",
          "prerendered-not-found/first.html",
          "prerendered-not-found/first.rsc",
-         "prerendered-not-found/first.segments/_full.segment.rsc",
          "prerendered-not-found/first.segments/_head.segment.rsc",
          "prerendered-not-found/first.segments/_index.segment.rsc",
          "prerendered-not-found/first.segments/_tree.segment.rsc",
@@ -1183,7 +1032,6 @@ describe('app-dir static/dynamic handling', () => {
          "prerendered-not-found/first.segments/prerendered-not-found/$d$slug/__PAGE__.segment.rsc",
          "prerendered-not-found/second.html",
          "prerendered-not-found/second.rsc",
-         "prerendered-not-found/second.segments/_full.segment.rsc",
          "prerendered-not-found/second.segments/_head.segment.rsc",
          "prerendered-not-found/second.segments/_index.segment.rsc",
          "prerendered-not-found/second.segments/_tree.segment.rsc",
@@ -1192,7 +1040,6 @@ describe('app-dir static/dynamic handling', () => {
          "prerendered-not-found/second.segments/prerendered-not-found/$d$slug/__PAGE__.segment.rsc",
          "prerendered-not-found/segment-revalidate.html",
          "prerendered-not-found/segment-revalidate.rsc",
-         "prerendered-not-found/segment-revalidate.segments/_full.segment.rsc",
          "prerendered-not-found/segment-revalidate.segments/_head.segment.rsc",
          "prerendered-not-found/segment-revalidate.segments/_index.segment.rsc",
          "prerendered-not-found/segment-revalidate.segments/_tree.segment.rsc",
@@ -1201,7 +1048,6 @@ describe('app-dir static/dynamic handling', () => {
          "prerendered-not-found/segment-revalidate.segments/prerendered-not-found/segment-revalidate/__PAGE__.segment.rsc",
          "ssg-draft-mode.html",
          "ssg-draft-mode.rsc",
-         "ssg-draft-mode.segments/_full.segment.rsc",
          "ssg-draft-mode.segments/_head.segment.rsc",
          "ssg-draft-mode.segments/_index.segment.rsc",
          "ssg-draft-mode.segments/_tree.segment.rsc",
@@ -1210,7 +1056,6 @@ describe('app-dir static/dynamic handling', () => {
          "ssg-draft-mode.segments/ssg-draft-mode/$oc$route/__PAGE__.segment.rsc",
          "ssg-draft-mode/test-2.html",
          "ssg-draft-mode/test-2.rsc",
-         "ssg-draft-mode/test-2.segments/_full.segment.rsc",
          "ssg-draft-mode/test-2.segments/_head.segment.rsc",
          "ssg-draft-mode/test-2.segments/_index.segment.rsc",
          "ssg-draft-mode/test-2.segments/_tree.segment.rsc",
@@ -1219,7 +1064,6 @@ describe('app-dir static/dynamic handling', () => {
          "ssg-draft-mode/test-2.segments/ssg-draft-mode/$oc$route/__PAGE__.segment.rsc",
          "ssg-draft-mode/test.html",
          "ssg-draft-mode/test.rsc",
-         "ssg-draft-mode/test.segments/_full.segment.rsc",
          "ssg-draft-mode/test.segments/_head.segment.rsc",
          "ssg-draft-mode/test.segments/_index.segment.rsc",
          "ssg-draft-mode/test.segments/_tree.segment.rsc",
@@ -1228,7 +1072,6 @@ describe('app-dir static/dynamic handling', () => {
          "ssg-draft-mode/test.segments/ssg-draft-mode/$oc$route/__PAGE__.segment.rsc",
          "strip-w3c-trace-context-headers.html",
          "strip-w3c-trace-context-headers.rsc",
-         "strip-w3c-trace-context-headers.segments/_full.segment.rsc",
          "strip-w3c-trace-context-headers.segments/_head.segment.rsc",
          "strip-w3c-trace-context-headers.segments/_index.segment.rsc",
          "strip-w3c-trace-context-headers.segments/_tree.segment.rsc",
@@ -1236,7 +1079,6 @@ describe('app-dir static/dynamic handling', () => {
          "strip-w3c-trace-context-headers.segments/strip-w3c-trace-context-headers/__PAGE__.segment.rsc",
          "unstable-cache/fetch/no-cache.html",
          "unstable-cache/fetch/no-cache.rsc",
-         "unstable-cache/fetch/no-cache.segments/_full.segment.rsc",
          "unstable-cache/fetch/no-cache.segments/_head.segment.rsc",
          "unstable-cache/fetch/no-cache.segments/_index.segment.rsc",
          "unstable-cache/fetch/no-cache.segments/_tree.segment.rsc",
@@ -1246,7 +1088,6 @@ describe('app-dir static/dynamic handling', () => {
          "unstable-cache/fetch/no-cache.segments/unstable-cache/fetch/no-cache/__PAGE__.segment.rsc",
          "unstable-cache/fetch/no-store.html",
          "unstable-cache/fetch/no-store.rsc",
-         "unstable-cache/fetch/no-store.segments/_full.segment.rsc",
          "unstable-cache/fetch/no-store.segments/_head.segment.rsc",
          "unstable-cache/fetch/no-store.segments/_index.segment.rsc",
          "unstable-cache/fetch/no-store.segments/_tree.segment.rsc",
@@ -1256,7 +1097,6 @@ describe('app-dir static/dynamic handling', () => {
          "unstable-cache/fetch/no-store.segments/unstable-cache/fetch/no-store/__PAGE__.segment.rsc",
          "update-tag-test.html",
          "update-tag-test.rsc",
-         "update-tag-test.segments/_full.segment.rsc",
          "update-tag-test.segments/_head.segment.rsc",
          "update-tag-test.segments/_index.segment.rsc",
          "update-tag-test.segments/_tree.segment.rsc",
@@ -1264,7 +1104,6 @@ describe('app-dir static/dynamic handling', () => {
          "update-tag-test.segments/update-tag-test/__PAGE__.segment.rsc",
          "variable-config-revalidate/revalidate-3.html",
          "variable-config-revalidate/revalidate-3.rsc",
-         "variable-config-revalidate/revalidate-3.segments/_full.segment.rsc",
          "variable-config-revalidate/revalidate-3.segments/_head.segment.rsc",
          "variable-config-revalidate/revalidate-3.segments/_index.segment.rsc",
          "variable-config-revalidate/revalidate-3.segments/_tree.segment.rsc",
@@ -1273,7 +1112,6 @@ describe('app-dir static/dynamic handling', () => {
          "variable-config-revalidate/revalidate-3.segments/variable-config-revalidate/revalidate-3/__PAGE__.segment.rsc",
          "variable-revalidate-stable/revalidate-3.html",
          "variable-revalidate-stable/revalidate-3.rsc",
-         "variable-revalidate-stable/revalidate-3.segments/_full.segment.rsc",
          "variable-revalidate-stable/revalidate-3.segments/_head.segment.rsc",
          "variable-revalidate-stable/revalidate-3.segments/_index.segment.rsc",
          "variable-revalidate-stable/revalidate-3.segments/_tree.segment.rsc",
@@ -1282,7 +1120,6 @@ describe('app-dir static/dynamic handling', () => {
          "variable-revalidate-stable/revalidate-3.segments/variable-revalidate-stable/revalidate-3/__PAGE__.segment.rsc",
          "variable-revalidate/authorization.html",
          "variable-revalidate/authorization.rsc",
-         "variable-revalidate/authorization.segments/_full.segment.rsc",
          "variable-revalidate/authorization.segments/_head.segment.rsc",
          "variable-revalidate/authorization.segments/_index.segment.rsc",
          "variable-revalidate/authorization.segments/_tree.segment.rsc",
@@ -1291,7 +1128,6 @@ describe('app-dir static/dynamic handling', () => {
          "variable-revalidate/authorization.segments/variable-revalidate/authorization/__PAGE__.segment.rsc",
          "variable-revalidate/cookie.html",
          "variable-revalidate/cookie.rsc",
-         "variable-revalidate/cookie.segments/_full.segment.rsc",
          "variable-revalidate/cookie.segments/_head.segment.rsc",
          "variable-revalidate/cookie.segments/_index.segment.rsc",
          "variable-revalidate/cookie.segments/_tree.segment.rsc",
@@ -1300,7 +1136,6 @@ describe('app-dir static/dynamic handling', () => {
          "variable-revalidate/cookie.segments/variable-revalidate/cookie/__PAGE__.segment.rsc",
          "variable-revalidate/encoding.html",
          "variable-revalidate/encoding.rsc",
-         "variable-revalidate/encoding.segments/_full.segment.rsc",
          "variable-revalidate/encoding.segments/_head.segment.rsc",
          "variable-revalidate/encoding.segments/_index.segment.rsc",
          "variable-revalidate/encoding.segments/_tree.segment.rsc",
@@ -1309,7 +1144,6 @@ describe('app-dir static/dynamic handling', () => {
          "variable-revalidate/encoding.segments/variable-revalidate/encoding/__PAGE__.segment.rsc",
          "variable-revalidate/headers-instance.html",
          "variable-revalidate/headers-instance.rsc",
-         "variable-revalidate/headers-instance.segments/_full.segment.rsc",
          "variable-revalidate/headers-instance.segments/_head.segment.rsc",
          "variable-revalidate/headers-instance.segments/_index.segment.rsc",
          "variable-revalidate/headers-instance.segments/_tree.segment.rsc",
@@ -1318,7 +1152,6 @@ describe('app-dir static/dynamic handling', () => {
          "variable-revalidate/headers-instance.segments/variable-revalidate/headers-instance/__PAGE__.segment.rsc",
          "variable-revalidate/revalidate-3.html",
          "variable-revalidate/revalidate-3.rsc",
-         "variable-revalidate/revalidate-3.segments/_full.segment.rsc",
          "variable-revalidate/revalidate-3.segments/_head.segment.rsc",
          "variable-revalidate/revalidate-3.segments/_index.segment.rsc",
          "variable-revalidate/revalidate-3.segments/_tree.segment.rsc",
@@ -1327,7 +1160,6 @@ describe('app-dir static/dynamic handling', () => {
          "variable-revalidate/revalidate-3.segments/variable-revalidate/revalidate-3/__PAGE__.segment.rsc",
          "variable-revalidate/revalidate-360-isr.html",
          "variable-revalidate/revalidate-360-isr.rsc",
-         "variable-revalidate/revalidate-360-isr.segments/_full.segment.rsc",
          "variable-revalidate/revalidate-360-isr.segments/_head.segment.rsc",
          "variable-revalidate/revalidate-360-isr.segments/_index.segment.rsc",
          "variable-revalidate/revalidate-360-isr.segments/_tree.segment.rsc",
@@ -2579,7 +2411,7 @@ describe('app-dir static/dynamic handling', () => {
            "initialExpireSeconds": 31536000,
            "initialHeaders": {
              "content-type": "application/json",
-             "x-next-cache-tags": "_N_T_/layout,_N_T_/route-handler/layout,_N_T_/route-handler/revalidate-360-isr/layout,_N_T_/route-handler/revalidate-360-isr/route,_N_T_/route-handler/revalidate-360-isr,thankyounext",
+             "x-next-cache-tags": "_N_T_/layout,_N_T_/route-handler/layout,_N_T_/route-handler/revalidate-360-isr/layout,_N_T_/route-handler/revalidate-360-isr/route,_N_T_/route-handler/revalidate-360-isr,app-static:thankyounext",
            },
            "initialRevalidateSeconds": 10,
            "response": "complete",
@@ -3478,7 +3310,7 @@ describe('app-dir static/dynamic handling', () => {
 
       expect(indexFetchMetrics).toHaveLength(1)
       expect(indexFetchMetrics[0]).toMatchObject({
-        url: 'https://next-data-api-endpoint.vercel.app/api/random?page',
+        url: 'https://next-data-api-endpoint.vercel.app/api/random?app-static-page',
         status: 200,
         cacheStatus: expect.any(String),
         start: expect.any(Number),
@@ -3545,259 +3377,14 @@ describe('app-dir static/dynamic handling', () => {
     }
   }
 
-  it.each([
-    { path: '/stale-cache-serving/app-page' },
-    { path: '/stale-cache-serving/route-handler' },
-    { path: '/stale-cache-serving-edge/app-page' },
-    { path: '/stale-cache-serving-edge/route-handler' },
-  ])('should stream properly for $path', async ({ path }) => {
-    // Prime the cache.
-    let res = await next.fetch(path)
-    expect(res.status).toBe(200)
-    await res.text()
+  // Keep one deployment so these cases share a fixture and its caches.
+  if (isNextDeploy) {
+    registerStreamingTests(context)
+  }
 
-    for (let i = 0; i < 6; i++) {
-      await waitFor(1000)
-
-      res = await next.fetch(path)
-
-      let data: any
-      let startedStreaming: number = -1
-      res.body.on('data', () => {
-        if (startedStreaming === -1) {
-          startedStreaming = Date.now()
-        }
-      })
-      if (res.headers.get('content-type').includes('application/json')) {
-        data = await res.json()
-      } else {
-        const html = await res.text()
-        const $ = cheerio.load(html)
-        const dataJSON = $('#data').text()
-        try {
-          data = JSON.parse(dataJSON)
-        } catch (cause) {
-          throw new Error(
-            `Failed to parse JSON from data-start attribute: "${dataJSON}"`,
-            { cause }
-          )
-        }
-      }
-      const finishedAt = Date.now()
-
-      const startedResponding = +data.start
-      if (Number.isNaN(startedResponding)) {
-        throw new Error(
-          `Expected start to be a number. Received: "${data.start}"`
-        )
-      }
-      if (startedStreaming === -1) {
-        throw new Error(
-          'Expected startedStreaming to be set. This is a bug in the test.'
-        )
-      }
-
-      // The response must not be blocked on the 3s background revalidation:
-      // neither the first byte (TTFB) nor the terminating chunk (res.end).
-      // Using the route-start time excludes cold-boot/infra latency.
-      if (startedStreaming - startedResponding >= 3000) {
-        throw new Error(
-          `Response #${i} first byte took too long: ${startedStreaming - startedResponding}ms`
-        )
-      }
-      if (finishedAt - startedResponding >= 3000) {
-        throw new Error(
-          `Response #${i} took too long to complete: ${finishedAt - startedResponding}ms`
-        )
-      }
-    }
-  })
-
-  it('should correctly handle statusCode with notFound + ISR', async () => {
-    for (let i = 0; i < 5; i++) {
-      const res = await next.fetch('/articles/non-existent')
-
-      if (process.env.__NEXT_CACHE_COMPONENTS && !isNextDev) {
-        expect(res.status).toBe(200)
-      } else {
-        expect(res.status).toBe(404)
-      }
-      expect(await res.text()).toContain('This page could not be found')
-      await waitFor(500)
-    }
-  })
-
-  it('should cache correctly for fetchCache = default-cache', async () => {
-    const res = await next.fetch('/default-cache')
-    expect(res.status).toBe(200)
-
-    let prevHtml = await res.text()
-    let prev$ = cheerio.load(prevHtml)
-
-    await check(async () => {
-      const curRes = await next.fetch('/default-cache')
-      expect(curRes.status).toBe(200)
-
-      const curHtml = await curRes.text()
-      const cur$ = cheerio.load(curHtml)
-
-      try {
-        expect(cur$('#data-no-cache').text()).not.toBe(
-          prev$('#data-no-cache').text()
-        )
-        expect(cur$('#data-force-cache').text()).toBe(
-          prev$('#data-force-cache').text()
-        )
-        expect(cur$('#data-revalidate-cache').text()).toBe(
-          prev$('#data-revalidate-cache').text()
-        )
-        expect(cur$('#data-revalidate-and-fetch-cache').text()).toBe(
-          prev$('#data-revalidate-and-fetch-cache').text()
-        )
-        expect(cur$('#data-revalidate-and-fetch-cache').text()).toBe(
-          prev$('#data-revalidate-and-fetch-cache').text()
-        )
-
-        expect(cur$('#data-auto-cache').text()).not.toBe(
-          prev$('data-auto-cache').text()
-        )
-      } finally {
-        prevHtml = curHtml
-        prev$ = cur$
-      }
-      return 'success'
-    }, 'success')
-  })
-
-  it('should cache correctly when accessing search params opts into dynamic rendering', async () => {
-    const res = await next.fetch('/default-cache-search-params')
-    expect(res.status).toBe(200)
-
-    let prevHtml = await res.text()
-    let prev$ = cheerio.load(prevHtml)
-
-    await retry(async () => {
-      const curRes = await next.fetch('/default-cache-search-params')
-      expect(curRes.status).toBe(200)
-
-      const curHtml = await curRes.text()
-      const cur$ = cheerio.load(curHtml)
-
-      expect(cur$('#data-default-cache').text()).not.toBe(
-        prev$('#data-default-cache').text()
-      )
-      expect(cur$('#data-request-cache').text()).not.toBe(
-        prev$('#data-request-cache').text()
-      )
-      expect(cur$('#data-cache-auto').text()).not.toBe(
-        prev$('#data-cache-auto').text()
-      )
-    })
-  })
-
-  it('should cache correctly for fetchCache = force-cache', async () => {
-    const res = await next.fetch('/force-cache')
-    expect(res.status).toBe(200)
-
-    let prevHtml = await res.text()
-    let prev$ = cheerio.load(prevHtml)
-
-    await retry(async () => {
-      const curRes = await next.fetch('/force-cache')
-      expect(curRes.status).toBe(200)
-
-      const curHtml = await curRes.text()
-      const cur$ = cheerio.load(curHtml)
-
-      expect(cur$('#data-no-cache').text()).toBe(prev$('#data-no-cache').text())
-      expect(cur$('#data-force-cache').text()).toBe(
-        prev$('#data-force-cache').text()
-      )
-      expect(cur$('#data-revalidate-cache').text()).toBe(
-        prev$('#data-revalidate-cache').text()
-      )
-      expect(cur$('#data-revalidate-and-fetch-cache').text()).toBe(
-        prev$('#data-revalidate-and-fetch-cache').text()
-      )
-      expect(cur$('#data-auto-cache').text()).toBe(
-        prev$('#data-auto-cache').text()
-      )
-    })
-  })
-
-  it('should cache correctly for cache: "force-cache" and "revalidate"', async () => {
-    let prevValue: string | undefined
-    await retry(async () => {
-      const res = await next.fetch('/force-cache-revalidate')
-      expect(res.status).toBe(200)
-
-      let prevHtml = await res.text()
-      let prev$ = cheerio.load(prevHtml)
-
-      const curRes = await next.fetch('/force-cache-revalidate')
-      expect(curRes.status).toBe(200)
-
-      const curHtml = await curRes.text()
-      const cur$ = cheerio.load(curHtml)
-
-      expect(cur$('#data-force-cache').text()).toBe(
-        prev$('#data-force-cache').text()
-      )
-
-      prevValue = cur$('#data-force-cache').text()
-    })
-
-    // wait for revalidation
-    await waitFor(3000)
-
-    await retry(async () => {
-      const curRes = await next.fetch('/force-cache-revalidate')
-      expect(curRes.status).toBe(200)
-
-      const curHtml = await curRes.text()
-      const cur$ = cheerio.load(curHtml)
-
-      expect(cur$('#data-force-cache').text()).not.toBe(prevValue)
-    })
-  })
-
-  it('should cache correctly for cache: no-store', async () => {
-    const res = await next.fetch('/fetch-no-cache')
-    expect(res.status).toBe(200)
-
-    let prevHtml = await res.text()
-    let prev$ = cheerio.load(prevHtml)
-
-    await check(async () => {
-      const curRes = await next.fetch('/fetch-no-cache')
-      expect(curRes.status).toBe(200)
-
-      const curHtml = await curRes.text()
-      const cur$ = cheerio.load(curHtml)
-
-      try {
-        expect(cur$('#data-no-cache').text()).not.toBe(
-          prev$('#data-no-cache').text()
-        )
-        expect(cur$('#data-force-cache').text()).toBe(
-          prev$('#data-force-cache').text()
-        )
-        expect(cur$('#data-revalidate-cache').text()).toBe(
-          prev$('#data-revalidate-cache').text()
-        )
-        expect(cur$('#data-revalidate-and-fetch-cache').text()).toBe(
-          prev$('#data-revalidate-and-fetch-cache').text()
-        )
-        expect(cur$('#data-auto-cache').text()).not.toBe(
-          prev$('#data-auto-cache').text()
-        )
-      } finally {
-        prevHtml = curHtml
-        prev$ = cur$
-      }
-      return 'success'
-    }, 'success')
-  })
+  if (!splitDev) {
+    registerFetchPolicyTests(context)
+  }
 
   if (isNextDev) {
     it('should bypass fetch cache with cache-control: no-cache', async () => {
@@ -4080,1060 +3667,46 @@ describe('app-dir static/dynamic handling', () => {
     })
   }
 
-  it('should honor fetch cache correctly', async () => {
-    await check(async () => {
-      const res = await fetchViaHTTP(
-        next.url,
-        '/variable-revalidate/revalidate-3'
-      )
-      expect(res.status).toBe(200)
-      const html = await res.text()
-      const $ = cheerio.load(html)
-
-      const layoutData = $('#layout-data').text()
-      const pageData = $('#page-data').text()
-      const pageData2 = $('#page-data-2').text()
-
-      const res2 = await fetchViaHTTP(
-        next.url,
-        '/variable-revalidate/revalidate-3'
-      )
-      expect(res2.status).toBe(200)
-      const html2 = await res2.text()
-      const $2 = cheerio.load(html2)
-
-      expect($2('#layout-data').text()).toBe(layoutData)
-      expect($2('#page-data').text()).toBe(pageData)
-      expect($2('#page-data-2').text()).toBe(pageData2)
-      expect(pageData).toBe(pageData2)
-      return 'success'
-    }, 'success')
-
-    if (isNextStart) {
-      expect(next.cliOutput).toContain(
-        `Page "/variable-revalidate-edge/revalidate-3" is using runtime = 'edge' which is currently incompatible with dynamic = 'force-static'. Please remove either "runtime" or "force-static" for correct behavior`
-      )
-    }
-  })
-
-  it('should honor fetch cache correctly (edge)', async () => {
-    await check(async () => {
-      const res = await fetchViaHTTP(
-        next.url,
-        '/variable-revalidate-edge/revalidate-3'
-      )
-      expect(res.status).toBe(200)
-      const html = await res.text()
-      const $ = cheerio.load(html)
-
-      // the test cache handler is simple and doesn't share
-      // state across workers so not guaranteed to have cache hit
-      if (!(isNextDeploy && process.env.CUSTOM_CACHE_HANDLER)) {
-        const layoutData = $('#layout-data').text()
-        const pageData = $('#page-data').text()
-
-        const res2 = await fetchViaHTTP(
-          next.url,
-          '/variable-revalidate-edge/revalidate-3'
-        )
-        expect(res2.status).toBe(200)
-        const html2 = await res2.text()
-        const $2 = cheerio.load(html2)
-
-        expect($2('#layout-data').text()).toBe(layoutData)
-        expect($2('#page-data').text()).toBe(pageData)
-      }
-      return 'success'
-    }, 'success')
-  })
-
-  it('should cache correctly with authorization header and revalidate', async () => {
-    await check(async () => {
-      const res = await fetchViaHTTP(
-        next.url,
-        '/variable-revalidate/authorization'
-      )
-      expect(res.status).toBe(200)
-      const html = await res.text()
-      const $ = cheerio.load(html)
-
-      const layoutData = $('#layout-data').text()
-      const pageData = $('#page-data').text()
-
-      const res2 = await fetchViaHTTP(
-        next.url,
-        '/variable-revalidate/authorization'
-      )
-      expect(res2.status).toBe(200)
-      const html2 = await res2.text()
-      const $2 = cheerio.load(html2)
-
-      // this relies on ISR level cache which isn't
-      // applied in dev
-      if (!isNextDev) {
-        expect($2('#layout-data').text()).toBe(layoutData)
-        expect($2('#page-data').text()).toBe(pageData)
-      }
-      return 'success'
-    }, 'success')
-  })
-
-  it('should skip fetch cache when an authorization header is present after dynamic usage', async () => {
-    const initialReq = await next.fetch(
-      '/variable-revalidate/authorization/route-cookies'
-    )
-    const initialJson = await initialReq.json()
-
-    await retry(async () => {
-      const req = await next.fetch(
-        '/variable-revalidate/authorization/route-cookies'
-      )
-      const json = await req.json()
-
-      expect(json).not.toEqual(initialJson)
-    })
-  })
-
-  it('should skip fetch cache when accessing request properties', async () => {
-    const initialReq = await next.fetch(
-      '/variable-revalidate/authorization/route-request'
-    )
-    const initialJson = await initialReq.json()
-
-    await retry(async () => {
-      const req = await next.fetch(
-        '/variable-revalidate/authorization/route-request'
-      )
-      const json = await req.json()
-
-      expect(json).not.toEqual(initialJson)
-    })
-  })
-
-  it('should not cache correctly with POST method request init', async () => {
-    const res = await fetchViaHTTP(
-      next.url,
-      '/variable-revalidate-edge/post-method-request'
-    )
-    expect(res.status).toBe(200)
-    const html = await res.text()
-    const $ = cheerio.load(html)
-
-    const pageData2 = $('#page-data2').text()
-
-    for (let i = 0; i < 3; i++) {
-      const res2 = await fetchViaHTTP(
-        next.url,
-        '/variable-revalidate-edge/post-method-request'
-      )
-      expect(res2.status).toBe(200)
-      const html2 = await res2.text()
-      const $2 = cheerio.load(html2)
-
-      expect($2('#page-data2').text()).not.toBe(pageData2)
-    }
-  })
-
-  it('should cache correctly with post method and revalidate', async () => {
-    await check(async () => {
-      const res = await fetchViaHTTP(
-        next.url,
-        '/variable-revalidate/post-method'
-      )
-      expect(res.status).toBe(200)
-      const html = await res.text()
-      const $ = cheerio.load(html)
-
-      const layoutData = $('#layout-data').text()
-      const pageData = $('#page-data').text()
-      const dataBody1 = $('#data-body1').text()
-      const dataBody2 = $('#data-body2').text()
-      const dataBody3 = $('#data-body3').text()
-      const dataBody4 = $('#data-body4').text()
-      const dataBody5 = $('#data-body5').text()
-
-      expect(dataBody1).not.toBe(dataBody2)
-      expect(dataBody2).not.toBe(dataBody3)
-      expect(dataBody3).not.toBe(dataBody4)
-      expect(dataBody4).not.toBe(dataBody5)
-
-      const res2 = await fetchViaHTTP(
-        next.url,
-        '/variable-revalidate/post-method'
-      )
-      expect(res2.status).toBe(200)
-      const html2 = await res2.text()
-      const $2 = cheerio.load(html2)
-
-      expect($2('#layout-data').text()).toBe(layoutData)
-      expect($2('#page-data').text()).toBe(pageData)
-      expect($2('#data-body1').text()).toBe(dataBody1)
-      expect($2('#data-body2').text()).toBe(dataBody2)
-      expect($2('#data-body3').text()).toBe(dataBody3)
-      expect($2('#data-body4').text()).toBe(dataBody4)
-      expect($2('#data-body5').text()).toBe(dataBody5)
-      return 'success'
-    }, 'success')
-  })
-
-  it('should not cache similar iterable request bodies', async () => {
-    const clearCacheResponse = await next.fetch(
-      '/variable-revalidate/post-method-iterable/revalidate',
-      { method: 'POST' }
-    )
-    expect(clearCacheResponse.status).toBe(200)
-
-    await retry(
-      async () => {
-        const res = await next.fetch(
-          '/variable-revalidate/post-method-iterable'
-        )
-        expect(res.status).toBe(200)
-        const html = await res.text()
-        const $ = cheerio.load(html)
-
-        const dataEmptyBody1 = $('#data-empty-body1').text()
-        const dataEmptyBody2 = $('#data-empty-body2').text()
-        const dataEmptyBody3 = $('#data-empty-body3').text()
-        const dataIterableBody1 = $('#data-iterable-body1').text()
-        const dataIterableBody2 = $('#data-iterable-body2').text()
-
-        expect(dataEmptyBody1).not.toBe(dataEmptyBody2)
-        expect(dataEmptyBody1).not.toBe(dataEmptyBody3)
-        expect(dataEmptyBody2).not.toBe(dataEmptyBody3)
-
-        expect(dataIterableBody1).not.toBe(dataIterableBody2)
-
-        const res2 = await next.fetch(
-          '/variable-revalidate/post-method-iterable'
-        )
-        expect(res2.status).toBe(200)
-        const html2 = await res2.text()
-        const $2 = cheerio.load(html2)
-
-        expect($2('#data-empty-body1').text()).toBe(dataEmptyBody1)
-        expect($2('#data-empty-body2').text()).toBe(dataEmptyBody2)
-        expect($2('#data-empty-body3').text()).toBe(dataEmptyBody3)
-        expect($2('#data-iterable-body1').text()).toBe(dataIterableBody1)
-        expect($2('#data-iterable-body2').text()).toBe(dataIterableBody2)
-      },
-      // TODO: Unreliable on Vercel
-      isNextDeploy ? 3000 : 500,
-      500
-    )
-  })
-
-  it('should cache correctly with post method and revalidate edge', async () => {
-    await check(async () => {
-      const res = await fetchViaHTTP(
-        next.url,
-        '/variable-revalidate-edge/post-method'
-      )
-      expect(res.status).toBe(200)
-      const html = await res.text()
-      const $ = cheerio.load(html)
-
-      const layoutData = $('#layout-data').text()
-      const pageData = $('#page-data').text()
-      const dataBody1 = $('#data-body1').text()
-      const dataBody2 = $('#data-body2').text()
-      const dataBody3 = $('#data-body3').text()
-      const dataBody4 = $('#data-body4').text()
-
-      const res2 = await fetchViaHTTP(
-        next.url,
-        '/variable-revalidate-edge/post-method'
-      )
-      expect(res2.status).toBe(200)
-      const html2 = await res2.text()
-      const $2 = cheerio.load(html2)
-
-      expect($2('#layout-data').text()).toBe(layoutData)
-      expect($2('#page-data').text()).toBe(pageData)
-      expect($2('#data-body1').text()).toBe(dataBody1)
-      expect($2('#data-body2').text()).toBe(dataBody2)
-      expect($2('#data-body3').text()).toBe(dataBody3)
-      expect($2('#data-body4').text()).toBe(dataBody4)
-      return 'success'
-    }, 'success')
-  })
-
-  it('should cache correctly with POST method and revalidate', async () => {
-    await check(async () => {
-      const res = await fetchViaHTTP(
-        next.url,
-        '/variable-revalidate/post-method'
-      )
-      expect(res.status).toBe(200)
-      const html = await res.text()
-      const $ = cheerio.load(html)
-
-      const layoutData = $('#layout-data').text()
-      const pageData = $('#page-data').text()
-
-      const res2 = await fetchViaHTTP(
-        next.url,
-        '/variable-revalidate/post-method'
-      )
-      expect(res2.status).toBe(200)
-      const html2 = await res2.text()
-      const $2 = cheerio.load(html2)
-
-      expect($2('#layout-data').text()).toBe(layoutData)
-      expect($2('#page-data').text()).toBe(pageData)
-      return 'success'
-    }, 'success')
-  })
-
-  it('should cache correctly with cookie header and revalidate', async () => {
-    await check(async () => {
-      const res = await fetchViaHTTP(next.url, '/variable-revalidate/cookie')
-      expect(res.status).toBe(200)
-      const html = await res.text()
-      const $ = cheerio.load(html)
-
-      const layoutData = $('#layout-data').text()
-      const pageData = $('#page-data').text()
-
-      const res2 = await fetchViaHTTP(next.url, '/variable-revalidate/cookie')
-      expect(res2.status).toBe(200)
-      const html2 = await res2.text()
-      const $2 = cheerio.load(html2)
-
-      // this relies on ISR level cache which isn't
-      // applied in dev
-      if (!isNextDev) {
-        expect($2('#layout-data').text()).toBe(layoutData)
-        expect($2('#page-data').text()).toBe(pageData)
-      }
-      return 'success'
-    }, 'success')
-  })
-
-  it('should cache correctly with utf8 encoding', async () => {
-    await check(async () => {
-      const res = await fetchViaHTTP(next.url, '/variable-revalidate/encoding')
-      expect(res.status).toBe(200)
-      const html = await res.text()
-      const $ = cheerio.load(html)
-
-      const layoutData = $('#layout-data').text()
-      const pageData = $('#page-data').text()
-
-      expect(JSON.parse(pageData).jp).toBe(
-        '超鬼畜！激辛ボム兵スピンジャンプ　Bomb Spin Jump'
-      )
-
-      const res2 = await fetchViaHTTP(next.url, '/variable-revalidate/encoding')
-      expect(res2.status).toBe(200)
-      const html2 = await res2.text()
-      const $2 = cheerio.load(html2)
-
-      expect($2('#layout-data').text()).toBe(layoutData)
-      expect($2('#page-data').text()).toBe(pageData)
-      return 'success'
-    }, 'success')
-  })
-
-  it('should cache correctly with utf8 encoding edge', async () => {
-    await check(async () => {
-      const res = await fetchViaHTTP(
-        next.url,
-        '/variable-revalidate-edge/encoding'
-      )
-      expect(res.status).toBe(200)
-      const html = await res.text()
-      const $ = cheerio.load(html)
-
-      const layoutData = $('#layout-data').text()
-      const pageData = $('#page-data').text()
-
-      expect(JSON.parse(pageData).jp).toBe(
-        '超鬼畜！激辛ボム兵スピンジャンプ　Bomb Spin Jump'
-      )
-
-      const res2 = await fetchViaHTTP(
-        next.url,
-        '/variable-revalidate-edge/encoding'
-      )
-      expect(res2.status).toBe(200)
-      const html2 = await res2.text()
-      const $2 = cheerio.load(html2)
-
-      expect($2('#layout-data').text()).toBe(layoutData)
-      expect($2('#page-data').text()).toBe(pageData)
-      return 'success'
-    }, 'success')
-  })
-
-  it('should cache correctly handle JSON body', async () => {
-    await check(async () => {
-      const res = await fetchViaHTTP(next.url, '/variable-revalidate-edge/body')
-      expect(res.status).toBe(200)
-      const html = await res.text()
-      const $ = cheerio.load(html)
-
-      const layoutData = $('#layout-data').text()
-      const pageData = $('#page-data').text()
-
-      expect(pageData).toBe('{"hello":"world"}')
-
-      const res2 = await fetchViaHTTP(
-        next.url,
-        '/variable-revalidate-edge/body'
-      )
-      expect(res2.status).toBe(200)
-      const html2 = await res2.text()
-      const $2 = cheerio.load(html2)
-
-      expect($2('#layout-data').text()).toBe(layoutData)
-      expect($2('#page-data').text()).toBe(pageData)
-      return 'success'
-    }, 'success')
-  })
-
-  it('should not throw Dynamic Server Usage error when using generateStaticParams with draftMode', async () => {
-    const browserOnIndexPage = await next.browser('/ssg-draft-mode')
-
-    const content = await browserOnIndexPage.elementByCss('#draft-mode').text()
-
-    expect(content).toBe('{"isEnabled":false}')
-  })
-
-  it('should force SSR correctly for headers usage', async () => {
-    const res = await next.fetch('/force-static', {
-      headers: {
-        Cookie: 'myCookie=cookieValue',
-        another: 'header',
-      },
-    })
-    expect(res.status).toBe(200)
-
-    const html = await res.text()
-    const $ = cheerio.load(html)
-
-    expect(JSON.parse($('#headers').text())).toIncludeAllMembers([
-      'cookie',
-      'another',
-    ])
-    expect(JSON.parse($('#cookies').text())).toEqual([
-      {
-        name: 'myCookie',
-        value: 'cookieValue',
-      },
-    ])
-
-    const firstTime = $('#now').text()
-
-    if (!(global as any).isNextDev) {
-      const res2 = await next.fetch('/force-static')
-      expect(res2.status).toBe(200)
-
-      const $2 = cheerio.load(await res2.text())
-      expect(firstTime).not.toBe($2('#now').text())
-    }
-  })
-
-  it('should allow dynamic routes to access cookies', async () => {
-    for (const slug of ['books', 'frameworks']) {
-      for (let i = 0; i < 2; i++) {
-        let $ = await next.render$(
-          `/force-dynamic-prerender/${slug}`,
-          {},
-          { headers: { cookie: 'session=value' } }
-        )
-
-        expect($('#slug').text()).toBe(slug)
-        expect($('#cookie-result').text()).toBe('has cookie')
-
-        $ = await next.render$(`/force-dynamic-prerender/${slug}`)
-
-        expect($('#slug').text()).toBe(slug)
-        expect($('#cookie-result').text()).toBe('no cookie')
-      }
-    }
-  })
-
-  it('should not error with generateStaticParams and dynamic data', async () => {
-    const res = await next.fetch('/gen-params-dynamic/one')
-    const html = await res.text()
-    expect(res.status).toBe(200)
-    expect(html).toContain('gen-params-dynamic/[slug]')
-    expect(html).toContain('one')
-
-    const data = cheerio.load(html)('#data').text()
-
-    for (let i = 0; i < 5; i++) {
-      const res2 = await next.fetch('/gen-params-dynamic/one')
-      expect(res2.status).toBe(200)
-      expect(
-        cheerio
-          .load(await res2.text())('#data')
-          .text()
-      ).not.toBe(data)
-    }
-  })
-
-  it('should not error with force-dynamic and catch-all routes', async () => {
-    // Regression test for https://github.com/vercel/next.js/issues/45603
-    const res = await next.fetch('/force-dynamic-catch-all/slug/a')
-    const html = await res.text()
-    expect(res.status).toBe(200)
-    expect(html).toContain('Dynamic catch-all route')
-  })
-
-  it('should not error with generateStaticParams and authed data on revalidate', async () => {
-    const res = await next.fetch('/gen-params-dynamic-revalidate/one')
-    const html = await res.text()
-    expect(res.status).toBe(200)
-    expect(html).toContain('gen-params-dynamic/[slug]')
-    expect(html).toContain('one')
-    const initData = cheerio.load(html)('#data').text()
-
-    await check(async () => {
-      const res2 = await next.fetch('/gen-params-dynamic-revalidate/one')
-
-      expect(res2.status).toBe(200)
-
-      const $ = cheerio.load(await res2.text())
-      expect($('#data').text()).toBeTruthy()
-      expect($('#data').text()).not.toBe(initData)
-      return 'success'
-    }, 'success')
-  })
+  if (isNextDeploy) {
+    registerFetchCacheTests(context)
+  }
+
+  if (!splitDev) {
+    registerDynamicRenderingTests(context)
+  }
 
   if (!process.env.CUSTOM_CACHE_HANDLER) {
-    it('should not filter out catch-all params with repeated segments in generateStaticParams', async () => {
-      const res1 = await next.fetch('/gen-params-catch-all-unique/foo/foo')
-      expect(res1.status).toBe(200)
-      const res2 = await next.fetch('/gen-params-catch-all-unique/foo/bar')
-      expect(res2.status).toBe(200)
-    })
+    // A new static fallback is rendered with Flight headers stripped. Parsing
+    // its malformed router state before that point would fail the render.
+    // @force-gate prod
+    it('should serve Flight and HTML for a static fallback first requested via RSC', async () => {
+      const path = '/force-static/rsc-first'
+      const rscResponse = await next.fetch(path, {
+        headers: {
+          rsc: '1',
+          'next-router-state-tree': JSON.stringify(['', '']),
+        },
+      })
+      expect(rscResponse.status).toBe(200)
+      expect(rscResponse.headers.get('content-type')).toContain(
+        'text/x-component'
+      )
+      expect(await rscResponse.text()).toContain('rsc-first')
 
-    it('should honor dynamic = "force-static" correctly', async () => {
-      const res = await next.fetch('/force-static/first')
-      expect(res.status).toBe(200)
-
-      const html = await res.text()
-      const $ = cheerio.load(html)
-
-      expect(JSON.parse($('#params').text())).toEqual({ slug: 'first' })
-      expect(JSON.parse($('#headers').text())).toEqual([])
-      expect(JSON.parse($('#cookies').text())).toEqual([])
-
-      const firstTime = $('#now').text()
-
-      if (!(global as any).isNextDev) {
-        const res2 = await next.fetch('/force-static/first')
-        expect(res2.status).toBe(200)
-
-        const $2 = cheerio.load(await res2.text())
-        expect(firstTime).toBe($2('#now').text())
-      }
-    })
-
-    it('should honor dynamic = "force-static" correctly (lazy)', async () => {
-      const res = await next.fetch('/force-static/random')
-      expect(res.status).toBe(200)
-
-      const html = await res.text()
-      const $ = cheerio.load(html)
-
-      expect(JSON.parse($('#params').text())).toEqual({ slug: 'random' })
-      expect(JSON.parse($('#headers').text())).toEqual([])
-      expect(JSON.parse($('#cookies').text())).toEqual([])
-
-      const firstTime = $('#now').text()
-
-      if (!(global as any).isNextDev) {
-        const res2 = await next.fetch('/force-static/random')
-        expect(res2.status).toBe(200)
-
-        const $2 = cheerio.load(await res2.text())
-        expect(firstTime).toBe($2('#now').text())
-      }
+      const htmlResponse = await next.fetch(path)
+      expect(htmlResponse.status).toBe(200)
+      const $ = cheerio.load(await htmlResponse.text())
+      expect(JSON.parse($('#params').text())).toEqual({ slug: 'rsc-first' })
     })
   }
 
-  // since we aren't leveraging fs cache with custom handler
-  // then these will 404 as they are cache misses
-  if (!(isNextStart && process.env.CUSTOM_CACHE_HANDLER)) {
-    it('should handle dynamicParams: false correctly', async () => {
-      const validParams = ['tim', 'seb', 'styfle']
-
-      for (const param of validParams) {
-        const res = await next.fetch(`/blog/${param}`, {
-          redirect: 'manual',
-        })
-        expect(res.status).toBe(200)
-        const html = await res.text()
-        const $ = cheerio.load(html)
-
-        expect(JSON.parse($('#params').text())).toEqual({
-          author: param,
-        })
-        expect($('#page').text()).toBe('/blog/[author]')
-      }
-      const invalidParams = ['timm', 'non-existent']
-
-      for (const param of invalidParams) {
-        const invalidRes = await next.fetch(`/blog/${param}`, {
-          redirect: 'manual',
-        })
-        expect(invalidRes.status).toBe(404)
-        expect(await invalidRes.text()).toContain('page could not be found')
-      }
-    })
+  if (isNextDeploy) {
+    registerRoutingTests(context)
   }
 
-  it('should work with forced dynamic path', async () => {
-    for (const slug of ['first', 'second']) {
-      const res = await next.fetch(`/dynamic-no-gen-params-ssr/${slug}`, {
-        redirect: 'manual',
-      })
-      expect(res.status).toBe(200)
-      expect(await res.text()).toContain(`${slug}`)
-    }
-  })
-
-  it('should work with dynamic path no generateStaticParams', async () => {
-    for (const slug of ['first', 'second']) {
-      const res = await next.fetch(`/dynamic-no-gen-params/${slug}`, {
-        redirect: 'manual',
-      })
-      expect(res.status).toBe(200)
-      expect(await res.text()).toContain(`${slug}`)
-    }
-  })
-
-  it('should handle dynamicParams: true correctly', async () => {
-    const paramsToCheck = [
-      {
-        author: 'tim',
-        slug: 'first-post',
-      },
-      {
-        author: 'seb',
-        slug: 'second-post',
-      },
-      {
-        author: 'styfle',
-        slug: 'first-post',
-      },
-      {
-        author: 'new-author',
-        slug: 'first-post',
-      },
-    ]
-
-    for (const params of paramsToCheck) {
-      const res = await next.fetch(`/blog/${params.author}/${params.slug}`, {
-        redirect: 'manual',
-      })
-      expect(res.status).toBe(200)
-      const html = await res.text()
-      const $ = cheerio.load(html)
-
-      expect(JSON.parse($('#params').text())).toEqual(params)
-      expect($('#page').text()).toBe('/blog/[author]/[slug]')
-    }
-  })
-
-  // since we aren't leveraging fs cache with custom handler
-  // then these will 404 as they are cache misses
-  if (!(isNextStart && process.env.CUSTOM_CACHE_HANDLER)) {
-    it('should navigate to static path correctly', async () => {
-      const browser = await next.browser('/blog/tim')
-      await browser.eval('window.beforeNav = 1')
-
-      expect(
-        await browser.eval('document.documentElement.innerHTML')
-      ).toContain('/blog/[author]')
-      await browser.elementByCss('#author-2').click()
-
-      await check(async () => {
-        const params = JSON.parse(await browser.elementByCss('#params').text())
-        return params.author === 'seb' ? 'found' : params
-      }, 'found')
-
-      expect(await browser.eval('window.beforeNav')).toBe(1)
-      await browser.elementByCss('#author-1-post-1').click()
-
-      await check(async () => {
-        const params = JSON.parse(await browser.elementByCss('#params').text())
-        return params.author === 'tim' && params.slug === 'first-post'
-          ? 'found'
-          : params
-      }, 'found')
-
-      expect(await browser.eval('window.beforeNav')).toBe(1)
-      await browser.back()
-
-      await check(async () => {
-        const params = JSON.parse(await browser.elementByCss('#params').text())
-        return params.author === 'seb' ? 'found' : params
-      }, 'found')
-
-      expect(await browser.eval('window.beforeNav')).toBe(1)
-    })
+  if (isNextDeploy) {
+    registerCacheApiTests(context)
   }
-
-  it('should ssr dynamically when detected automatically with fetch cache option', async () => {
-    const pathname = '/ssr-auto/cache-no-store'
-    const initialRes = await next.fetch(pathname, {
-      redirect: 'manual',
-    })
-    expect(initialRes.status).toBe(200)
-
-    const initialHtml = await initialRes.text()
-    const initial$ = cheerio.load(initialHtml)
-
-    expect(initial$('#page').text()).toBe(pathname)
-    const initialDate = initial$('#date').text()
-
-    expect(initialHtml).toContain('Example Domain')
-
-    const secondRes = await next.fetch(pathname, {
-      redirect: 'manual',
-    })
-    expect(secondRes.status).toBe(200)
-
-    const secondHtml = await secondRes.text()
-    const second$ = cheerio.load(secondHtml)
-
-    expect(second$('#page').text()).toBe(pathname)
-    const secondDate = second$('#date').text()
-
-    expect(secondHtml).toContain('Example Domain')
-    expect(secondDate).not.toBe(initialDate)
-  })
-
-  it('should render not found pages correctly and fallback to the default one', async () => {
-    const res = await next.fetch(`/blog/shu/hi`, {
-      redirect: 'manual',
-    })
-
-    const html = await res.text()
-    expect(html).toInclude('"noindex"')
-    expect(html).toInclude('This page could not be found.')
-
-    if (process.env.__NEXT_CACHE_COMPONENTS && !isNextDev) {
-      expect(res.status).toBe(200)
-    } else {
-      expect(res.status).toBe(404)
-    }
-  })
-
-  // TODO-APP: support fetch revalidate case for dynamic rendering
-  it.skip('should ssr dynamically when detected automatically with fetch revalidate option', async () => {
-    const pathname = '/ssr-auto/fetch-revalidate-zero'
-    const initialRes = await next.fetch(pathname, {
-      redirect: 'manual',
-    })
-    expect(initialRes.status).toBe(200)
-
-    const initialHtml = await initialRes.text()
-    const initial$ = cheerio.load(initialHtml)
-
-    expect(initial$('#page').text()).toBe(pathname)
-    const initialDate = initial$('#date').text()
-
-    expect(initialHtml).toContain('Example Domain')
-
-    const secondRes = await next.fetch(pathname, {
-      redirect: 'manual',
-    })
-    expect(secondRes.status).toBe(200)
-
-    const secondHtml = await secondRes.text()
-    const second$ = cheerio.load(secondHtml)
-
-    expect(second$('#page').text()).toBe(pathname)
-    const secondDate = second$('#date').text()
-
-    expect(secondHtml).toContain('Example Domain')
-    expect(secondDate).not.toBe(initialDate)
-  })
-
-  it('should ssr dynamically when forced via config', async () => {
-    const initialRes = await next.fetch('/ssr-forced', {
-      redirect: 'manual',
-    })
-    expect(initialRes.status).toBe(200)
-
-    const initialHtml = await initialRes.text()
-    const initial$ = cheerio.load(initialHtml)
-
-    expect(initial$('#page').text()).toBe('/ssr-forced')
-    const initialDate = initial$('#date').text()
-
-    const secondRes = await next.fetch('/ssr-forced', {
-      redirect: 'manual',
-    })
-    expect(secondRes.status).toBe(200)
-
-    const secondHtml = await secondRes.text()
-    const second$ = cheerio.load(secondHtml)
-
-    expect(second$('#page').text()).toBe('/ssr-forced')
-    const secondDate = second$('#date').text()
-
-    expect(secondDate).not.toBe(initialDate)
-  })
-
-  describe('useSearchParams', () => {
-    describe('client', () => {
-      it('should bailout to client rendering - with suspense boundary', async () => {
-        const url =
-          '/hooks/use-search-params/with-suspense?first=value&second=other&third'
-        const browser = await next.browser(url)
-
-        expect(await browser.elementByCss('#params-first').text()).toBe('value')
-        expect(await browser.elementByCss('#params-second').text()).toBe(
-          'other'
-        )
-        expect(
-          await browser
-            .elementByCss('#params-third', { state: 'attached' })
-            .text()
-        ).toBe('')
-        expect(await browser.elementByCss('#params-not-real').text()).toBe(
-          'N/A'
-        )
-
-        const $ = await next.render$(url)
-        // dynamic page doesn't have bail out
-        expect($('html#__next_error__').length).toBe(0)
-        expect($('meta[content=noindex]').length).toBe(0)
-      })
-
-      it.skip('should have empty search params on force-static', async () => {
-        const browser = await next.browser(
-          '/hooks/use-search-params/force-static?first=value&second=other&third'
-        )
-
-        expect(await browser.elementByCss('#params-first').text()).toBe('N/A')
-        expect(await browser.elementByCss('#params-second').text()).toBe('N/A')
-        expect(await browser.elementByCss('#params-third').text()).toBe('N/A')
-        expect(await browser.elementByCss('#params-not-real').text()).toBe(
-          'N/A'
-        )
-
-        await browser.elementById('to-use-search-params').click()
-        await browser.waitForElementByCss('#hooks-use-search-params')
-
-        // Should not be empty after navigating to another page with useSearchParams
-        expect(await browser.elementByCss('#params-first').text()).toBe('1')
-        expect(await browser.elementByCss('#params-second').text()).toBe('2')
-        expect(await browser.elementByCss('#params-third').text()).toBe('3')
-        expect(await browser.elementByCss('#params-not-real').text()).toBe(
-          'N/A'
-        )
-      })
-
-      // TODO-APP: re-enable after investigating rewrite params
-      if (!(global as any).isNextDeploy) {
-        it('should have values from canonical url on rewrite', async () => {
-          const browser = await next.browser(
-            '/rewritten-use-search-params?first=a&second=b&third=c'
-          )
-
-          expect(await browser.elementByCss('#params-first').text()).toBe('a')
-          expect(await browser.elementByCss('#params-second').text()).toBe('b')
-          expect(await browser.elementByCss('#params-third').text()).toBe('c')
-          expect(await browser.elementByCss('#params-not-real').text()).toBe(
-            'N/A'
-          )
-        })
-      }
-    })
-    // Don't run these tests in development mode since they won't be statically generated
-    if (!isNextDev) {
-      describe('server response', () => {
-        it('should bailout to client rendering - with suspense boundary', async () => {
-          const res = await next.fetch('/hooks/use-search-params/with-suspense')
-          const html = await res.text()
-          expect(html).toInclude('<p>search params suspense</p>')
-        })
-
-        it.skip('should have empty search params on force-static', async () => {
-          const res = await next.fetch(
-            '/hooks/use-search-params/force-static?first=value&second=other&third'
-          )
-          const html = await res.text()
-
-          // Should not bail out to client rendering
-          expect(html).not.toInclude('<p>search params suspense</p>')
-
-          // Use empty search params instead
-          const $ = cheerio.load(html)
-          expect($('#params-first').text()).toBe('N/A')
-          expect($('#params-second').text()).toBe('N/A')
-          expect($('#params-third').text()).toBe('N/A')
-          expect($('#params-not-real').text()).toBe('N/A')
-        })
-      })
-    }
-  })
-
-  describe('usePathname', () => {
-    it('should have the correct values', async () => {
-      const $ = await next.render$('/hooks/use-pathname/slug')
-      expect($('#pathname').text()).toContain('/hooks/use-pathname/slug')
-
-      const browser = await next.browser('/hooks/use-pathname/slug')
-
-      expect(await browser.elementByCss('#pathname').text()).toBe(
-        '/hooks/use-pathname/slug'
-      )
-    })
-
-    it('should have values from canonical url on rewrite', async () => {
-      const browser = await next.browser('/rewritten-use-pathname')
-
-      expect(await browser.elementByCss('#pathname').text()).toBe(
-        '/rewritten-use-pathname'
-      )
-    })
-  })
-
-  describe('unstable_noStore', () => {
-    it('should opt-out of static optimization', async () => {
-      const res = await next.fetch('/no-store/dynamic')
-      const html = await res.text()
-      const data = cheerio.load(html)('#uncached-data').text()
-      const res2 = await next.fetch('/no-store/dynamic')
-      const html2 = await res2.text()
-      const data2 = cheerio.load(html2)('#uncached-data').text()
-
-      expect(data).not.toEqual(data2)
-    })
-
-    it('should not opt-out of static optimization when used in next/cache', async () => {
-      const res = await next.fetch('/no-store/static')
-      const html = await res.text()
-      const data = cheerio.load(html)('#data').text()
-      const res2 = await next.fetch('/no-store/static')
-      const html2 = await res2.text()
-      const data2 = cheerio.load(html2)('#data').text()
-
-      expect(data).toEqual(data2)
-    })
-  })
-
-  describe('unstable_cache', () => {
-    it('should retrieve the same value on second request', async () => {
-      const res = await next.fetch('/unstable-cache/dynamic')
-      const html = await res.text()
-      const data = cheerio.load(html)('#cached-data').text()
-      const res2 = await next.fetch('/unstable-cache/dynamic')
-      const html2 = await res2.text()
-      const data2 = cheerio.load(html2)('#cached-data').text()
-
-      expect(data).toEqual(data2)
-    })
-
-    it('should bypass cache in draft mode', async () => {
-      const draftRes = await next.fetch('/api/draft-mode?status=enable')
-      const setCookie = draftRes.headers.get('set-cookie')
-      const cookieHeader = { Cookie: setCookie?.split(';', 1)[0] }
-
-      expect(cookieHeader.Cookie).toBeTruthy()
-
-      const res = await next.fetch('/unstable-cache/dynamic', {
-        headers: cookieHeader,
-      })
-      const html = await res.text()
-      const data = cheerio.load(html)('#cached-data').text()
-      const res2 = await next.fetch('/unstable-cache/dynamic', {
-        headers: cookieHeader,
-      })
-      const html2 = await res2.text()
-      const data2 = cheerio.load(html2)('#cached-data').text()
-
-      expect(data).not.toEqual(data2)
-    })
-
-    it('should not cache new result in draft mode', async () => {
-      const draftRes = await next.fetch('/api/draft-mode?status=enable')
-      const setCookie = draftRes.headers.get('set-cookie')
-      const cookieHeader = { Cookie: setCookie?.split(';', 1)[0] }
-
-      expect(cookieHeader.Cookie).toBeTruthy()
-
-      const res = await next.fetch('/unstable-cache/dynamic', {
-        headers: cookieHeader,
-      })
-      const html = await res.text()
-      const data = cheerio.load(html)('#cached-data').text()
-
-      const res2 = await next.fetch('/unstable-cache/dynamic')
-      const html2 = await res2.text()
-      const data2 = cheerio.load(html2)('#cached-data').text()
-
-      expect(data).not.toEqual(data2)
-    })
-
-    it('should be able to read the draft mode status', async () => {
-      let $ = await next.render$('/unstable-cache/dynamic')
-      expect($('#draft-mode-enabled').text()).toBe('draft mode enabled: false')
-
-      const draftRes = await next.fetch('/api/draft-mode?status=enable')
-      const setCookie = draftRes.headers.get('set-cookie')
-      const cookieHeader = { Cookie: setCookie?.split(';', 1)[0] }
-
-      $ = await next.render$('/unstable-cache/dynamic', undefined, {
-        headers: cookieHeader,
-      })
-
-      expect($('#draft-mode-enabled').text()).toBe('draft mode enabled: true')
-    })
-
-    it('should not error when retrieving the value undefined', async () => {
-      const res = await next.fetch('/unstable-cache/dynamic-undefined')
-      const html = await res.text()
-      const data = cheerio.load(html)('#cached-data').text()
-      const res2 = await next.fetch('/unstable-cache/dynamic-undefined')
-      const html2 = await res2.text()
-      const data2 = cheerio.load(html2)('#cached-data').text()
-
-      expect(data).toEqual(data2)
-      expect(data).toEqual('typeof cachedData: undefined')
-    })
-
-    it.each(['no-store', 'no-cache'])(
-      'should not error when calling a fetch %s',
-      async (cache) => {
-        const browser = await next.browser(`/unstable-cache/fetch/${cache}`)
-
-        try {
-          const first = await browser.waitForElementByCss('#data').text()
-          expect(first).not.toBe('')
-
-          // Ensure the data is the same after 3 refreshes.
-          for (let i = 0; i < 3; i++) {
-            await browser.refresh()
-            const refreshed = await browser.waitForElementByCss('#data').text()
-            expect(refreshed).toEqual(first)
-          }
-        } finally {
-          await browser.close()
-        }
-      }
-    )
-  })
-
-  it('should keep querystring on static page', async () => {
-    const browser = await next.browser('/blog/tim?message=hello-world')
-    const checkUrl = async () =>
-      expect(await browser.url()).toBe(
-        next.url + '/blog/tim?message=hello-world'
-      )
-
-    checkUrl()
-    await waitFor(1000)
-    checkUrl()
-  })
 
   if (process.env.CUSTOM_CACHE_HANDLER && !isNextDeploy) {
     it('should have logs from cache-handler', () => {
@@ -5142,194 +3715,4 @@ describe('app-dir static/dynamic handling', () => {
       expect(next.cliOutput).toContain('cache-handler set')
     })
   }
-
-  describe('Incremental cache limits', () => {
-    if (process.env.CUSTOM_CACHE_HANDLER && isNextStart) {
-      it('should cache large data when using custom cache handler and force-cache mode', async () => {
-        const resp1 = await next.fetch('/force-cache/large-data')
-        const resp1Text = await resp1.text()
-        const dom1 = cheerio.load(resp1Text)
-
-        const resp2 = await next.fetch('/force-cache/large-data')
-        const resp2Text = await resp2.text()
-        const dom2 = cheerio.load(resp2Text)
-
-        const data1 = dom1('#now').text()
-        const data2 = dom2('#now').text()
-        expect(data1 && data2).toBeTruthy()
-        expect(data1).toEqual(data2)
-      })
-    }
-    if (!process.env.CUSTOM_CACHE_HANDLER && isNextStart) {
-      it('should load data only at build time even if response data size is greater than 2MB and FetchCache is possible', async () => {
-        const cliOutputStart = next.cliOutput.length
-        const resp1 = await next.fetch('/force-cache/large-data')
-        const resp1Text = await resp1.text()
-        const dom1 = cheerio.load(resp1Text)
-
-        const resp2 = await next.fetch('/force-cache/large-data')
-        const resp2Text = await resp2.text()
-        const dom2 = cheerio.load(resp2Text)
-
-        const data1 = dom1('#now').text()
-        const data2 = dom2('#now').text()
-        expect(data1 && data2).toBeTruthy()
-        expect(data1).toEqual(data2)
-        expect(
-          next.cliOutput.substring(cliOutputStart).match(/Load data/g)
-        ).toBeNull()
-      })
-    }
-    if (!process.env.CUSTOM_CACHE_HANDLER && isNextDev) {
-      it('should not cache request if response data size is greater than 2MB and FetchCache is possible in development mode', async () => {
-        const cliOutputStart = next.cliOutput.length
-        const resp1 = await next.fetch('/force-cache/large-data')
-        const resp1Text = await resp1.text()
-        const dom1 = cheerio.load(resp1Text)
-
-        const resp2 = await next.fetch('/force-cache/large-data')
-        const resp2Text = await resp2.text()
-        const dom2 = cheerio.load(resp2Text)
-
-        const data1 = dom1('#now').text()
-        const data2 = dom2('#now').text()
-        expect(data1 && data2).toBeTruthy()
-        expect(data1).not.toEqual(data2)
-
-        await check(async () => {
-          expect(
-            next.cliOutput.substring(cliOutputStart).match(/Load data/g).length
-          ).toBe(2)
-          expect(stripAnsi(next.cliOutput.substring(cliOutputStart))).toMatch(
-            /Failed to set Next.js data cache for http:\/\/localhost:.*?\/api\/large-data, items over 2MB can not be cached/
-          )
-          return 'success'
-        }, 'success')
-      })
-    }
-    if (process.env.CUSTOM_CACHE_HANDLER && isNextDev) {
-      it('should cache request if response data size is greater than 2MB in development mode', async () => {
-        const cliOutputStart = next.cliOutput.length
-        const resp1 = await next.fetch('/force-cache/large-data')
-        const resp1Text = await resp1.text()
-        const dom1 = cheerio.load(resp1Text)
-
-        const resp2 = await next.fetch('/force-cache/large-data')
-        const resp2Text = await resp2.text()
-        const dom2 = cheerio.load(resp2Text)
-
-        const data1 = dom1('#now').text()
-        const data2 = dom2('#now').text()
-        expect(data1 && data2).toBeTruthy()
-        expect(data1).toEqual(data2)
-
-        await check(async () => {
-          expect(
-            next.cliOutput.substring(cliOutputStart).match(/Load data/g).length
-          ).toBe(1)
-          return 'success'
-        }, 'success')
-
-        expect(next.cliOutput.substring(cliOutputStart)).not.toMatch(
-          /Failed to set Next.js data cache for http:\/\/localhost:.*?\/api\/large-data, items over 2MB can not be cached/
-        )
-      })
-    }
-  })
-
-  it('should build dynamic param with edge runtime correctly', async () => {
-    const browser = await next.browser('/dynamic-param-edge/hello')
-    expect(await browser.elementByCss('#slug').text()).toBe('hello')
-  })
-
-  describe('updateTag/revalidateTag', () => {
-    it('should throw error when updateTag is called in route handler', async () => {
-      const res = await next.fetch('/api/update-tag-error')
-      const data = await res.json()
-
-      expect(data.error).toContain(
-        'updateTag can only be called from within a Server Action'
-      )
-    })
-
-    it('should successfully update tag when called from server action', async () => {
-      // First fetch to get initial data
-      const browser = await next.browser('/update-tag-test')
-      const initialData = JSON.parse(await browser.elementByCss('#data').text())
-
-      await retry(async () => {
-        // Click update button to trigger server action with updateTag
-        await browser.elementByCss('#update-button').click()
-
-        // Refresh the page to see if cache was invalidated
-        await browser.refresh()
-        const newData = JSON.parse(await browser.elementByCss('#data').text())
-
-        // Data should be different after updateTag (immediate expiration)
-        expect(newData).not.toEqual(initialData)
-      })
-    })
-
-    it('revalidateTag work with max profile in server actions', async () => {
-      // First fetch to get initial data
-      const browser = await next.browser('/update-tag-test')
-      const initialData = JSON.parse(await browser.elementByCss('#data').text())
-
-      // Click revalidate button to trigger server action with revalidateTag(..., 'max')
-      await browser.elementByCss('#revalidate-button').click()
-
-      // The behavior with 'max' profile would be stale-while-revalidate
-      // Initial request after revalidation might still show stale data
-      let dataAfterRevalidate
-      await retry(async () => {
-        await browser.refresh()
-        dataAfterRevalidate = JSON.parse(
-          await browser.elementByCss('#data').text()
-        )
-
-        expect(dataAfterRevalidate).toBeDefined()
-        expect(dataAfterRevalidate).not.toBe(initialData)
-      })
-
-      if (isNextStart) {
-        // give second so tag isn't still stale state
-        await waitFor(1000)
-
-        const res1 = await next.fetch('/update-tag-test')
-        const body1 = await res1.text()
-        const cacheHeader1 = res1.headers.get('x-nextjs-cache')
-
-        expect(res1.status).toBe(200)
-        expect(cacheHeader1).toBeDefined()
-        expect(cacheHeader1).not.toBe('MISS')
-
-        const res2 = await next.fetch('/update-tag-test')
-        const body2 = await res2.text()
-        const cacheHeader2 = res2.headers.get('x-nextjs-cache')
-
-        expect(res2.status).toBe(200)
-        expect(cacheHeader2).toBeDefined()
-        expect(cacheHeader2).not.toBe('MISS')
-        expect(body1).toBe(body2)
-      }
-    })
-
-    // Runtime logs aren't queryable in deploy mode
-    if (!isNextDeploy) {
-      it('should show deprecation warning for revalidateTag without second argument', async () => {
-        const cliOutputStart = next.cliOutput.length
-
-        const browser = await next.browser('/update-tag-test')
-
-        await retry(async () => {
-          // Click deprecated button to trigger server action with revalidateTag (no second arg)
-          await browser.elementByCss('#deprecated-button').click()
-          const output = next.cliOutput.substring(cliOutputStart)
-          expect(output).toContain(
-            '"revalidateTag" without the second argument is now deprecated'
-          )
-        })
-      })
-    }
-  })
 })

@@ -4,6 +4,15 @@ import {
   NEXT_QUERY_PARAM_PREFIX,
 } from '../../lib/constants'
 
+// The route handler and the Node sender can live in different bundles.
+export const NEXT_RESPONSE_BUFFERED_BODY = Symbol.for(
+  'next.response.bufferedBody'
+)
+export const NEXT_RESPONSE_FAST_SEND = Symbol.for('next.response.fastSend')
+export const NEXT_RESPONSE_NO_MIDDLEWARE_HEADERS = Symbol.for(
+  'next.response.noMiddlewareHeaders'
+)
+
 /**
  * Converts a Node.js IncomingHttpHeaders object to a Headers object. Any
  * headers with multiple values will be joined with a comma and space. Any

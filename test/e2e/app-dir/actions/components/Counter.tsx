@@ -9,7 +9,8 @@ export function Counter({ onClick }) {
       <button
         id="increment"
         onClick={async () => {
-          const newCount = await onClick()
+          // The next invocation may run in a different server instance.
+          const newCount = await onClick(count)
           setCount(newCount)
         }}
       >

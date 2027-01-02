@@ -14,7 +14,7 @@ export default defineRule({
   meta: {
     docs: {
       description:
-        'Prevent usage of `location.assign` or `location.href` assignment to navigate to internal Next.js pages.',
+        'Flag `location.assign()` calls and `location.href` assignments with relative URLs.',
       recommended: true,
       url,
     },
@@ -22,7 +22,7 @@ export default defineRule({
     schema: [],
     messages: {
       noLocationAssign:
-        "Do not use `{{expression}}` to navigate to internal Next.js pages. Use `redirect()` in the render phase, or `useRouter().push()` in Client Components' event handlers instead. See: " +
+        '`{{expression}}` navigates to a relative URL. If the destination is a Next.js page, use `redirect()` during rendering or `useRouter().push()` in a Client Component event handler. Keep the full navigation when required, such as for a Route Handler that redirects to an OAuth provider. See ' +
         url,
     },
   },

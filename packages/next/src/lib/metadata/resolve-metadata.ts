@@ -12,7 +12,7 @@ import { workAsyncStorage } from '../../server/app-render/work-async-storage.ext
 import { InvariantError } from '../../shared/lib/invariant-error'
 import type { Params } from '../../server/request/params'
 
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import 'server-only'
 
 import { cache } from 'react'
@@ -35,7 +35,6 @@ import {
   type MetadataErrorType,
   type MetadataItems,
   type PageProps,
-  type Resolved,
   type SegmentProps,
   type SelectedMetadata,
   type TitleTemplates,
@@ -237,8 +236,7 @@ async function resolveMetadataItemsImpl(
       .join('/'),
   })
 
-  for (const key in parallelRoutes) {
-    const childTree = parallelRoutes[key]
+  for (const [, childTree] of parallelRoutes) {
     await resolveMetadataItemsImpl(
       metadataItems,
       childTree,
@@ -252,7 +250,7 @@ async function resolveMetadataItemsImpl(
     )
   }
 
-  if (Object.keys(parallelRoutes).length === 0 && errorConvention) {
+  if (parallelRoutes.length === 0 && errorConvention) {
     // If there are no parallel routes, place error metadata as the last item.
     // e.g. layout -> layout -> not-found
     metadataItems.push(errorMetadataItem)
@@ -355,8 +353,7 @@ async function resolveViewportItemsImpl(
       .join('/'),
   })
 
-  for (const key in parallelRoutes) {
-    const childTree = parallelRoutes[key]
+  for (const [, childTree] of parallelRoutes) {
     await resolveViewportItemsImpl(
       viewportItems,
       childTree,
@@ -370,7 +367,7 @@ async function resolveViewportItemsImpl(
     )
   }
 
-  if (Object.keys(parallelRoutes).length === 0 && errorConvention) {
+  if (parallelRoutes.length === 0 && errorConvention) {
     // If there are no parallel routes, place error metadata as the last item.
     // e.g. layout -> layout -> not-found
     viewportItems.push(errorViewportItemRef.current)
@@ -390,7 +387,7 @@ function prerenderMetadata(metadataItems: MetadataItems) {
   > = []
   for (let i = 0; i < metadataItems.length; i++) {
     const metadataExport = metadataItems[i][0]
-    getResult<Metadata>(resolversAndResults, metadataExport)
+    getResult<Metadata, ResolvedMetadata>(resolversAndResults, metadataExport)
   }
   return resolversAndResults
 }
@@ -404,18 +401,16 @@ function prerenderViewport(viewportItems: ViewportItems) {
   > = []
   for (let i = 0; i < viewportItems.length; i++) {
     const viewportExport = viewportItems[i]
-    getResult<Viewport>(resolversAndResults, viewportExport)
+    getResult<Viewport, ResolvedViewport>(resolversAndResults, viewportExport)
   }
   return resolversAndResults
 }
 
 const noop = () => {}
 
-function getResult<TData extends object>(
-  resolversAndResults: Array<
-    ((value: Resolved<TData>) => void) | Result<TData>
-  >,
-  exportForResult: null | TData | InstrumentedResolver<TData>
+function getResult<TData extends object, TResolved>(
+  resolversAndResults: Array<((value: TResolved) => void) | Result<TData>>,
+  exportForResult: null | TData | InstrumentedResolver<TData, TResolved>
 ) {
   if (typeof exportForResult === 'function') {
     // If the function is a 'use cache' function that uses the parent data as
@@ -431,7 +426,7 @@ function getResult<TData extends object>(
       exportForResult.$$original
     )
     if (useCacheFunctionInfo && useCacheFunctionInfo.usedArgs[1]) {
-      const promise = new Promise<Resolved<TData>>((resolve) =>
+      const promise = new Promise<TResolved>((resolve) =>
         resolversAndResults.push(resolve)
       )
       resolversAndResults.push(
@@ -447,9 +442,7 @@ function getResult<TData extends object>(
         result = exportForResult()
       } else {
         result = exportForResult(
-          new Promise<Resolved<TData>>((resolve) =>
-            resolversAndResults.push(resolve)
-          )
+          new Promise<TResolved>((resolve) => resolversAndResults.push(resolve))
         )
       }
       resolversAndResults.push(result)

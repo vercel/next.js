@@ -13,13 +13,20 @@ import type {
   TraceQueryOptions,
   TraceQueryResult,
   MemoryEvictionMode,
+  NapiTurbopackGcOptions,
+  LockfileError,
+  LockfileResult,
 } from './generated-native'
+import type * as native from './generated-native'
 
 export type { TraceServerHandle, TraceQueryOptions, TraceQueryResult }
+export type { LockfileError }
 
 export type { NapiTurboEngineOptions as TurboEngineOptions }
 
 export type { MemoryEvictionMode }
+
+export type { NapiTurbopackGcOptions as TurbopackGcOptions }
 
 export type Lockfile = { __napiType: 'Lockfile' }
 
@@ -34,7 +41,7 @@ export interface Binding {
       options: ProjectOptions,
       turboEngineOptions: NapiTurboEngineOptions,
       callbacks?: TurbopackProjectCallbacks
-    ): Promise<Project>
+    ): Promise<TurbopackResult<Project>>
     startTurbopackTraceServerHandle(
       traceFilePath: string,
       port: number | undefined
@@ -93,8 +100,8 @@ export interface Binding {
   lockfileTryAcquire(
     path: string,
     content?: string | null
-  ): Promise<Lockfile | null>
-  lockfileTryAcquireSync(path: string, content?: string | null): Lockfile | null
+  ): Promise<LockfileResult>
+  lockfileTryAcquireSync(path: string, content?: string | null): LockfileResult
   lockfileUnlock(lockfile: Lockfile): Promise<void>
   lockfileUnlockSync(lockfile: Lockfile): void
   codeFrameColumns(
@@ -176,7 +183,8 @@ export interface BuildFeatureUsage {
   invocationCount: number
 }
 
-export type TurbopackResult<T = {}> = T & {
+export type TurbopackResult<T> = {
+  value: T
   issues: Issue[]
 }
 
@@ -254,19 +262,21 @@ export interface NodeJsChunkListUpdate {
   chunks?: Record<string, { type: 'added' | 'deleted' | 'total' | 'partial' }>
 }
 
-export interface NodeJsPartialHmrUpdate extends BaseUpdate {
+/** In-process update; unlike wire updates, it has no resource or issues. */
+export interface NodeJsPartialHmrUpdate {
   type: 'partial'
   instruction: NodeJsEcmascriptMergedUpdate | NodeJsChunkListUpdate
 }
 
-export interface NodeJsRestartHmrUpdate {
-  type: 'restart'
-}
-
-export type NodeJsHmrUpdate =
-  | IssuesUpdate
-  | NodeJsPartialHmrUpdate
-  | NodeJsRestartHmrUpdate
+/** Restores the union flattened by napi. */
+export type ServerHmrUpdate =
+  | { kind: 'none' }
+  | { kind: 'restart' }
+  | {
+      kind: 'partial'
+      /** One update per runtime directory, each touching only its chunks. */
+      updates: NodeJsEcmascriptMergedUpdate[]
+    }
 
 export interface HmrChunkNames {
   /** Relative paths to output chunks that can receive HMR updates (e.g., "server/chunks/ssr/..._.js") */
@@ -311,6 +321,8 @@ export interface UpdateInfo {
 export interface Project {
   update(options: Partial<ProjectOptions>): Promise<void>
 
+  activateLazyChunk(chunkPath: string): Promise<boolean>
+
   writeAnalyzeData(appDirOnly: boolean): Promise<TurbopackResult<void>>
 
   getAllCompilationIssues(): Promise<TurbopackResult<void>>
@@ -327,6 +339,8 @@ export interface Project {
    * end of the build, after `writeAllEntrypointsToDisk`. The Rust implementation
    * walks the whole-app module graph and will error if invoked from a
    * development project, because dev builds do not produce a complete graph.
+   *
+   * @see {@link native.projectFeatureUsage}
    */
   featureUsage(): Promise<BuildFeatureUsage[]>
 
@@ -334,28 +348,33 @@ export interface Project {
     TurbopackResult<RawEntrypoints | {}>
   >
 
-  // Note: only the Server target is implemented in the native binding;
-  // add a Client overload once `all_hmr_update` supports it.
-  allHmrEvents(
-    target: import('./index').HmrTarget.Server
-  ): AsyncIterableIterator<TurbopackResult<NodeJsHmrUpdate>>
+  /**
+   * Pulls the update that brings the server runtimes up to date for the route
+   * with these entries, and records the route's modules as loaded.
+   */
+  getServerHmrUpdate(
+    entryPaths: string[]
+  ): Promise<TurbopackResult<ServerHmrUpdate>>
 
-  hmrEvents(
-    identifier: string,
-    target: import('./index').HmrTarget.Client
+  /**
+   * Forgets what the server runtimes have loaded. Must be called whenever all
+   * server modules are re-evaluated. When the runtimes load a route next, pass
+   * its entries to record its modules as loaded.
+   */
+  resetServerHmrState(entryPaths?: string[]): Promise<void>
+
+  clientHmrEvents(
+    identifier: string
   ): AsyncIterableIterator<TurbopackResult<Update>>
-  hmrEvents(
-    identifier: string,
-    target: import('./index').HmrTarget.Server
-  ): AsyncIterableIterator<TurbopackResult<NodeJsHmrUpdate>>
 
-  hmrChunkNamesSubscribe(
-    target: import('./index').HmrTarget
-  ): AsyncIterableIterator<TurbopackResult<HmrChunkNames>>
+  clientHmrChunkNamesSubscribe(): AsyncIterableIterator<
+    TurbopackResult<HmrChunkNames>
+  >
 
   getSourceForAsset(filePath: string): Promise<string | null>
 
   getSourceMap(filePath: string): Promise<string | null>
+
   getSourceMapSync(filePath: string): string | null
 
   traceSource(
@@ -363,19 +382,24 @@ export interface Project {
     currentDirectoryFileUrl: string
   ): Promise<TurbopackStackFrame | null>
 
+  /** @see {@link native.projectUpdateInfoSubscribe} */
   updateInfoSubscribe(
     aggregationMs: number
-  ): AsyncIterableIterator<TurbopackResult<UpdateMessage>>
+  ): AsyncIterableIterator<UpdateMessage>
 
+  /** @see {@link native.projectCompilationEventsSubscribe} */
   compilationEventsSubscribe(
     eventTypes?: string[]
-  ): AsyncIterableIterator<TurbopackResult<CompilationEvent>>
+  ): AsyncIterableIterator<CompilationEvent>
 
+  /** @see {@link native.projectInvalidateFileSystemCache} */
   invalidateFileSystemCache(): Promise<void>
 
-  shutdown(): Promise<void>
+  /** @see {@link native.projectShutdown} */
+  shutdown(): ReturnType<typeof native.projectShutdown>
 
-  onExit(): Promise<void>
+  /** @see {@link native.projectOnExit} */
+  onExit(): ReturnType<typeof native.projectOnExit>
 }
 
 export type Route =
@@ -391,8 +415,9 @@ export type Route =
       }[]
     }
   | {
-      type: 'app-route'
+      type: 'app-route' | 'app-route-go'
       originalName: string
+      hasActionManifest: boolean
       endpoint: Endpoint
     }
   | {
@@ -414,7 +439,7 @@ export interface Endpoint {
    * After clientChanged() has been awaited it will listen to changes.
    * The async iterator will yield for each change.
    */
-  clientChanged(): Promise<AsyncIterableIterator<TurbopackResult>>
+  clientChanged(): Promise<AsyncIterableIterator<TurbopackResult<void>>>
 
   /**
    * Listen to server-side changes to the endpoint.
@@ -423,7 +448,18 @@ export interface Endpoint {
    */
   serverChanged(
     includeIssues: boolean
-  ): Promise<AsyncIterableIterator<TurbopackResult>>
+  ): Promise<AsyncIterableIterator<TurbopackResult<void>>>
+
+  /**
+   * Listen to changes to the output of the lazily compiled dynamic import
+   * `key`, which serverChanged() and clientChanged() don't include.
+   * After lazyChanged() has been awaited it will listen to changes.
+   * The async iterator will yield for each change.
+   */
+  lazyChanged(
+    server: boolean,
+    key: string
+  ): Promise<AsyncIterableIterator<TurbopackResult<void>>>
 }
 
 interface EndpointConfig {
@@ -449,9 +485,20 @@ export type ServerPath = {
 
 export type WrittenEndpoint =
   | {
+      type: 'native'
+      /** Absent when native compilation failed before publishing an executable. */
+      entryPath?: string
+      serverHmrEntryPaths: []
+      clientPaths: []
+      serverPaths: []
+      config: EndpointConfig
+    }
+  | {
       type: 'nodejs'
       /** The entry path for the endpoint. */
       entryPath: string
+      /** Server HMR entry chunk lists owned by this endpoint. */
+      serverHmrEntryPaths: string[]
       /** All client paths that have been written for the endpoint. */
       clientPaths: string[]
       /** All server paths that have been written for the endpoint. */
@@ -460,6 +507,7 @@ export type WrittenEndpoint =
     }
   | {
       type: 'edge'
+      serverHmrEntryPaths: []
       /** All client paths that have been written for the endpoint. */
       clientPaths: string[]
       /** All server paths that have been written for the endpoint. */
@@ -468,13 +516,16 @@ export type WrittenEndpoint =
     }
   | {
       type: 'none'
+      serverHmrEntryPaths: []
       clientPaths: []
       serverPaths: []
       config: EndpointConfig
     }
 
-export interface ProjectOptions
-  extends Omit<NapiProjectOptions, 'nextConfig' | 'env'> {
+export interface ProjectOptions extends Omit<
+  NapiProjectOptions,
+  'nextConfig' | 'additionalRoots' | 'env'
+> {
   /**
    * The next.config.js contents.
    */
@@ -486,10 +537,10 @@ export interface ProjectOptions
   env: Record<string, string>
 }
 
-export interface PartialProjectOptions
-  extends Omit<NapiPartialProjectOptions, 'nextConfig' | 'env'> {
-  rootPath: NapiProjectOptions['rootPath']
-  projectPath: NapiProjectOptions['projectPath']
+export interface PartialProjectOptions extends Omit<
+  NapiPartialProjectOptions,
+  'nextConfig' | 'env'
+> {
   /**
    * The next.config.js contents.
    */
@@ -536,7 +587,8 @@ export type AppRoute =
       rscHmrEndpoint: Endpoint
     }
   | {
-      type: 'app-route'
+      type: 'app-route' | 'app-route-go'
+      hasActionManifest: boolean
       endpoint: Endpoint
     }
 

@@ -15,6 +15,10 @@ As such, the `<reference path="...">` statements more closely map to the way the
 allow us to refer to top-level declarations in another file without having to `import`/`export` them, which makes no
 sense in the context of a runtime.
 
+The browser runtime includes federation state and the external script loader only when the
+browser chunking context enables module federation. This is a context-wide choice because
+multiple entrypoints can use the same emitted runtime.
+
 ## Why is everything in one crate?
 
 The runtime-agnostic code (`js/src/shared`) was originally placed in `turbopack-ecmascript`, and the runtime-specific

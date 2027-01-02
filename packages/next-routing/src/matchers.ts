@@ -94,6 +94,50 @@ function getConditionValue(
 }
 
 /**
+ * How a condition on a query key that is repeated in the request
+ * (`?a=1&a=2`) is evaluated.
+ *
+ * - `'first-value'`: only the first value is tested, as `URLSearchParams.get`
+ *   returns it. Rewrites, redirects and headers use this.
+ * - `'every-value'`: a `has` condition matches when any value matches, and a
+ *   `missing` condition counts as present only when every value matches. The
+ *   middleware matcher uses this because a route handler may read the first,
+ *   the last or all values of a repeated key: middleware has to run whenever
+ *   any value would require it, and may only be skipped when every value
+ *   allows it. Otherwise appending a duplicate, as in
+ *   `?resource=public&resource=private`, would skip middleware that guards
+ *   `resource=private`.
+ *
+ * The Next.js router's `matchHas` has the same two modes, except that its
+ * single-value mode tests the last value, a pre-existing difference between
+ * the two routers.
+ */
+export type RepeatedValueMode = 'first-value' | 'every-value'
+
+/**
+ * Extracts the values a condition is tested against. Only a repeated query
+ * key in `'every-value'` mode yields more than one.
+ */
+function getConditionValues(
+  condition: RouteHas,
+  url: URL,
+  headers: Headers,
+  repeatedValues: RepeatedValueMode
+): (string | undefined)[] {
+  if (condition.type === 'query' && repeatedValues === 'every-value') {
+    const values = url.searchParams.getAll(condition.key)
+    if (values.length === 0) {
+      return [undefined]
+    }
+    // An empty value counts as absent, as it does for a key that occurs once
+    // (`getConditionValue`), so it never matches a condition: `?skip=&skip=1`
+    // has `skip` for a `has` condition but not for a `missing` one.
+    return values.map((value) => value || undefined)
+  }
+  return [getConditionValue(condition, url, headers)]
+}
+
+/**
  * Normalizes a capture key to only contain a-zA-Z characters
  */
 function normalizeCaptureKey(key: string): string {
@@ -106,7 +150,8 @@ function normalizeCaptureKey(key: string): string {
 export function checkHasConditions(
   has: RouteHas[] | undefined,
   url: URL,
-  headers: Headers
+  headers: Headers,
+  repeatedValues: RepeatedValueMode = 'first-value'
 ): { matched: boolean; captures: Record<string, string> } {
   if (!has || has.length === 0) {
     return { matched: true, captures: {} }
@@ -115,10 +160,21 @@ export function checkHasConditions(
   const captures: Record<string, string> = {}
 
   for (const condition of has) {
-    const actualValue = getConditionValue(condition, url, headers)
-    const result = matchesCondition(actualValue, condition.value)
+    let result: ReturnType<typeof matchesCondition> | undefined
+    for (const actualValue of getConditionValues(
+      condition,
+      url,
+      headers,
+      repeatedValues
+    )) {
+      const candidate = matchesCondition(actualValue, condition.value)
+      if (candidate.matched) {
+        result = candidate
+        break
+      }
+    }
 
-    if (!result.matched) {
+    if (!result) {
       return { matched: false, captures: {} }
     }
 
@@ -144,18 +200,26 @@ export function checkHasConditions(
 export function checkMissingConditions(
   missing: RouteHas[] | undefined,
   url: URL,
-  headers: Headers
+  headers: Headers,
+  repeatedValues: RepeatedValueMode = 'first-value'
 ): boolean {
   if (!missing || missing.length === 0) {
     return true
   }
 
   for (const condition of missing) {
-    const actualValue = getConditionValue(condition, url, headers)
-    const result = matchesCondition(actualValue, condition.value)
+    // If any missing condition matches (for every value of a repeated query
+    // key), the check fails
+    const everyValueMatches = getConditionValues(
+      condition,
+      url,
+      headers,
+      repeatedValues
+    ).every(
+      (actualValue) => matchesCondition(actualValue, condition.value).matched
+    )
 
-    // If any missing condition matches, the check fails
-    if (result.matched) {
+    if (everyValueMatches) {
       return false
     }
   }

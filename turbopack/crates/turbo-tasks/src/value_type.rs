@@ -94,7 +94,7 @@ pub struct ValueType {
     pub evictability: Evictability,
 
     /// An implementation of
-    /// [`VcCellMode::raw_cell`][crate::vc::VcCellMode::raw_cell].
+    /// [`VcCellMode::raw_cell`].
     ///
     /// Allows dynamically constructing a cell using the type id. Used inside of
     /// [`TraitRef`][crate::TraitRef] where we have a type id, but not the concrete type `T` of
@@ -146,7 +146,7 @@ impl ValueType {
     /// Construct a `ValueType` for a non-codec persistence mode
     /// ([`ValueTypePersistence::Skip`] / [`ValueTypePersistence::HashOnly`]).
     ///
-    /// Used by [`#[turbo_tasks::value]`][crate::value] for `serialization =
+    /// Used by [`#[turbo_tasks::value]`][macro@crate::value] for `serialization =
     /// "skip"` and `serialization = "hash"`. For `serialization = "auto" |
     /// "custom"` use [`ValueType::persistable`] instead — its codec functions
     /// inline at the call site.
@@ -161,7 +161,7 @@ impl ValueType {
     /// Construct a `ValueType` whose cells round-trip through the persistent
     /// cache via the auto-derived bincode `Encode` / `Decode` impls.
     ///
-    /// This is internally used by [`#[turbo_tasks::value]`][crate::value] for
+    /// This is internally used by [`#[turbo_tasks::value]`][macro@crate::value] for
     /// `serialization = "auto"` and `serialization = "custom"`.
     pub const fn persistable<T: VcValueType + Encode + Decode<()>>(
         global_name: &'static str,
@@ -312,9 +312,16 @@ pub struct TraitMethod {
     /// method must agree on this attribute (enforced at registration time).
     pub is_root: bool,
 }
+
+// Identity is `(trait_type, index)`, not the address of the `TraitMethod` itself: the `methods`
+// slice is not a named static, so a `&TRAIT_TYPE.methods[i]` evaluated in a `static` of another
+// crate (e.g. the `TRAIT_METHOD` emitted for trait calls) can point to a different copy of the
+// slice than the one reachable from the registry. `TraitType` is a named static, so its address is
+// unique.
 impl Hash for TraitMethod {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        (self as *const TraitMethod).hash(state);
+        std::ptr::hash(self.trait_type, state);
+        self.index.hash(state);
     }
 }
 
@@ -322,7 +329,7 @@ impl Eq for TraitMethod {}
 
 impl PartialEq for TraitMethod {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self, other)
+        std::ptr::eq(self.trait_type, other.trait_type) && self.index == other.index
     }
 }
 impl Debug for TraitMethod {
@@ -330,6 +337,7 @@ impl Debug for TraitMethod {
         f.debug_struct("TraitMethod")
             .field("trait_name", &self.trait_name)
             .field("name", &self.method_name)
+            .field("index", &self.index)
             .field("default_method", &self.default_method)
             .finish()
     }
@@ -342,7 +350,8 @@ impl TraitMethod {
         // SAFETY: Written during single-threaded Lazy init. Lazy provides acquire barrier.
         let raw = unsafe { std::ptr::read(self.trait_type.ty.id.get()) };
         debug_assert!(raw != 0, "TraitMethod::trait_type_id not initialized");
-        unsafe { TraitTypeId::new_unchecked(raw) }
+        // The registry caps trait ids at `TraitTypeId::MAX`, so this cannot truncate.
+        unsafe { TraitTypeId::new_unchecked(raw as u8) }
     }
 
     pub(crate) fn resolve_span(&self, priority: TaskPriority) -> Span {
@@ -467,13 +476,13 @@ mod tests {
     use crate::{self as turbo_tasks, VcValueType, registry};
 
     #[turbo_tasks::value(serialization = "skip")]
-    struct SkipValue(#[turbo_tasks(trace_ignore)] u32);
+    struct SkipValue(u32);
 
     #[turbo_tasks::value(serialization = "hash")]
     struct HashValue(u32);
 
     #[turbo_tasks::value(serialization = "skip", evict = "last")]
-    struct SkipExpensiveValue(#[turbo_tasks(trace_ignore)] u32);
+    struct SkipExpensiveValue(u32);
 
     #[turbo_tasks::value(serialization = "skip", evict = "never", cell = "new", eq = "manual")]
     struct SessionStatefulValue;

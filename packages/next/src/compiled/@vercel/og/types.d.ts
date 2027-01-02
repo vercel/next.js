@@ -47,6 +47,18 @@ type ImageOptions = {
      * @default 'twemoji'
      */
     emoji?: EmojiType;
+    /**
+     * The renderer used to convert the generated SVG to a PNG.
+     *
+     * Defaults to `'resvg'`. Do not use `'sharp'` when image sources are
+     * user-controlled. `'sharp'` is only available in the Node.js runtime;
+     * the Edge runtime always uses `'resvg'`. If `'sharp'` is selected but
+     * `sharp` is not installed, `'resvg'` is used instead.
+     *
+     * @type {'resvg' | 'sharp'}
+     * @default 'resvg'
+     */
+    renderer?: 'resvg' | 'sharp';
 };
 type ImageResponseNodeOptions = ImageOptions & {
     status?: number;

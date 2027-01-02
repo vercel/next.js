@@ -1,24 +1,17 @@
-import { isNextDev, nextTestSetup } from 'e2e-utils'
+import { isNextDev } from 'e2e-utils'
+import { getContentBetween, setupConsole } from '../legacy-link-console-utils'
+import { registerWrappedLinkTests } from '../legacy-link-wrapped-link'
 import { waitForNoRedbox } from 'next-test-utils'
 import { getDeterministicOutput } from '../app-dir/cache-components-errors/utils'
 
 const partialPrefetching = !!process.env.__NEXT_PARTIAL_PREFETCHING
 
+// TODO(deploy-test-completion): Re-enable this suite in deploy mode.
+// It likely asserts local CLI or runtime output that deploy tests do not expose.
+// @force-gate !deploy
 describe('Validations for <Link legacyBehavior>', () => {
-  const { next, skipped } = nextTestSetup({
-    files: __dirname,
-    skipDeployment: true,
-  })
-  if (skipped) return
-  let previousOutputIndex = 0
-
-  beforeEach(() => {
-    previousOutputIndex = next.cliOutput.length
-  })
-
-  function newConsoleOutput() {
-    return next.cliOutput.slice(previousOutputIndex)
-  }
+  const { next, newConsoleOutput, isTurbopack, isRspack } =
+    setupConsole(__dirname)
 
   describe('When rendering from a Server Component', () => {
     describe('Rendering <Link> directly', () => {
@@ -31,7 +24,6 @@ describe('Validations for <Link legacyBehavior>', () => {
           await expect(browser).toDisplayCollapsedRedbox(`
            [
              {
-               "code": "E394",
                "description": "Using a Server Component as a direct child of \`<Link legacyBehavior>\` is not supported. If you need legacyBehavior, wrap your Server Component in a Client Component that renders the Link's \`<a>\` tag.",
                "environmentLabel": "Prerender",
                "label": "Console Error",
@@ -43,7 +35,6 @@ describe('Validations for <Link legacyBehavior>', () => {
                ],
              },
              {
-               "code": "E394",
                "description": "\`legacyBehavior\` is deprecated and will be removed in a future release. A codemod is available to upgrade your components:
 
            npx @next/codemod@latest new-link .
@@ -89,7 +80,6 @@ describe('Validations for <Link legacyBehavior>', () => {
           await expect(browser).toDisplayRedbox(`
            [
              {
-               "code": "E394",
                "description": "Using a Server Component as a direct child of \`<Link legacyBehavior>\` is not supported. If you need legacyBehavior, wrap your Server Component in a Client Component that renders the Link's \`<a>\` tag.",
                "environmentLabel": "Prerender",
                "label": "Console Error",
@@ -101,7 +91,6 @@ describe('Validations for <Link legacyBehavior>', () => {
                ],
              },
              {
-               "code": "E863",
                "description": "\`<Link legacyBehavior>\` received a direct child that is either a Server Component, or JSX that was loaded with React.lazy(). This is not supported. Either remove legacyBehavior, or make the direct child a Client Component that renders the Link's \`<a>\` tag.",
                "environmentLabel": null,
                "label": "Runtime Error",
@@ -138,7 +127,6 @@ describe('Validations for <Link legacyBehavior>', () => {
 
             await expect(browser).toDisplayRedbox(`
              {
-               "code": "E863",
                "description": "\`<Link legacyBehavior>\` received a direct child that is either a Server Component, or JSX that was loaded with React.lazy(). This is not supported. Either remove legacyBehavior, or make the direct child a Client Component that renders the Link's \`<a>\` tag.",
                "environmentLabel": null,
                "label": "Runtime Error",
@@ -166,7 +154,6 @@ describe('Validations for <Link legacyBehavior>', () => {
 
             await expect(browser).toDisplayRedbox(`
              {
-               "code": "E863",
                "description": "\`<Link legacyBehavior>\` received a direct child that is either a Server Component, or JSX that was loaded with React.lazy(). This is not supported. Either remove legacyBehavior, or make the direct child a Client Component that renders the Link's \`<a>\` tag.",
                "environmentLabel": null,
                "label": "Runtime Error",
@@ -216,7 +203,6 @@ describe('Validations for <Link legacyBehavior>', () => {
           await expect(browser).toDisplayRedbox(`
            [
              {
-               "code": "E394",
                "description": "Using a Lazy Component as a direct child of \`<Link legacyBehavior>\` from a Server Component is not supported. If you need legacyBehavior, wrap your Lazy Component in a Client Component that renders the Link's \`<a>\` tag.",
                "environmentLabel": "Prerender",
                "label": "Console Error",
@@ -228,7 +214,6 @@ describe('Validations for <Link legacyBehavior>', () => {
                ],
              },
              {
-               "code": "E863",
                "description": "\`<Link legacyBehavior>\` received a direct child that is either a Server Component, or JSX that was loaded with React.lazy(). This is not supported. Either remove legacyBehavior, or make the direct child a Client Component that renders the Link's \`<a>\` tag.",
                "environmentLabel": null,
                "label": "Runtime Error",
@@ -254,194 +239,10 @@ describe('Validations for <Link legacyBehavior>', () => {
       })
     })
 
-    describe('Rendering a Client Component that renders <Link>', () => {
-      it('does not warn if the child is a synchronous server component', async () => {
-        const browser = await next.browser(
-          '/validations/rsc-that-renders-client/synchronous'
-        )
-
-        if (isNextDev) {
-          await waitForNoRedbox(browser)
-        } else {
-          expect(newConsoleOutput()).toEqual('')
-        }
-      })
-
-      it('throws an error if the child is an asynchronous server component', async () => {
-        const browser = await next.browser(
-          '/validations/rsc-that-renders-client/asynchronous'
-        )
-
-        if (isNextDev) {
-          await expect(browser).toDisplayRedbox(`
-           {
-             "code": "E863",
-             "description": "\`<Link legacyBehavior>\` received a direct child that is either a Server Component, or JSX that was loaded with React.lazy(). This is not supported. Either remove legacyBehavior, or make the direct child a Client Component that renders the Link's \`<a>\` tag.",
-             "environmentLabel": null,
-             "label": "Runtime Error",
-             "source": "app/validations/rsc-that-renders-client/client-link.tsx (7:10) @ ClientLink
-           > 7 |   return <Link legacyBehavior passHref {...props} />
-               |          ^",
-             "stack": [
-               "ClientLink app/validations/rsc-that-renders-client/client-link.tsx (7:10)",
-               "Page app/validations/rsc-that-renders-client/asynchronous/page.tsx (7:7)",
-             ],
-           }
-          `)
-        } else {
-          const output = getContentBetween({
-            input: newConsoleOutput(),
-            endContent: '   at',
-          })
-
-          expect(output).toMatchInlineSnapshot(
-            `"⨯ Error: \`<Link legacyBehavior>\` received a direct child that is either a Server Component, or JSX that was loaded with React.lazy(). This is not supported. Either remove legacyBehavior, or make the direct child a Client Component that renders the Link's \`<a>\` tag."`
-          )
-        }
-      })
-
-      describe('does not warn or throw if you pass a client component', () => {
-        it('with no prefetch config', async () => {
-          const browser = await next.browser(
-            '/validations/rsc-that-renders-client/client/default'
-          )
-          if (isNextDev) {
-            // FIXME(NAR-876): false positive due to debug info blocking the child
-            // await waitForNoRedbox(browser)
-
-            await expect(browser).toDisplayRedbox(`
-             {
-               "code": "E863",
-               "description": "\`<Link legacyBehavior>\` received a direct child that is either a Server Component, or JSX that was loaded with React.lazy(). This is not supported. Either remove legacyBehavior, or make the direct child a Client Component that renders the Link's \`<a>\` tag.",
-               "environmentLabel": null,
-               "label": "Runtime Error",
-               "source": "app/validations/rsc-that-renders-client/client-link.tsx (7:10) @ ClientLink
-             > 7 |   return <Link legacyBehavior passHref {...props} />
-                 |          ^",
-               "stack": [
-                 "ClientLink app/validations/rsc-that-renders-client/client-link.tsx (7:10)",
-                 "Page app/validations/rsc-that-renders-client/client/default/page.tsx (7:7)",
-               ],
-             }
-            `)
-          } else {
-            expect(newConsoleOutput()).toEqual('')
-          }
-        })
-
-        it('with runtime prefetch', async () => {
-          const browser = await next.browser(
-            '/validations/rsc-that-renders-client/client/runtime'
-          )
-
-          if (isNextDev) {
-            // FIXME(NAR-876): false positive due to debug info blocking the child
-            // await waitForNoRedbox(browser)
-
-            await expect(browser).toDisplayRedbox(`
-             {
-               "code": "E863",
-               "description": "\`<Link legacyBehavior>\` received a direct child that is either a Server Component, or JSX that was loaded with React.lazy(). This is not supported. Either remove legacyBehavior, or make the direct child a Client Component that renders the Link's \`<a>\` tag.",
-               "environmentLabel": null,
-               "label": "Runtime Error",
-               "source": "app/validations/rsc-that-renders-client/client-link.tsx (7:10) @ ClientLink
-             > 7 |   return <Link legacyBehavior passHref {...props} />
-                 |          ^",
-               "stack": [
-                 "ClientLink app/validations/rsc-that-renders-client/client-link.tsx (7:10)",
-                 "Page app/validations/rsc-that-renders-client/client/runtime/page.tsx (9:7)",
-               ],
-             }
-            `)
-          } else {
-            expect(newConsoleOutput()).toEqual('')
-          }
-        })
-
-        it('in dynamic code', async () => {
-          const browser = await next.browser(
-            '/validations/rsc-that-renders-client/client/dynamic'
-          )
-          if (isNextDev) {
-            await waitForNoRedbox(browser)
-          } else {
-            expect(newConsoleOutput()).toEqual('')
-          }
-        })
-      })
-
-      describe('does not warn or throw if you pass a server component into a client component', () => {
-        it('with no prefetch config', async () => {
-          const browser = await next.browser(
-            '/validations/rsc-that-renders-client/client-with-rsc-child/default'
-          )
-
-          if (isNextDev) {
-            // FIXME(NAR-876): false positive due to debug info blocking the child
-            // await waitForNoRedbox(browser)
-
-            await expect(browser).toDisplayRedbox(`
-             {
-               "code": "E863",
-               "description": "\`<Link legacyBehavior>\` received a direct child that is either a Server Component, or JSX that was loaded with React.lazy(). This is not supported. Either remove legacyBehavior, or make the direct child a Client Component that renders the Link's \`<a>\` tag.",
-               "environmentLabel": null,
-               "label": "Runtime Error",
-               "source": "app/validations/rsc-that-renders-client/client-link.tsx (7:10) @ ClientLink
-             > 7 |   return <Link legacyBehavior passHref {...props} />
-                 |          ^",
-               "stack": [
-                 "ClientLink app/validations/rsc-that-renders-client/client-link.tsx (7:10)",
-                 "Page app/validations/rsc-that-renders-client/client-with-rsc-child/default/page.tsx (7:7)",
-               ],
-             }
-            `)
-          } else {
-            expect(newConsoleOutput()).toEqual('')
-          }
-        })
-
-        it('with runtime prefetch', async () => {
-          const browser = await next.browser(
-            '/validations/rsc-that-renders-client/client-with-rsc-child/runtime'
-          )
-
-          if (isNextDev) {
-            // FIXME(NAR-876): false positive due to debug info blocking the child
-            // await waitForNoRedbox(browser)
-
-            await expect(browser).toDisplayRedbox(`
-             {
-               "code": "E863",
-               "description": "\`<Link legacyBehavior>\` received a direct child that is either a Server Component, or JSX that was loaded with React.lazy(). This is not supported. Either remove legacyBehavior, or make the direct child a Client Component that renders the Link's \`<a>\` tag.",
-               "environmentLabel": null,
-               "label": "Runtime Error",
-               "source": "app/validations/rsc-that-renders-client/client-link.tsx (7:10) @ ClientLink
-             > 7 |   return <Link legacyBehavior passHref {...props} />
-                 |          ^",
-               "stack": [
-                 "ClientLink app/validations/rsc-that-renders-client/client-link.tsx (7:10)",
-                 "Page app/validations/rsc-that-renders-client/client-with-rsc-child/runtime/page.tsx (9:7)",
-               ],
-             }
-            `)
-          } else {
-            expect(newConsoleOutput()).toEqual('')
-          }
-        })
-
-        it('in dynamic code', async () => {
-          const browser = await next.browser(
-            '/validations/rsc-that-renders-client/client-with-rsc-child/dynamic'
-          )
-
-          if (isNextDev) {
-            await waitForNoRedbox(browser)
-          } else {
-            expect(newConsoleOutput()).toEqual('')
-          }
-        })
-      })
-    })
+    // Webpack dev runs the wrapped-link cases in a separate worker.
+    if (!isNextDev || isTurbopack || isRspack) {
+      registerWrappedLinkTests(next, newConsoleOutput)
+    }
   })
 
   describe('When rendering from a Client Component', () => {
@@ -451,7 +252,6 @@ describe('Validations for <Link legacyBehavior>', () => {
       if (isNextDev) {
         await expect(browser).toDisplayRedbox(`
          {
-           "code": "E320",
            "description": "No children were passed to <Link> with \`href\` of \`/about\` but one child is required https://nextjs.org/docs/messages/link-no-children",
            "environmentLabel": null,
            "label": "Runtime Error",
@@ -483,7 +283,6 @@ describe('Validations for <Link legacyBehavior>', () => {
       if (isNextDev) {
         await expect(browser).toDisplayRedbox(`
          {
-           "code": "E266",
            "description": "Multiple children were passed to <Link> with \`href\` of \`/about\` but only one child is supported https://nextjs.org/docs/messages/link-multiple-children 
          Open your browser's console to view the Component stack trace.",
            "environmentLabel": null,
@@ -524,7 +323,6 @@ describe('Validations for <Link legacyBehavior>', () => {
       if (isNextDev) {
         await expect(browser).toDisplayRedbox(`
          {
-           "code": "E863",
            "description": "\`<Link legacyBehavior>\` received a direct child that is either a Server Component, or JSX that was loaded with React.lazy(). This is not supported. Either remove legacyBehavior, or make the direct child a Client Component that renders the Link's \`<a>\` tag.",
            "environmentLabel": null,
            "label": "Runtime Error",
@@ -549,31 +347,3 @@ describe('Validations for <Link legacyBehavior>', () => {
     })
   })
 })
-
-function getContentBetween({
-  input,
-  startContent,
-  endContent,
-}: {
-  input: string
-  startContent?: string
-  endContent?: string
-}): string {
-  const lines = input.split('\n')
-
-  const startIdx = startContent
-    ? lines.findIndex((line) => line.includes(startContent))
-    : -1
-
-  const endIdx = endContent
-    ? lines.findIndex((line) => line.includes(endContent))
-    : -1
-
-  if (startContent && startIdx < 0) return ''
-  if (endContent && endIdx >= 0 && endIdx <= startIdx) return ''
-
-  const sliceStart = startIdx >= 0 ? startIdx + 1 : 0
-  const sliceEnd = endIdx > sliceStart ? endIdx : undefined
-
-  return lines.slice(sliceStart, sliceEnd).join('\n')
-}

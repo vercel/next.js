@@ -1,4 +1,4 @@
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 export {
   createTemporaryReferenceSet,
   renderToReadableStream,
@@ -7,7 +7,7 @@ export {
   decodeFormState,
 } from 'react-server-dom-webpack/server'
 
-// eslint-disable-next-line import/no-extraneous-dependencies
+// oxlint-disable-next-line import-js/no-extraneous-dependencies
 export { prerender } from 'react-server-dom-webpack/static'
 
 // Node.js-specific Flight APIs, needed by stream-ops.node.ts via ComponentMod.
@@ -22,7 +22,7 @@ type FlightPrerenderToNodeStream = (...args: any[]) => Promise<{
   prelude: import('node:stream').Readable
 }>
 
-/* eslint-disable import/no-extraneous-dependencies */
+/* oxlint-disable import-js/no-extraneous-dependencies */
 export let renderToPipeableStream: FlightRenderToPipeableStream | undefined
 export let prerenderToNodeStream: FlightPrerenderToNodeStream | undefined
 if (process.env.__NEXT_USE_NODE_STREAMS) {
@@ -36,7 +36,7 @@ if (process.env.__NEXT_USE_NODE_STREAMS) {
   renderToPipeableStream = undefined
   prerenderToNodeStream = undefined
 }
-/* eslint-enable import/no-extraneous-dependencies */
+/* oxlint-enable import-js/no-extraneous-dependencies */
 
 // TODO: Just re-export `* as ReactServer`
 export { captureOwnerStack, createElement, Fragment } from 'react'
@@ -58,7 +58,7 @@ export {
 } from '../request/params'
 export * as serverHooks from '../../client/components/hooks-server-context'
 export { HTTPAccessFallbackBoundary } from '../../client/components/http-access-fallback/error-boundary'
-export { createMetadataComponents } from '../../lib/metadata/metadata'
+export { createMetadataComponents } from '../../lib/metadata'
 export { RootLayoutBoundary } from '../../lib/framework/boundary-components'
 
 export { preloadStyle, preloadFont, preconnect } from './rsc/preloads'

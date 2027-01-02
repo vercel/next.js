@@ -56,6 +56,7 @@ export function createPreviewBuildsReadTokenGetter() {
     return async () => null
   }
 
+  /** @type {string | null} */
   let cachedToken = null
   let cachedTokenExpiresAt = 0
 
@@ -83,16 +84,40 @@ export function createPreviewBuildsReadTokenGetter() {
 }
 
 /**
- * URL of the `next` preview tarball for a commit. `vercel-packages` answers
- * with a redirect to Vercel Blob, which only serves the tarball once
+ * URL of the preview tarball of `packageName` for a commit. `vercel-packages`
+ * answers with a redirect to Vercel Blob, which only serves the tarball once
  * `upload-preview-tarballs` has published it.
  *
  * @param {string | undefined} baseUrl
  * @param {string} commitSha
+ * @param {string} packageName
  * @returns {string}
  */
-export function previewTarballUrl(baseUrl, commitSha) {
-  return `${baseUrl || DEFAULT_PREVIEW_BUILDS_BASE_URL}/commits/${commitSha}/next`
+export function previewTarballUrl(baseUrl, commitSha, packageName) {
+  return `${baseUrl || DEFAULT_PREVIEW_BUILDS_BASE_URL}/commits/${commitSha}/${packageName}`
+}
+
+/**
+ * The reverse of `previewTarballUrl`: the commit that a preview build URL
+ * refers to, or null when `url` was not built from `baseUrl`.
+ *
+ * @param {string | undefined} url
+ * @param {string | undefined} baseUrl
+ * @returns {string | null} the commit
+ */
+export function getCommitFromPreviewBuildUrl(url, baseUrl) {
+  if (url === undefined) {
+    return null
+  }
+  const commitsPrefix = `${baseUrl || DEFAULT_PREVIEW_BUILDS_BASE_URL}/commits/`
+  if (!url.startsWith(commitsPrefix)) {
+    return null
+  }
+  const [commitSha] = url.slice(commitsPrefix.length).split('/')
+  if (commitSha.length === 0) {
+    return null
+  }
+  return commitSha
 }
 
 /**
@@ -213,7 +238,7 @@ export async function assertPreviewTarballPublished({
   previewBuildsBaseUrl,
   getReadToken,
 }) {
-  const url = previewTarballUrl(previewBuildsBaseUrl, commitSha)
+  const url = previewTarballUrl(previewBuildsBaseUrl, commitSha, 'next')
   const { published, lastResponse, responseHeaders } = await probeTarball(
     url,
     await requestHeaders(getReadToken ?? (async () => null))
@@ -227,7 +252,7 @@ export async function assertPreviewTarballPublished({
 }
 
 /**
- * Polls until the `next` preview tarball for `commitSha` is downloadable.
+ * Polls until the requested preview package for `commitSha` is downloadable.
  * Rejects when `timeoutMs` elapses before that happens. Every response other
  * than a success is treated as "not ready", so a transient blob or edge error
  * does not end the wait early.
@@ -238,6 +263,7 @@ export async function assertPreviewTarballPublished({
  * @param {number} options.timeoutMs
  * @param {() => Promise<string | null>} [options.getReadToken]
  * @param {number} [options.pollIntervalMs]
+ * @param {string} [options.packageName]
  * @returns {Promise<void>}
  */
 export async function waitForPreviewTarball({
@@ -246,8 +272,9 @@ export async function waitForPreviewTarball({
   timeoutMs,
   getReadToken = async () => null,
   pollIntervalMs = POLL_INTERVAL_MS,
+  packageName = 'next',
 }) {
-  const url = previewTarballUrl(previewBuildsBaseUrl, commitSha)
+  const url = previewTarballUrl(previewBuildsBaseUrl, commitSha, packageName)
   const startedAt = Date.now()
   const deadline = startedAt + timeoutMs
   let lastProgressLogAt = startedAt
@@ -304,7 +331,6 @@ async function main() {
   const { values } = parseArgs({
     options: {
       'commit-sha': { type: 'string' },
-      'preview-builds-base-url': { type: 'string' },
       'timeout-minutes': { type: 'string' },
     },
   })
@@ -329,7 +355,7 @@ async function main() {
 
   await waitForPreviewTarball({
     commitSha,
-    previewBuildsBaseUrl: values['preview-builds-base-url'],
+    previewBuildsBaseUrl: process.env.NEXT_TEST_PREVIEW_BUILDS_BASE_URL,
     timeoutMs: timeoutMinutes * 60_000,
     getReadToken: createPreviewBuildsReadTokenGetter(),
   })

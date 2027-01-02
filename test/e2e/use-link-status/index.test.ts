@@ -1,5 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
-import { retry, waitFor } from 'next-test-utils'
+import { retry } from 'next-test-utils'
 
 describe('useLinkStatus', () => {
   const { next } = nextTestSetup({
@@ -135,11 +135,11 @@ describe('useLinkStatus', () => {
     // Click server action button for home
     await browser.elementById('server-action-home-btn').click()
 
-    await waitFor(1000) // buffer for server action to return a redirect
-
-    // Pending state for post 2 should be gone
-    const post2Loading = await browser.elementsByCss('#post-2-loading')
-    expect(post2Loading.length).toBe(0)
+    // Pending state for post 2 should be gone once the server action returns a redirect
+    await retry(async () => {
+      const post2Loading = await browser.elementsByCss('#post-2-loading')
+      expect(post2Loading.length).toBe(0)
+    })
 
     // Wait for navigation to complete and verify we end up on home
     await browser.waitForIdleNetwork()

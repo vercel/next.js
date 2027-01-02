@@ -3,6 +3,7 @@ import { join } from 'path'
 import { spawn } from 'child_process'
 import { fetchViaHTTP, findPort, killApp } from 'next-test-utils'
 import webdriver from 'next-webdriver'
+import { getPreferencesDir } from './lib/utils'
 import {
   resolveTestPkgPaths,
   serializeTestPkgPathsEnv,
@@ -46,13 +47,20 @@ export const run = async (
   options:
     | execa.Options
     | {
+        cwd?: string
         reject?: boolean
         env?: Record<string, string>
       }
 ) => {
   return execa('node', [CNA_PATH].concat(args), {
-    // tests with options.reject false are expected to exit(1) so don't inherit
-    stdio: options.reject === false ? 'pipe' : 'inherit',
+    // tests with options.reject false are expected to exit(1) so don't inherit;
+    // close stdin for non-interactive runs so unexpected fallback prompts
+    // fail fast instead of hanging until the Jest timeout.
+    stdio:
+      options.reject === false ||
+      ('input' in options && options.input !== undefined)
+        ? 'pipe'
+        : ['ignore', 'inherit', 'inherit'],
     ...options,
     env: {
       ...process.env,
@@ -63,11 +71,17 @@ export const run = async (
       // doesn't survive being copied into the isolated test directory.
       // Clear the variable to mirror CI behavior across environments.
       npm_config_user_agent: undefined,
+      // Give real `npm install` calls extra fetch retries so transient registry
+      // `ECONNRESET` aborts on CI don't fail the suite immediately.
+      npm_config_fetch_retries: '5',
+      npm_config_fetch_retry_mintimeout: '2000',
+      npm_config_fetch_retry_maxtimeout: '15000',
       // Forward all packed workspace tarballs so CNA can install siblings
       // (`next-rspack`, `eslint-config-next`, ...) from their own tarballs
       // when running tests directly (without `run-tests.js`).
       NEXT_TEST_PKG_PATHS: serializeTestPkgPathsEnv(),
       ...options.env,
+      NEXT_PRIVATE_TEST_CONFIG_DIR: getPreferencesDir(options.cwd),
       NEXT_PRIVATE_TEST_VERSION: nextJSVersion,
     },
   })
@@ -213,6 +227,7 @@ export async function tryNextDev({
 
 export {
   createNextApp,
+  getPreferencesDir,
   projectFilesShouldExist,
   projectFilesShouldNotExist,
   projectShouldHaveNoGitChanges,
