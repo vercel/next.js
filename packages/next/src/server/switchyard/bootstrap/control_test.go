@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -12,17 +11,25 @@ import (
 	"time"
 
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/contracts"
-	"github.com/vercel/next.js/packages/next/src/server/switchyard/services/goworker"
 )
 
 func TestReadControlSkipsBadLinesAndStopsAtEOF(t *testing.T) {
-	var got []string
-	var errs int
-	readControl(strings.NewReader("{\"event\":\"gone\",\"address\":\"a\",\"token\":\"t\"}\nnot json\n{\"event\":\"gone\",\"address\":\"b\",\"token\":\"t\"}"),
-		func(m controlMessage) { got = append(got, m.Address) },
-		func(error) { errs++ })
-	if strings.Join(got, ",") != "a,b" || errs != 1 {
-		t.Errorf("got %v, %d errors", got, errs)
+	f := newSwitchyard(http.NotFoundHandler(), &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 3000}, time.Second)
+	var errs []string
+	readControl(strings.NewReader(strings.Join([]string{
+		`{"event":"worker","page":"/a","address":"127.0.0.1:1","token":"a","headers":{"x-token":"a"},"later":1}`,
+		`not json`,
+		`{"event":"later"}`,
+		`{"event":"worker","page":"/c","address":"127.0.0.1:3","token":"c","headers":{"x-token":"c"}}`,
+	}, "\n")), f.apply, func(err error) { errs = append(errs, err.Error()) })
+
+	workers := f.state.workers
+	if len(workers) != 2 || workers["/a"] == nil || workers["/c"] == nil {
+		t.Errorf("workers %v, want /a and /c", workers)
+	}
+	// The first error is the JSON decoder's, for "not json".
+	if len(errs) != 2 || errs[1] != `unknown event "later"` {
+		t.Errorf("errors %q", errs)
 	}
 }
 
@@ -30,17 +37,26 @@ const enabledTable = `{"contract":{"version":"` + contracts.TableVersion + `"},"
 "nodePrefixes":[],"nodeRequestHeaders":[],"nodeExact":[],"goExact":{"/api/echo":"/api/echo/route"},"dynamic":[],
 "direct":{"stripRequestHeaders":["x-name"],"stripRequestHeaderPrefixes":[]}}`
 
+// sendTable gives f a table on a line as Node writes it, and returns the error
+// f reports.
+func sendTable(f *switchyard, table string) (reported error) {
+	line := `{"event":"table","table":` + strings.ReplaceAll(table, "\n", "") + `}`
+	readControl(strings.NewReader(line), f.apply, func(err error) { reported = err })
+	return reported
+}
+
 func TestApplyKeepsTheTableAndWorkersNodeReports(t *testing.T) {
 	f := newSwitchyard(http.NotFoundHandler(), &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 3000}, time.Second)
-	f.apply(controlMessage{Event: "table", Table: json.RawMessage(enabledTable)})
-	f.apply(controlMessage{Event: "worker", Page: "/api/echo/route",
-		Address: "127.0.0.1:51300", TokenHeader: "x-next-internal-go-token", Token: "secret"})
+	if err := sendTable(f, enabledTable); err != nil {
+		t.Fatal(err)
+	}
+	f.apply(contracts.WorkerReady{Page: "/api/echo/route", Address: "127.0.0.1:51300", Token: "secret"})
 	s := f.state
 	if s.table == nil {
 		t.Fatal("no table")
 	}
 	up := s.workers["/api/echo/route"]
-	if up == nil || up.Address != "127.0.0.1:51300" || up.TokenHeader != "X-Next-Internal-Go-Token" {
+	if up == nil || up.Address != "127.0.0.1:51300" {
 		t.Fatalf("worker %+v", up)
 	}
 
@@ -54,20 +70,19 @@ func TestApplyKeepsTheTableAndWorkersNodeReports(t *testing.T) {
 		strings.Replace(enabledTable, `"dynamic":[]`, `"dynamic":[{"path":[{"rest":"a","min":1},"x"]}]`, 1),
 		strings.Replace(enabledTable, `"dynamic":[]`, `"dynamic":[{"path":[{"param":"id","suffix":".json"}]}]`, 1),
 	} {
-		f.apply(controlMessage{Event: "table", Table: json.RawMessage(unreadable)})
-		if f.state.table != s.table || f.state.settings != s.settings {
+		if err := sendTable(f, unreadable); err == nil || f.state.table != s.table || f.state.settings != s.settings {
 			t.Errorf("an unreadable table replaced the previous one: %s", unreadable)
 		}
 	}
 
 	// A late gone for an earlier worker that had the same port leaves this
 	// one in place.
-	f.apply(controlMessage{Event: "gone", Address: "127.0.0.1:51300", Token: "earlier"})
+	f.apply(contracts.WorkerGone{Address: "127.0.0.1:51300", Token: "earlier"})
 	if f.state.workers["/api/echo/route"] == nil {
 		t.Fatal("a gone for another worker's token removed this one")
 	}
 
-	f.apply(controlMessage{Event: "gone", Address: "127.0.0.1:51300", Token: "secret"})
+	f.apply(contracts.WorkerGone{Address: "127.0.0.1:51300", Token: "secret"})
 	if len(f.state.workers) != 0 {
 		t.Errorf("workers after gone: %v", f.state.workers)
 	}
@@ -84,12 +99,14 @@ func TestARequestSeesOneTableWithItsSettingsWhileTablesAlternate(t *testing.T) {
 	t.Cleanup(worker.Close)
 	f := newSwitchyard(http.NotFoundHandler(), &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 3000}, time.Second)
 	for _, name := range []string{"a", "b"} {
-		f.apply(controlMessage{Event: "worker", Page: name, Route: name,
-			Address: worker.Listener.Addr().String(), TokenHeader: "x-next-internal-go-token", Token: name})
+		f.apply(contracts.WorkerReady{Page: name, Address: worker.Listener.Addr().String(), Token: name,
+			Headers: map[string]string{"x-matched-path": name}})
 	}
 	applyTable := func(name string) {
 		table := strings.NewReplacer("/api/echo/route", name, "x-name", "x-"+name).Replace(enabledTable)
-		f.apply(controlMessage{Event: "table", Table: json.RawMessage(table)})
+		if err := sendTable(f, table); err != nil {
+			t.Error(err)
+		}
 	}
 	applyTable("a")
 
@@ -134,9 +151,11 @@ func TestFirstRequestGoesToNodeUntilTheWorkerIsAnnounced(t *testing.T) {
 	}))
 	t.Cleanup(worker.Close)
 	f := newSwitchyard(toNode, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 3000}, time.Second)
-	f.apply(controlMessage{Event: "table", Table: json.RawMessage(enabledTable)})
-	announced := controlMessage{Event: "worker", Page: "/api/echo/route", Route: "/api/echo",
-		Address: worker.Listener.Addr().String(), TokenHeader: "x-next-internal-go-token", Token: "secret"}
+	if err := sendTable(f, enabledTable); err != nil {
+		t.Fatal(err)
+	}
+	announced := contracts.WorkerReady{Page: "/api/echo/route", Address: worker.Listener.Addr().String(), Token: "secret",
+		Headers: map[string]string{"x-next-internal-go-token": "secret"}}
 	request := func() string {
 		w := httptest.NewRecorder()
 		f.dispatch.ServeHTTP(w, httptest.NewRequest("GET", "/api/echo", nil))
@@ -144,47 +163,12 @@ func TestFirstRequestGoesToNodeUntilTheWorkerIsAnnounced(t *testing.T) {
 	}
 
 	f.apply(announced)
-	f.apply(controlMessage{Event: "gone", Address: announced.Address, Token: "secret"})
+	f.apply(contracts.WorkerGone{Address: announced.Address, Token: "secret"})
 	if res := request(); res != "node" {
 		t.Fatalf("after gone: %q", res)
 	}
 	f.apply(announced)
 	if res := request(); res != "go" {
 		t.Fatalf("after worker: %q", res)
-	}
-}
-
-func TestApplyIgnoresIncompleteWorkerMessages(t *testing.T) {
-	f := newSwitchyard(http.NotFoundHandler(), &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 3000}, time.Second)
-	complete := controlMessage{Event: "worker", Page: "/api/echo/route",
-		Address: "127.0.0.1:51300", TokenHeader: "x-next-internal-go-token", Token: "secret"}
-	for _, drop := range []func(*controlMessage){
-		func(m *controlMessage) { m.Page = "" },
-		func(m *controlMessage) { m.Address = "" },
-		func(m *controlMessage) { m.TokenHeader = "" },
-		func(m *controlMessage) { m.Token = "" },
-	} {
-		msg := complete
-		drop(&msg)
-		f.apply(msg)
-	}
-	if len(f.state.workers) != 0 {
-		t.Errorf("workers from incomplete messages: %v", f.state.workers)
-	}
-	f.apply(complete)
-	f.apply(controlMessage{Event: "gone", Address: "127.0.0.1:51300"})
-	if f.state.workers["/api/echo/route"] == nil {
-		t.Error("a gone without a token removed a worker")
-	}
-}
-
-func TestApplyGoneSkipsWorkersWithoutAToken(t *testing.T) {
-	f := newSwitchyard(http.NotFoundHandler(), &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 3000}, time.Second)
-	f.state = directState{workers: map[string]*goworker.Worker{
-		"/api/echo/route": {Address: "127.0.0.1:51300"},
-	}}
-	f.apply(controlMessage{Event: "gone", Address: "127.0.0.1:51300", Token: "secret"})
-	if f.state.workers["/api/echo/route"] == nil {
-		t.Error("a gone removed a worker with no token")
 	}
 }

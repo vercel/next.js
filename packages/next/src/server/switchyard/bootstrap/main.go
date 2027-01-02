@@ -17,8 +17,8 @@
 //	  - If it can't listen, it prints the error on stderr and exits 1; Node
 //	    reports "Failed to start server".
 //	  - Node writes control messages to stdin, one JSON object per line
-//	    (control.go): the route table, then route.go workers as they start
-//	    and stop.
+//	    (contracts/messages.go): the route table, then route.go workers as
+//	    they start and stop.
 //	  - On stdin EOF (Node exited or asked it to stop), SIGINT or SIGTERM it
 //	    stops accepting, finishes in-flight requests and exits 0.
 //	  - It runs Go code on at most 4 threads at once; a GOMAXPROCS environment
@@ -36,6 +36,7 @@ import (
 	"runtime"
 	"syscall"
 
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/contracts"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/httpserver"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/services"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/services/node"
@@ -105,7 +106,7 @@ func main() {
 // stopRequested is closed on stdin EOF, SIGINT or SIGTERM, whichever comes
 // first. Stdin is a pipe from Node, so EOF also means Node has died. Until
 // then, each line Node writes there is a control message for apply.
-func stopRequested(apply func(controlMessage)) <-chan struct{} {
+func stopRequested(apply func(contracts.Message)) <-chan struct{} {
 	stop := make(chan struct{})
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)

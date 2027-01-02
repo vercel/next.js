@@ -253,7 +253,7 @@ function spawnSwitchyard(
     return exited
   }
   // Control messages to Switchyard, one JSON object per line on its stdin
-  // (src/server/switchyard/bootstrap/control.go): the route table once the
+  // (src/server/switchyard/contracts/messages.go): the route table once the
   // router has loaded, then each route.go worker as Node starts or retires it.
   const send: SwitchyardProcess['send'] = (message) => {
     if (!closing) switchyard.stdin.write(JSON.stringify(message) + '\n')

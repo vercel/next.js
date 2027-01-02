@@ -1,7 +1,7 @@
 // Code generated from table.json by generate.cjs. DO NOT EDIT.
 package contracts
 
-const TableVersion = "17001d4fcff5ae7eea6ad5b9b2f108ada01aef136f8303916184f8d0057ccab4"
+const TableVersion = "d4a9eacd1758412062bca8f76168d0db783694989df717f68ad6ed1f5803016f"
 
 type Table struct {
 	Reason             string            `json:"reason"`
