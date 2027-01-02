@@ -56,6 +56,17 @@ async fn canonicalize_following_reexports(
     {
         return Ok(Vc::upcast(*module));
     }
+    // Self-acceptance stops HMR propagation at the locals module, leaving a cached
+    // facade bound to the old exports. Keep the namespace and its HMR boundary together.
+    if module
+        .await?
+        .compile_time_info
+        .await?
+        .hot_module_replacement_enabled
+        && module.analyze().await?.has_self_accept
+    {
+        return Ok(Vc::upcast(*module));
+    }
     Ok(match part {
         None => Vc::upcast(EcmascriptModuleFacadeModule::new(Vc::upcast(*module))),
         Some(ModulePart::Evaluation) => Vc::upcast(EcmascriptModuleLocalsModule::new(*module)),

@@ -186,6 +186,8 @@ pub struct AnalyzeEcmascriptModuleResult {
     /// `true` when the module contains a direct `eval(...)` call, which can access bindings in
     /// its lexical scope by name. Such a module must not be merged with others.
     pub has_direct_eval: bool,
+    /// Whether the module accepts its own HMR updates.
+    pub has_self_accept: bool,
 
     /// `None` when the module accesses no environment variables, which is most modules. Read
     /// through [`Self::env_var_info`].
@@ -288,6 +290,7 @@ struct AnalyzeEcmascriptModuleResultBuilder {
     source_map: Option<ResolvedVc<Box<dyn GenerateSourceMap>>>,
     cjs_static_exports: Option<CjsStaticExports>,
     has_direct_eval: bool,
+    has_self_accept: bool,
 
     env_var_info_runtime: FxIndexMap<RcStr, EnvVarAccessMode>,
     env_var_info_runtime_all: bool,
@@ -316,6 +319,7 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             source_map: None,
             cjs_static_exports: None,
             has_direct_eval: false,
+            has_self_accept: false,
             env_var_info_runtime: Default::default(),
             env_var_info_runtime_all: false,
             #[cfg(debug_assertions)]
@@ -639,6 +643,7 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             source_map: self.source_map,
             cjs_static_exports: self.cjs_static_exports,
             has_direct_eval: self.has_direct_eval,
+            has_self_accept: self.has_self_accept,
             env_var_info,
         })
     }
@@ -3778,6 +3783,15 @@ where
         | WellKnownFunctionKind::ModuleHotDecline) => {
             let is_accept = matches!(kind, WellKnownFunctionKind::ModuleHotAccept);
             let args = linked_args().await?;
+            if is_accept
+                && matches!(
+                    args.first(),
+                    None | Some(JsValue::Function(..))
+                        | Some(JsValue::Constant(JsConstantValue::Undefined))
+                )
+            {
+                analysis.has_self_accept = true;
+            }
             if let Some(first_arg) = args.first() {
                 if let Some(dep_strings) = extract_hot_dep_strings(first_arg) {
                     let mut references = Vec::new();
