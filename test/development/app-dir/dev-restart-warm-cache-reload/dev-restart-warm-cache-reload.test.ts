@@ -1,9 +1,12 @@
 import { nextTestSetup } from 'e2e-utils'
-import fs from 'fs/promises'
 import type { BuildManifest } from 'next/dist/server/get-page-files'
 import { retry, waitFor } from 'next-test-utils'
 import path from 'path'
 import type { Page, Request } from 'playwright'
+import {
+  persistDevCacheQuicklyEnv,
+  waitForDevCacheWrite,
+} from '../../../lib/turbopack-dev-cache'
 
 // Regression test for a Turbopack dev reload loop: after restarting `next dev` on
 // a warm persistent dev cache, the first HMR update for the client entry chunk
@@ -24,54 +27,10 @@ describe('dev restart on a warm Turbopack dev cache', () => {
   const { next } = nextTestSetup({
     files: __dirname,
     forcedPort: 'random',
-    env: {
-      // Test directories are fresh, so a dirty git checkout must not disable
-      // the persistent cache.
-      TURBO_ENGINE_IGNORE_DIRTY: '1',
-      // Persist quickly and even for tiny sessions.
-      TURBO_ENGINE_SNAPSHOT_IDLE_TIMEOUT_MILLIS: '1000',
-      TURBO_ENGINE_SNAPSHOT_MIN_ACTIVE_TIME_MILLIS: '0',
-    },
+    env: persistDevCacheQuicklyEnv,
   })
 
   const RESTART_CYCLES = 6
-
-  /**
-   * Latest modification time of a non-empty committed table in the Turbopack
-   * dev cache, or 0 if there is none. Turbopack publishes CURRENT only after
-   * the table contents are complete, so a new table alone isn't sufficient.
-   */
-  async function latestCommittedTableWrite(
-    dir = path.join(next.testDir, '.next', 'dev', 'cache', 'turbopack')
-  ): Promise<number> {
-    // Walk the tree manually: `Dirent.parentPath` is missing on some of the
-    // Node.js versions the tests run on.
-    let latest = 0
-    const entries = await fs
-      .readdir(dir, { withFileTypes: true })
-      .catch(() => [])
-    const current = entries.find(
-      (entry) => entry.isFile() && entry.name === 'CURRENT'
-    )
-    const committedSequence: number = current
-      ? JSON.parse(await fs.readFile(path.join(dir, current.name), 'utf8'))
-          .max_sequence_number
-      : 0
-    for (const entry of entries) {
-      const entryPath = path.join(dir, entry.name)
-      if (entry.isDirectory()) {
-        latest = Math.max(latest, await latestCommittedTableWrite(entryPath))
-      } else if (entry.isFile() && entry.name.endsWith('.sst')) {
-        const sequence = Number(entry.name.slice(0, -4))
-        if (!(sequence > 0 && sequence <= committedSequence)) continue
-        const stat = await fs.stat(entryPath).catch(() => null)
-        if (stat && stat.size > 0) {
-          latest = Math.max(latest, stat.mtimeMs)
-        }
-      }
-    }
-    return latest
-  }
 
   async function getEntryChunkLists(): Promise<string[]> {
     const {
@@ -138,14 +97,7 @@ describe('dev restart on a warm Turbopack dev cache', () => {
 
       // Wait for an idle snapshot to commit a table from this session before
       // stopping the server.
-      await retry(
-        async () => {
-          const latest = await latestCommittedTableWrite()
-          expect(latest).toBeGreaterThan(sessionStart)
-        },
-        15_000,
-        250
-      )
+      await waitForDevCacheWrite(next, sessionStart)
       await next.stop('SIGTERM')
       await next.start({
         env: {

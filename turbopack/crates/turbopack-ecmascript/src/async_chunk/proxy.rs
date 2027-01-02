@@ -23,7 +23,11 @@ use crate::{
     utils::{StringifyJs, StringifyModuleId},
 };
 
-#[turbo_tasks::value(serialization = "skip", evict = "never")]
+/// Whether a lazily compiled dynamic import was activated.
+///
+/// This is persisted, so an activated import stays active in later sessions, and everything built
+/// for it can be reused from the persistent cache.
+#[turbo_tasks::value(evict = "never")]
 pub struct LazyCompilationState {
     active: State<bool>,
 }
@@ -70,9 +74,7 @@ pub fn activation_key_from_chunk_path(path: &str) -> Option<RcStr> {
 /// The activation state of the lazily compiled dynamic import identified by `key`.
 ///
 /// Memoized per key, so every proxy and every reader of a given key observe the same bit.
-/// The state is not serialized. Invalidate cached readers in each new session so they
-/// subscribe to the recreated state.
-#[turbo_tasks::function(session_dependent)]
+#[turbo_tasks::function]
 pub fn lazy_compilation_state(key: RcStr) -> Vc<LazyCompilationState> {
     let _ = key;
     LazyCompilationState {

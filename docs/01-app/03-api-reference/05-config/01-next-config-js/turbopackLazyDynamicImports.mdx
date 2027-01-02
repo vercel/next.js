@@ -86,6 +86,7 @@ export function GreetingButton() {
 >
 > - The option defaults to `true` and only affects Turbopack during `next dev`. It does not change production builds.
 > - Errors in a deferred module appear when Turbopack first compiles that module.
+> - When the file system cache is enabled, a target that the browser has requested is no longer deferred after restarting `next dev`.
 > - Some [`next/dynamic`](/docs/app/guides/lazy-loading#nextdynamic) targets are still compiled eagerly.
 > - To defer dynamic imports reached while rendering Client Components on the server, use [`turbopackLazyDynamicImportsSSR`](/docs/app/api-reference/config/next-config-js/turbopackLazyDynamicImportsSSR).
 

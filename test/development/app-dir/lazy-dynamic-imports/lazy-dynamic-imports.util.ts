@@ -2,9 +2,12 @@ import { promises as fs } from 'fs'
 import path from 'path'
 import { nextTestSetup } from 'e2e-utils'
 
-export function setupLazyDynamicImportsTests() {
+export function setupLazyDynamicImportsTests({
+  env,
+}: { env?: Record<string, string> } = {}) {
   const { next } = nextTestSetup({
     files: __dirname,
+    env,
   })
 
   async function assetsContaining(
