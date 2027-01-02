@@ -93,11 +93,11 @@ struct FieldInfo {
     ///
     /// When absent, the macro parses the outer field type directly.
     as_type: Option<Type>,
-    /// If true, the macro skips generating the mutating accessors
-    /// (`insert_*`/`remove_*`); read accessors and `<field>_mut()` are still
-    /// generated. Lets the mutators be hand-written with a custom
-    /// `track_modification` decision (used by `cell_data`). `auto_map` only.
-    custom_mutators: bool,
+    /// If true, the macro generates no `TaskGuard` accessors for the field; `<field>()` and
+    /// `<field>_mut()` on `TaskStorage` are still generated. Lets the accessors be hand-written,
+    /// for a field whose shape isn't a plain map or whose modification tracking is custom (used by
+    /// `cell_data`). `auto_map` only.
+    custom_accessors: bool,
     /// Optional module that encodes and decodes the field instead of its bincode traits
     /// (`bincode_codec = "path::to::module"`). The module provides:
     /// - `encode(entries, encoder) -> usize`, called with the collection's `iter()` (transient
@@ -113,9 +113,11 @@ struct FieldInfo {
     ///
     /// Collection storage (`auto_set`, `auto_map`, `counter_map`) only.
     codec: Option<syn::Path>,
-    /// Optional `TaskStorage` method (`skip_encode_if = "method_name"`) that returns `true` when
-    /// this field must be left out of the encoded category. Lazy persisted fields only.
-    skip_encode_if: Option<syn::Ident>,
+    /// Optional `TaskStorage` method (`encode_with = "method_name"`) that encodes the field's
+    /// value in place of its `Encode` impl, so the encoding can depend on the rest of the task.
+    /// Called as `self.method_name(value, encoder) -> Result<(), EncodeError>`. Lazy persisted
+    /// fields only.
+    encode_with: Option<syn::Ident>,
 }
 
 impl FieldInfo {
@@ -479,10 +481,10 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
     let mut drop_on_completion = false;
     let mut drop_on_completion_if_immutable = false;
     let mut custom_drop_partial = false;
-    let mut custom_mutators = false;
+    let mut custom_accessors = false;
     let mut as_type: Option<Type> = None;
     let mut codec: Option<syn::Path> = None;
-    let mut skip_encode_if: Option<syn::Ident> = None;
+    let mut encode_with: Option<syn::Ident> = None;
 
     // Find and parse the field attribute
     if let Some(attr) = field.attrs.iter().find(|attr| {
@@ -591,19 +593,17 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
                                 }
                             }
                         }
-                        "skip_encode_if" => {
-                            if let Some(lit_str) =
-                                expect_string_literal(&nv.value, "skip_encode_if")
-                            {
+                        "encode_with" => {
+                            if let Some(lit_str) = expect_string_literal(&nv.value, "encode_with") {
                                 match syn::parse_str::<syn::Ident>(&lit_str.value()) {
-                                    Ok(ident) => skip_encode_if = Some(ident),
+                                    Ok(ident) => encode_with = Some(ident),
                                     Err(err) => {
                                         lit_str
                                             .span()
                                             .unwrap()
                                             .error(format!(
-                                                "`skip_encode_if` must name a `TaskStorage` \
-                                                 method: {err}"
+                                                "`encode_with` must name a `TaskStorage` method: \
+                                                 {err}"
                                             ))
                                             .emit();
                                     }
@@ -615,7 +615,7 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
                                 .unwrap()
                                 .error(format!(
                                     "unknown attribute `{other}`, expected `storage`, `category`, \
-                                     `as_type`, `bincode_codec`, or `skip_encode_if`"
+                                     `as_type`, `bincode_codec`, or `encode_with`"
                                 ))
                                 .emit();
                         }
@@ -644,8 +644,8 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
                         drop_on_completion_if_immutable = true;
                     } else if ident == "custom_drop_partial" {
                         custom_drop_partial = true;
-                    } else if ident == "custom_mutators" {
-                        custom_mutators = true;
+                    } else if ident == "custom_accessors" {
+                        custom_accessors = true;
                     } else {
                         meta.span()
                             .unwrap()
@@ -653,7 +653,7 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
                                 "unknown modifier `{ident}`, expected `inline`, \
                                  `filter_transient`, `default`, `shrink_on_completion`, \
                                  `drop_on_completion`, `drop_on_completion_if_immutable`, \
-                                 `custom_drop_partial`, or `custom_mutators`"
+                                 `custom_drop_partial`, or `custom_accessors`"
                             ))
                             .emit();
                     }
@@ -804,12 +804,12 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
         }
     }
 
-    if custom_mutators && !matches!(storage_type, StorageType::AutoMap) {
+    if custom_accessors && !matches!(storage_type, StorageType::AutoMap) {
         field_name
             .span()
             .unwrap()
             .error(format!(
-                "`custom_mutators` on field `{field_name}` is only supported for `auto_map` \
+                "`custom_accessors` on field `{field_name}` is only supported for `auto_map` \
                  storage (the only consumer is `cell_data`)"
             ))
             .emit();
@@ -841,12 +841,12 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
         }
     }
 
-    if skip_encode_if.is_some() && (inline || category == Category::Transient) {
+    if encode_with.is_some() && (inline || category == Category::Transient) {
         field_name
             .span()
             .unwrap()
             .error(format!(
-                "`skip_encode_if` on field `{field_name}` requires a lazy persisted field"
+                "`encode_with` on field `{field_name}` requires a lazy persisted field"
             ))
             .emit();
     }
@@ -866,9 +866,9 @@ fn parse_field_storage_attributes(field: &syn::Field) -> FieldInfo {
         drop_on_completion_if_immutable,
         custom_drop_partial,
         as_type,
-        custom_mutators,
+        custom_accessors,
         codec,
-        skip_encode_if,
+        encode_with,
     }
 }
 
@@ -1679,8 +1679,8 @@ fn generate_collection_field_accessors(
     let take_name = field.take_ident();
     let vis = if field.is_pub {
         quote! {pub}
-    } else if field.custom_mutators {
-        // `custom_mutators` fields have their mutating accessors hand-written on
+    } else if field.custom_accessors {
+        // `custom_accessors` fields have their accessors hand-written on
         // `TaskGuard` in another module; those reach the tracking-free
         // `<field>_mut()` here, so it must be at least crate-visible even when
         // the schema field itself is private.
@@ -3016,6 +3016,9 @@ fn generate_countermap_ops(field: &FieldInfo) -> TokenStream {
 /// - `{field}_len() -> usize` - Get count
 /// - `is_{field}_empty() -> bool` - Check if empty
 fn generate_automap_ops(field: &FieldInfo) -> TokenStream {
+    if field.custom_accessors {
+        return quote! {};
+    }
     let field_type = &field.field_type;
 
     // If the field uses a newtype wrapper, `as_type` gives us the actual
@@ -3138,35 +3141,29 @@ fn generate_automap_ops(field: &FieldInfo) -> TokenStream {
         }
     };
 
-    // The mutating accessors. When `custom_mutators` is set, these are omitted
-    // from the trait and hand-written elsewhere (so they can own a custom
-    // `track_modification` decision — see `cell_data`).
-    let mutators = if field.custom_mutators {
-        quote! {}
-    } else {
-        quote! {
-            #[doc = "Insert an entry, returning the old value if present."]
-            fn #insert_entry_name(&mut self, key: #key_type, value: #value_type) -> Option<#value_type> {
-                #check_access
-                #track_modification
-                #mut_expr.insert(key, value)
-            }
+    // The mutating accessors.
+    let mutators = quote! {
+        #[doc = "Insert an entry, returning the old value if present."]
+        fn #insert_entry_name(&mut self, key: #key_type, value: #value_type) -> Option<#value_type> {
+            #check_access
+            #track_modification
+            #mut_expr.insert(key, value)
+        }
 
 
-            #[doc = "Remove an entry, returning the value if present."]
-            #[doc = "Only tracks modification if an entry was actually removed."]
-            fn #remove_entry_name(&mut self, key: &#key_type) -> Option<#value_type> {
-                #check_access
-                #remove_body
-            }
+        #[doc = "Remove an entry, returning the value if present."]
+        #[doc = "Only tracks modification if an entry was actually removed."]
+        fn #remove_entry_name(&mut self, key: &#key_type) -> Option<#value_type> {
+            #check_access
+            #remove_body
+        }
 
 
-            #[doc = "Remove the full map and return it"]
-            #[doc = "Only tracks modification if the map is non-empty."]
-            fn #take_name(&mut self) -> Option<#field_type> {
-                #check_access
-                #take_body
-            }
+        #[doc = "Remove the full map and return it"]
+        #[doc = "Only tracks modification if the map is non-empty."]
+        fn #take_name(&mut self) -> Option<#field_type> {
+            #check_access
+            #take_body
         }
     };
 
@@ -4161,15 +4158,13 @@ fn generate_encode_lazy_fields(fields: &[&FieldInfo]) -> TokenStream {
     let encode_arms = gen_lazy_match_arms(fields.iter().copied(), |idx, field| {
         // add 1 so 0 is reserved for the sentinel
         let idx = idx as u8 + 1;
-        let encode = generate_encode_lazy_field_with_index(field, idx);
-        if let Some(skip_encode_if) = &field.skip_encode_if {
+        if let Some(encode_with) = &field.encode_with {
             quote! {
-                if !self.#skip_encode_if() {
-                    #encode
-                }
+                bincode::Encode::encode(&#idx, encoder)?;
+                self.#encode_with(data, encoder)?;
             }
         } else {
-            encode
+            generate_encode_lazy_field_with_index(field, idx)
         }
     });
 
