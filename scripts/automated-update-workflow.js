@@ -1,4 +1,7 @@
 // @ts-check
+const fs = require('fs/promises')
+const os = require('os')
+const path = require('path')
 const { promisify } = require('util')
 const { Octokit } = require('octokit')
 const { exec: execOriginal } = require('child_process')
@@ -38,6 +41,51 @@ if (!SCRIPT) {
 
 const REPO_OWNER = 'vercel'
 const REPO_NAME = 'next.js'
+// GitHub rejects PR bodies longer than 65536 characters.
+const MAX_PR_BODY_LENGTH = 65_000
+
+/**
+ * Create a temp file path that SCRIPT may write extra PR-body Markdown to. It
+ * lives outside the repository so `git add -A` never commits it. Optional:
+ * returns `null` if the temp directory cannot be created.
+ */
+async function createSummaryFile() {
+  try {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'automated-update-'))
+    return { dir, file: path.join(dir, 'pr-body-summary.md') }
+  } catch (err) {
+    console.warn('Could not create PR body summary file:', err)
+    return null
+  }
+}
+
+/**
+ * Read and delete the summary file. Never throws.
+ * @param {{ dir: string, file: string } | null} summaryFile
+ */
+async function readSummaryFile(summaryFile) {
+  if (!summaryFile) return ''
+  const summary = await fs.readFile(summaryFile.file, 'utf8').catch(() => '')
+  await fs.rm(summaryFile.dir, { recursive: true, force: true }).catch(() => {})
+  return summary.trim()
+}
+
+/**
+ * Append the summary to PR_BODY, falling back to a link to the job summary
+ * when the result would be too long for GitHub.
+ * @param {string} summary
+ */
+function getPullRequestBody(summary) {
+  if (!summary) return PR_BODY
+  const body = `${PR_BODY}\n\n${summary}\n`
+  if (body.length <= MAX_PR_BODY_LENGTH) return body
+  const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID } = process.env
+  const runLink =
+    GITHUB_SERVER_URL && GITHUB_REPOSITORY && GITHUB_RUN_ID
+      ? `[workflow run summary](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})`
+      : 'workflow run summary'
+  return `${PR_BODY}\n\nThe update summary is too long for the PR description. See the ${runLink}.\n`
+}
 
 async function main() {
   const octokit = new Octokit({ auth: RELEASE_GITHUB_TOKEN })
@@ -45,23 +93,28 @@ async function main() {
   const botUserName = `${RELEASE_GITHUB_APP_SLUG}[bot]`
   const botUserEmail = `${RELEASE_GITHUB_APP_USER_ID}+${RELEASE_GITHUB_APP_SLUG}[bot]@users.noreply.github.com`
 
-  await exec(`node ${SCRIPT}`)
+  const summaryFile = await createSummaryFile()
+
+  await exec(`node ${SCRIPT}`, {
+    env: summaryFile
+      ? { ...process.env, AUTOMATED_UPDATE_SUMMARY_FILE: summaryFile.file }
+      : process.env,
+  })
+  const summary = await readSummaryFile(summaryFile)
+
+  const statusResult = await exec(`git status --porcelain`)
+  if (!statusResult.stdout.trim()) {
+    console.log('No files changed skipping.')
+    return
+  }
+
+  const pullRequestBody = getPullRequestBody(summary)
 
   await exec(`git config user.name "${botUserName}"`)
   await exec(`git config user.email "${botUserEmail}"`)
   await exec(`git checkout -b ${branchName}`)
   await exec(`git add -A`)
   await exec(`git commit --message ${branchName}`)
-
-  const changesResult = await exec(`git diff HEAD~ --name-only`)
-  const changedFiles = changesResult.stdout
-    .split('\n')
-    .filter((line) => line.trim())
-
-  if (changedFiles.length === 0) {
-    console.log('No files changed skipping.')
-    return
-  }
 
   // Branch protection requires signed commits, so push the local commit to
   // the remote as a GitHub-signed commit via the REST API instead of
@@ -102,7 +155,7 @@ async function main() {
     head: branchName,
     base: 'canary',
     title: PR_TITLE,
-    body: PR_BODY,
+    body: pullRequestBody,
   })
 
   await octokit.rest.issues.addLabels({
