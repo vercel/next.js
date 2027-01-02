@@ -188,7 +188,11 @@ import {
   type NEXT_REWRITTEN_QUERY_HEADER,
 } from '../client/components/app-router-headers'
 import { webpackBuild } from './webpack-build'
-import { NextBuildContext } from './build-context'
+import {
+  NextBuildContext,
+  RETAINED_DIST_DIR_ENTRIES,
+  clearsDistDirAfterTurbopackBuild,
+} from './build-context'
 import { normalizePathSep } from '../shared/lib/page-path/normalize-path-sep'
 import { isAppRouteRoute } from '../lib/is-app-route-route'
 import { getStaticMetadataPrerenderPathname } from '../lib/metadata/get-metadata-route'
@@ -1670,15 +1674,44 @@ export default async function build(
         'next build'
       )
 
+      // With `experimental.clearAfterBuild`, the distDir is not cleaned upfront
+      // for Turbopack builds, but the output of previous builds is removed
+      // while Turbopack writes its output (see `turbopackBuild`).
+      const removesStaleOutputAfterCompile =
+        !isGenerateMode &&
+        bundler === Bundler.Turbopack &&
+        clearsDistDirAfterTurbopackBuild(config)
       if (config.cleanDistDir && !isGenerateMode) {
-        await nextBuildSpan
-          .traceChild('clean')
-          .traceAsyncFn(() =>
-            recursiveDeleteSyncWithAsyncRetries(
-              distDir,
-              new Set(['cache', 'dev', 'diagnostics', 'lock', 'trace'])
+        if (removesStaleOutputAfterCompile) {
+          // Deleting the previous output upfront blocks the build for a long
+          // time for large apps, while most output files are unchanged. Only
+          // remove the BUILD_ID, so that a failed build isn't mistaken for a
+          // valid one.
+          await nextBuildSpan.traceChild('clean').traceAsyncFn(async () => {
+            await fs.rm(path.join(distDir, BUILD_ID_FILE), { force: true })
+
+            // Stale types are removed from the types directory below. When it
+            // is a symlink, only remove the link (like cleaning the distDir
+            // does), so that no files are written to or deleted from its target.
+            const typesDir = path.join(distDir, 'types')
+            const typesDirStat = await fs.lstat(typesDir).catch((err) => {
+              if (err.code === 'ENOENT') return undefined
+              throw err
+            })
+            if (typesDirStat?.isSymbolicLink()) {
+              await fs.unlink(typesDir)
+            }
+          })
+        } else {
+          await nextBuildSpan
+            .traceChild('clean')
+            .traceAsyncFn(() =>
+              recursiveDeleteSyncWithAsyncRetries(
+                distDir,
+                new Set(RETAINED_DIST_DIR_ENTRIES)
+              )
             )
-          )
+        }
       }
 
       const publicDir = path.join(dir, 'public')
@@ -1997,7 +2030,7 @@ export default async function build(
             validatorFilePath,
           })
 
-          await writeRouteTypesManifest(
+          const routeTypesFiles = await writeRouteTypesManifest(
             routeTypesManifest,
             routeTypesFilePath,
             config
@@ -2007,11 +2040,19 @@ export default async function build(
             validatorFilePath,
             Boolean(config.experimental.strictRouteTypes)
           )
-          writeCacheLifeTypes(config.cacheLife, cacheLifeFilePath)
+          const wroteCacheLifeTypes = writeCacheLifeTypes(
+            config.cacheLife,
+            cacheLifeFilePath
+          )
 
+          const rootParamsTypesFilePath = path.join(
+            distDir,
+            'types',
+            'root-params.d.ts'
+          )
           await writeRootParamsTypes(
             routeTypesManifest,
-            path.join(distDir, 'types', 'root-params.d.ts')
+            rootParamsTypesFilePath
           )
           // The TypeScript CLI type check includes every file in tsconfig,
           // so types left behind by a stopped `next dev` would fail it after
@@ -2021,6 +2062,25 @@ export default async function build(
           await removeStaleDevTypes({
             distDirRoot: path.join(dir, config.distDirRoot),
           })
+
+          if (removesStaleOutputAfterCompile) {
+            const typesDir = path.dirname(routeTypesFilePath)
+            const typesFiles = [
+              ...routeTypesFiles,
+              validatorFilePath,
+              ...(wroteCacheLifeTypes ? [cacheLifeFilePath] : []),
+              rootParamsTypesFilePath,
+            ]
+            // The distDir wasn't cleaned. The types directory is managed here
+            // and kept by Turbopack's removal of stale output, as the types are
+            // type checked before compilation has finished (for the Pages
+            // Router). Remove stale types (e.g. of a config option that has
+            // been disabled since) right away.
+            await recursiveDeleteSyncWithAsyncRetries(
+              typesDir,
+              new Set(typesFiles.map((file) => path.relative(typesDir, file)))
+            )
+          }
         })
 
       // Turbopack already handles conflicting app and page routes.

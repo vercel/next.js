@@ -44,6 +44,11 @@ impl CreatedDirs {
         self.dirs.clear();
     }
 
+    /// Forgets `path` and the directories below it, e.g. when it was renamed.
+    pub fn remove_below(&self, path: &Path) {
+        self.dirs.retain(|dir| !dir.starts_with(path));
+    }
+
     /// Like [`std::fs::create_dir_all`], but records every directory that this call created.
     /// Directories that already existed (or that were created concurrently by someone else) are
     /// not recorded.
