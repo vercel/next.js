@@ -1,5 +1,5 @@
 import {
-  ACTION_SERVER_ACTION,
+  RouterActionType,
   ScrollBehavior,
   type ReadonlyReducerState,
   type ServerActionAction,
@@ -141,7 +141,7 @@ describe('lazy-navigation-runtime (production lazy path)', () => {
     const resolve = jest.fn()
 
     const resultOnFailure = await lazyReducer(initialState, {
-      type: ACTION_SERVER_ACTION,
+      type: RouterActionType.ServerAction,
       actionId: 'action-1',
       actionArgs: [],
       resolve,
@@ -157,7 +157,7 @@ describe('lazy-navigation-runtime (production lazy path)', () => {
     // Subsequent attempt retries the dynamic import once the chunk is available.
     shouldFail = false
     const retryAction: ServerActionAction = {
-      type: ACTION_SERVER_ACTION,
+      type: RouterActionType.ServerAction,
       actionId: 'action-2',
       actionArgs: [],
       resolve: jest.fn(),
