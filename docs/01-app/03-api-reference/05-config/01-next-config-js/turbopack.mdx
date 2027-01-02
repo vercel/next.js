@@ -90,11 +90,11 @@ If you have a loader that is critically dependent upon one of these features ple
 
 ### Root directory
 
-Turbopack uses the root directory to resolve modules. Files outside of the project root are not resolved.
+Turbopack uses the root directory to resolve modules. By default, Turbopack does not resolve files outside this directory.
 
-Files are not resolved outside of the project root is to improve cache validation, reduce filesystem watching overhead, and reduce the number of [resolving steps](https://nodejs.org/api/esm.html#resolution-algorithm) needed.
+This restriction improves cache validation, reduces filesystem watching overhead, and reduces the number of [resolving steps](https://nodejs.org/api/esm.html#resolution-algorithm) needed.
 
-Next.js automatically detects the root directory of your project. It does so by looking for one of these files:
+Next.js searches the project directory and its parents for `pnpm-workspace.yaml`, `lerna.json`, or a `package.json` with a `workspaces` field. If it finds none, it looks for one of these lockfiles:
 
 - `pnpm-lock.yaml`
 - `package-lock.json`
@@ -102,7 +102,9 @@ Next.js automatically detects the root directory of your project. It does so by 
 - `bun.lock`
 - `bun.lockb`
 
-If you have a different project structure, for example if you don't use workspaces, you can manually set the `root` option:
+Next.js uses the outermost match within the enclosing Git repository or worktree. It ignores your home directory and its parents unless the app itself is there. If no match qualifies, Next.js uses the project directory.
+
+If Next.js infers the wrong root, you can set it explicitly:
 
 ```js filename="next.config.js"
 const path = require('path')
@@ -113,7 +115,9 @@ module.exports = {
 }
 ```
 
-The root should be an absolute path, and it must be the project directory or one of its parent directories. The same applies to `outputFileTracingRoot`, which shares this value. Symbolic links are not supported: if the path goes through a symlink, pass the resolved path instead (for example, with `fs.realpathSync`).
+The root should be an absolute path, and it must be the project directory or one of its parent directories. The same applies to [`outputFileTracingRoot`](/docs/app/api-reference/config/next-config-js/output#caveats). Symbolic links are not supported: if the path goes through a symlink, pass the resolved path instead (for example, with `fs.realpathSync`).
+
+> **Good to know**: Workspace root warnings name `turbopack.root` for Turbopack and `outputFileTracingRoot` for webpack or `next start`. Setting either option sets the root for `next dev`, `next build`, and `next start`. If the values differ, Next.js warns and uses `outputFileTracingRoot`.
 
 To resolve files from linked dependencies outside the project root (e.g. [`npm link`]), you must either configure the `turbopack.root` to the parent directory of both the project and the linked dependencies or configure an additional root.
 
