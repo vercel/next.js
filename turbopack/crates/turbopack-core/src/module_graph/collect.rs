@@ -19,7 +19,7 @@ use crate::{
 /// Additional references that need to be added to the graph due to collecting modules. They
 /// are conditional based on the current page being chunked.
 ///
-/// (Collecting Module) -> Vec<(ChunkGroup::Entry Modules, Vec<(Reference, Collected Module)>)>
+/// (Collecting Module) -> Vec<(ChunkGroupKey::Entry Modules, Vec<(Reference, Collected Module)>)>
 pub struct CollectedModules(
     OrderedAutoMap<
         ResolvedVc<Box<dyn Module>>,
@@ -33,8 +33,8 @@ pub struct CollectedModules(
 // The goal is:
 // 1. Find all ChunkingType::Emitted references
 // 2. Find all CollectingModules
-// 3. For each CollectingModule, collect all emitted references within the same ChunkGroup::Entry as
-//    the CollectingModule where the .namespace() matches.
+// 3. For each CollectingModule, collect all emitted references within the same ChunkGroupKey::Entry
+//    as the CollectingModule where the .namespace() matches.
 #[tracing::instrument(level = "info", name = "compute emit-collect", skip_all)]
 pub async fn collect_graph(graph: Vc<ModuleGraph>) -> Result<Vc<CollectedModules>> {
     let graph = graph.await?;

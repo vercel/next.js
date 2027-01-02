@@ -1,19 +1,17 @@
-use anyhow::Result;
+use anyhow::{Result, bail};
 use bincode::{Decode, Encode};
 use bitfield::bitfield;
 use turbo_rcstr::RcStr;
 use turbo_tasks::{ResolvedVc, ShrinkToFit, TryJoinIterExt, Vc};
 
 use crate::{
-    chunk::available_chunk_groups::{
-        AvailableChunkGroups, available_chunk_group_indices, chunk_group_ident_of,
-    },
+    chunk::available_chunk_groups::{AvailableChunkGroups, available_chunk_group_indices},
     module::{Module, Modules},
     module_graph::{
         ModuleGraph,
         chunk_group_info::{
-            AsyncLoaderRelevantChunkGroupsMap, ChunkGroupIdentSet, ChunkGroupKey,
-            chunk_group_ident_set_of_indices,
+            AsyncLoaderRelevantChunkGroupsMap, ChunkGroupId, ChunkGroupIdSet, ChunkGroupKey,
+            chunk_group_id_set_of_indices,
         },
         module_batch::ChunkableModuleOrBatch,
     },
@@ -34,7 +32,7 @@ pub struct AvailabilityInfo {
     flags: AvailabilityFlags,
     /// Chunk groups whose contents are already available.
     available_chunk_groups: Option<ResolvedVc<AvailableChunkGroups>>,
-    /// The root ChunkGroup::Entry
+    /// The root ChunkGroupKey::Entry
     entry_group: Option<ResolvedVc<Modules>>,
 }
 
@@ -56,9 +54,9 @@ impl AvailabilityInfo {
         module_graph: ResolvedVc<ModuleGraph>,
         chunk_group: ChunkGroupKey,
     ) -> Result<Self> {
-        // Resolve the key to the chunk group's identity here, in the caller, so the availability
-        // tasks are keyed by identity. See `AvailableChunkGroups::new`.
-        let chunk_group = chunk_group_ident_of(module_graph, chunk_group).await?;
+        // Intern the key here, in the caller, so the availability tasks are keyed by id. See
+        // `AvailableChunkGroups::new`.
+        let chunk_group = chunk_group_id_in_graph(module_graph, chunk_group).await?;
         Ok(Self {
             flags: self.flags,
             available_chunk_groups: Some(
@@ -92,14 +90,14 @@ impl AvailabilityInfo {
                 None => Ok(self),
             };
         }
-        // Resolve the keys to identities here, in the caller, so the availability task is keyed by
-        // identity. See `AvailableChunkGroups::new`.
-        let idents = chunk_groups
+        // Intern the keys here, in the caller, so the availability task is keyed by ids. See
+        // `AvailableChunkGroups::new`.
+        let ids = chunk_groups
             .into_iter()
-            .map(|chunk_group| chunk_group_ident_of(module_graph, chunk_group))
+            .map(|chunk_group| chunk_group_id_in_graph(module_graph, chunk_group))
             .try_join()
             .await?;
-        let chunk_groups = ChunkGroupIdentSet::from_idents(module_graph, idents);
+        let chunk_groups = ChunkGroupIdSet::from_ids(module_graph, ids);
         Ok(Self {
             flags: self.flags,
             available_chunk_groups: Some(
@@ -243,7 +241,7 @@ impl AvailabilityInfo {
                     // blocks, which would make equal sets distinct task inputs.
                     let mut canonical = canonical;
                     canonical.shrink_to_fit();
-                    let members = chunk_group_ident_set_of_indices(*module_graph, canonical)
+                    let members = chunk_group_id_set_of_indices(*module_graph, canonical)
                         .owned()
                         .await?;
                     Some(
@@ -293,4 +291,27 @@ impl AvailabilityInfo {
             },
         )
     }
+}
+
+/// Interns `chunk_group` and checks that it is one of `module_graph`'s chunk groups. Interning
+/// doesn't need a graph, so without the check a foreign key would only fail later, when the
+/// availability is hashed. The keyed read only depends on this chunk group's membership, not on
+/// its index.
+async fn chunk_group_id_in_graph(
+    module_graph: ResolvedVc<ModuleGraph>,
+    chunk_group: ChunkGroupKey,
+) -> Result<ChunkGroupId> {
+    let chunk_group = ChunkGroupId::new(chunk_group).await?;
+    if !module_graph
+        .chunk_group_info()
+        .chunk_group_ids_in_graph()
+        .contains_key(&chunk_group)
+        .await?
+    {
+        bail!(
+            "chunk group {} is not part of the module graph",
+            chunk_group.debug_str().await?
+        );
+    }
+    Ok(chunk_group)
 }

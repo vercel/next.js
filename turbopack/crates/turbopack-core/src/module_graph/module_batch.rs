@@ -8,7 +8,7 @@ use turbo_rcstr::RcStr;
 use turbo_tasks::{ReadRef, ResolvedVc, TryJoinIterExt, Vc};
 
 use crate::{
-    chunk::ChunkableModule, module::Module, module_graph::chunk_group_info::ChunkGroupIdentSet,
+    chunk::ChunkableModule, module::Module, module_graph::chunk_group_info::ChunkGroupIdSet,
 };
 
 #[turbo_tasks::task_input]
@@ -94,7 +94,7 @@ pub struct ModuleBatch {
     pub chunk_groups: Option<Bitset>,
     /// The identity of `chunk_groups`, which the batch is keyed by. Kept so a batch can be
     /// recreated with modified modules but the same chunk groups.
-    pub chunk_group_ident: Option<ChunkGroupIdentSet>,
+    pub chunk_group_ids: Option<ChunkGroupIdSet>,
 }
 
 #[turbo_tasks::value_impl]
@@ -105,16 +105,16 @@ impl ModuleBatch {
     #[turbo_tasks::function]
     pub async fn new(
         modules: Box<[ResolvedVc<Box<dyn ChunkableModule>>]>,
-        chunk_group_ident: Option<ChunkGroupIdentSet>,
+        chunk_group_ids: Option<ChunkGroupIdSet>,
     ) -> Result<Vc<Self>> {
-        let chunk_groups = match &chunk_group_ident {
+        let chunk_groups = match &chunk_group_ids {
             Some(ident) => Some(ident.to_bitset().await?),
             None => None,
         };
         Ok(Self {
             modules,
             chunk_groups,
-            chunk_group_ident,
+            chunk_group_ids,
         }
         .cell())
     }
@@ -137,7 +137,7 @@ pub struct ModuleBatchGroup {
     /// The chunk groups of the group, as indices of the current `ChunkGroupInfo`.
     pub chunk_groups: Bitset,
     /// The identity of `chunk_groups`, which the group is keyed by. See [`ModuleBatch::new`].
-    pub chunk_group_ident: ChunkGroupIdentSet,
+    pub chunk_group_ids: ChunkGroupIdSet,
 }
 
 #[turbo_tasks::value_impl]
@@ -146,12 +146,12 @@ impl ModuleBatchGroup {
     #[turbo_tasks::function]
     pub async fn new(
         items: Vec<ModuleOrBatch>,
-        chunk_group_ident: ChunkGroupIdentSet,
+        chunk_group_ids: ChunkGroupIdSet,
     ) -> Result<Vc<Self>> {
         Ok(Self {
             items,
-            chunk_groups: chunk_group_ident.to_bitset().await?,
-            chunk_group_ident,
+            chunk_groups: chunk_group_ids.to_bitset().await?,
+            chunk_group_ids,
         }
         .cell())
     }
