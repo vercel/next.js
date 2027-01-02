@@ -134,6 +134,12 @@ import {
 } from '../../lib/constants' with {
   'turbopack-transition': 'next-server-utility',
 }
+import {
+  collectInlineScriptHashes,
+  withInlineScriptHashes,
+} from '../../server/app-render/inline-script-hashes' with {
+  'turbopack-transition': 'next-server-utility',
+}
 import type { CacheControl } from '../../server/lib/cache-control'
 import { ENCODED_TAGS } from '../../server/stream-utils/encoded-tags' with {
   'turbopack-transition': 'next-server-utility',
@@ -1040,6 +1046,10 @@ export function createAppPageEntrypoint({
           ),
         }
         const dev: DevRenderContext | undefined = createDevRenderContext(req)
+        const respondsDynamically =
+          renderOperation === 'render' &&
+          (typeof postponed === 'string' || supportsDynamicResponseForRender)
+
         const context: AppPageRouteHandlerContext = {
           requestUrl: req.url!,
           requestHeaders: req.headers,
@@ -1070,10 +1080,7 @@ export function createAppPageEntrypoint({
             postponed,
             allowEmptyStaticShell,
             serveStreamingMetadata,
-            supportsDynamicResponse:
-              renderOperation === 'render' &&
-              (typeof postponed === 'string' ||
-                supportsDynamicResponseForRender),
+            supportsDynamicResponse: respondsDynamically,
             buildManifest,
             nextFontManifest,
             reactLoadableManifest,
@@ -1165,6 +1172,7 @@ export function createAppPageEntrypoint({
                 nextConfig.experimental.parallelRouteMetadata
               ),
               inlineCss: Boolean(nextConfig.experimental.inlineCss),
+              inlineScriptHashes: nextConfig.experimental.inlineScriptHashes,
               prefetchInlining:
                 nextConfig.experimental.prefetchInlining ?? false,
               authInterrupts: Boolean(nextConfig.experimental.authInterrupts),
@@ -1289,11 +1297,41 @@ export function createAppPageEntrypoint({
           throw err
         }
 
+        const inlineScriptHashesConfig =
+          nextConfig.experimental.inlineScriptHashes
+        const isCached =
+          isSSG && !respondsDynamically && cacheControl?.revalidate !== 0
+        let html = result
+        let inlineScriptHashes: string[] | undefined
+
+        if (
+          inlineScriptHashesConfig &&
+          isCached &&
+          result.contentType !== RSC_CONTENT_TYPE_HEADER &&
+          metadata.postponed === undefined
+        ) {
+          const document = await result.toUnchunkedString(true)
+          const hashes = collectInlineScriptHashes(
+            document,
+            inlineScriptHashesConfig.algorithm
+          )
+
+          if (hashes.length > 0) {
+            inlineScriptHashes = hashes
+          }
+
+          html = RenderResult.fromStatic(
+            document,
+            result.contentType ?? HTML_CONTENT_TYPE_HEADER
+          )
+        }
+
         return {
           value: {
             kind: CachedRouteKind.APP_PAGE,
-            html: result,
+            html,
             headers,
+            inlineScriptHashes,
             rscData: metadata.flightData,
             postponed: metadata.postponed,
             status: metadata.statusCode,
@@ -1768,6 +1806,7 @@ export function createAppPageEntrypoint({
                 postponed,
                 segmentData: undefined,
                 headers: undefined,
+                inlineScriptHashes: undefined,
                 status: undefined,
               } satisfies CachedAppPageValue,
             }
@@ -2163,6 +2202,7 @@ export function createAppPageEntrypoint({
                   postponed: result.metadata.postponed,
                   status: 500,
                   headers: undefined,
+                  inlineScriptHashes: undefined,
                   segmentData: undefined,
                 },
                 cacheControl: { revalidate: 0, expire: undefined },
@@ -2440,6 +2480,22 @@ export function createAppPageEntrypoint({
         // only affects the deploy (minimalMode) path.
         if (!isDebugStaticShell && (await invokeOnCacheEntry(cacheEntry))) {
           return null
+        }
+
+        if (cachedData.inlineScriptHashes) {
+          for (const name of [
+            'content-security-policy',
+            'content-security-policy-report-only',
+          ]) {
+            const policy = res.getHeader(name)
+
+            if (typeof policy === 'string') {
+              res.setHeader(
+                name,
+                withInlineScriptHashes(policy, cachedData.inlineScriptHashes)
+              )
+            }
+          }
         }
 
         if (cachedData.headers) {

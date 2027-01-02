@@ -12,6 +12,7 @@ import {
   RSC_SEGMENTS_DIR_SUFFIX,
   RSC_SEGMENT_SUFFIX,
 } from '../../lib/constants'
+import { collectInlineScriptHashes } from '../../server/app-render/inline-script-hashes'
 import { hasNextSupport } from '../../server/ci-info'
 import { lazyPrerenderAppPage } from '../../server/route-modules/app-page/module.render'
 import {
@@ -234,11 +235,20 @@ export async function exportAppPage(
       status = statusCode
     }
 
+    const inlineScriptHashesConfig = renderOpts.experimental.inlineScriptHashes
+    const inlineScriptHashes =
+      inlineScriptHashesConfig && !postponed
+        ? collectInlineScriptHashes(html, inlineScriptHashesConfig.algorithm)
+        : undefined
+
     // Writing the request metadata to a file.
     const meta: RouteMetadata = {
       status,
       headers,
       postponed,
+      inlineScriptHashes: inlineScriptHashes?.length
+        ? inlineScriptHashes
+        : undefined,
       segmentPaths,
       prefetchHints,
       routeCache,
