@@ -1717,7 +1717,11 @@ const hostname = process.env.HOSTNAME || '0.0.0.0'
 let keepAliveTimeout = parseInt(process.env.KEEP_ALIVE_TIMEOUT, 10)
 const nextConfig = ${JSON.stringify(nextConfig)}
 
-process.env.__NEXT_PRIVATE_STANDALONE_CONFIG = JSON.stringify(nextConfig)
+// Hand the config to Next.js in this process. Only a short flag goes in the
+// environment, because child processes inherit it and Linux rejects a single
+// environment string over 128 KiB with E2BIG.
+globalThis[Symbol.for('next.standalone.config')] = nextConfig
+process.env.__NEXT_PRIVATE_STANDALONE_CONFIG = '1'
 
 require('next')
 const {

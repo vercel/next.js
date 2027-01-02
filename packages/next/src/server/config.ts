@@ -66,6 +66,7 @@ import { hrtimeBigIntDurationToString } from '../build/duration-to-string'
 export { normalizeConfig } from './config-shared'
 import { verifyDistDir } from '../lib/dist-dir'
 import { NSIO_OUTPUT_MIME_TYPES } from '../shared/lib/image-optimizer-constants'
+import { getStandaloneConfig } from './lib/standalone-config'
 export type { DomainLocale, NextConfig } from './config-shared'
 
 const REACT_18_DEPRECATION_WARNING =
@@ -2269,12 +2270,12 @@ async function loadConfigImpl(
     }
   }
 
-  if (process.env.__NEXT_PRIVATE_STANDALONE_CONFIG) {
-    // we don't apply assignDefaults or modifyConfig here as it
-    // has already been applied
-    const standaloneConfig = JSON.parse(
-      process.env.__NEXT_PRIVATE_STANDALONE_CONFIG
-    )
+  // we don't apply assignDefaults or modifyConfig here as it
+  // has already been applied
+  const standaloneConfig = getStandaloneConfig() as
+    | NextConfigComplete
+    | undefined
+  if (standaloneConfig) {
     // The standalone config is JSON written at build time, like the manifests.
     if (process.env.__NEXT_TEST_MODE) {
       deepFreeze(standaloneConfig)
