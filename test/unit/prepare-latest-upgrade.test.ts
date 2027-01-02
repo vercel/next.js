@@ -31,10 +31,46 @@ describe('prepare latest upgrade', () => {
     return directory
   }
 
+  function nextAdvisoriesFeed(
+    ranges: string[],
+    skipped: Array<{
+      ghsaId: string
+      vulnerableVersions: string
+      patchedVersions: string | null
+      reason: string
+    }> = []
+  ) {
+    return {
+      version: 1,
+      source: 'https://github.com/vercel/next.js/security/advisories',
+      generatedAt: '2026-12-31T00:00:00.000Z',
+      advisories: ranges.map((range, index) => ({
+        ghsaId: `GHSA-next-test-${index + 1}`,
+        cveId: null,
+        url: `https://github.com/vercel/next.js/security/advisories/GHSA-next-test-${index + 1}`,
+        summary: 'Test Next.js advisory',
+        severity: 'high',
+        publishedAt: '2026-12-15T00:00:00.000Z',
+        updatedAt: null,
+        vulnerabilities: [
+          {
+            vulnerableVersions: range,
+            patchedVersions: null,
+          },
+        ],
+      })),
+      skipped,
+    }
+  }
+
   function mockLatestVersion(version: string) {
     global.fetch = jest.fn(async (input) => {
-      if (String(input).includes('/security/advisories/bulk')) {
+      const url = String(input)
+      if (url.includes('/security/advisories/bulk')) {
         return Response.json({})
+      }
+      if (url === 'https://nextjs.org/security-advisories.json') {
+        return Response.json(nextAdvisoriesFeed([]))
       }
       return Response.json({ version, engines: { node: '>=18' } })
     })
@@ -49,6 +85,10 @@ describe('prepare latest upgrade', () => {
           version: '16.4.0',
           engines: { node: '>=18' },
         })
+      }
+
+      if (url === 'https://nextjs.org/security-advisories.json') {
+        return Response.json(nextAdvisoriesFeed([]))
       }
 
       if (
@@ -85,9 +125,12 @@ describe('prepare latest upgrade', () => {
 
   function mockSecurityMetadata({
     ranges = ['>=17.2.0-canary.0 <17.2.0-canary.5'],
+    nextRanges = [] as string[],
     target = '17.2.0-canary.5' as string | null,
     published = ['17.2.0', '17.2.0-canary.5', '17.3.0-canary.0'],
     npmFailure = false,
+    nextFailure = false,
+    nextResponse = undefined as unknown,
   } = {}) {
     global.fetch = jest.fn(async (input, init) => {
       const url = String(input)
@@ -104,6 +147,16 @@ describe('prepare latest upgrade', () => {
         url === 'https://registry.npmjs.org/next/latest'
       ) {
         return Response.json({ version: target })
+      }
+      if (url === 'https://nextjs.org/security-advisories.json') {
+        if (nextFailure) {
+          return new Response(null, { status: 500 })
+        }
+        return Response.json(
+          nextResponse === undefined
+            ? nextAdvisoriesFeed(nextRanges)
+            : nextResponse
+        )
       }
       if (
         url === 'https://registry.npmjs.org/-/npm/v1/security/advisories/bulk'
@@ -151,9 +204,9 @@ describe('prepare latest upgrade', () => {
     expect(global.fetch).toHaveBeenCalledTimes(0)
   })
 
-  it('does not treat a failed advisory request as an unaffected version', async () => {
+  it('does not treat failed advisory requests as an unaffected version', async () => {
     const directory = await createApp('17.2.0')
-    mockSecurityMetadata({ npmFailure: true })
+    mockSecurityMetadata({ npmFailure: true, nextFailure: true })
     await expect(
       getUpgradeAssessment('17.2.0', 'security')
     ).resolves.toMatchObject({
@@ -206,7 +259,10 @@ describe('prepare latest upgrade', () => {
     })
     expect(
       jest.mocked(global.fetch).mock.calls.map(([url]) => String(url))
-    ).toEqual(['https://registry.npmjs.org/-/npm/v1/security/advisories/bulk'])
+    ).toEqual([
+      'https://registry.npmjs.org/-/npm/v1/security/advisories/bulk',
+      'https://nextjs.org/security-advisories.json',
+    ])
   })
 
   describe('shared stable eligibility', () => {
@@ -395,13 +451,14 @@ describe('prepare latest upgrade', () => {
     const requests = jest.mocked(global.fetch).mock.calls
     expect(requests.map(([url]) => String(url))).toEqual([
       'https://registry.npmjs.org/-/npm/v1/security/advisories/bulk',
+      'https://nextjs.org/security-advisories.json',
       'https://registry.npmjs.org/next',
       'https://registry.npmjs.org/-/npm/v1/security/advisories/bulk',
     ])
     expect(JSON.parse(String(requests[0][1]?.body))).toEqual({
       next: ['17.2.0'],
     })
-    expect(JSON.parse(String(requests[2][1]?.body))).toEqual({
+    expect(JSON.parse(String(requests[3][1]?.body))).toEqual({
       next: ['17.3.0', '18.0.1'],
     })
   })
@@ -570,7 +627,7 @@ describe('prepare latest upgrade', () => {
   it('does not offer stable latest when advisory validation fails for a prerelease', async () => {
     const installed = '17.2.0-rc.1'
     const directory = await createApp(installed)
-    mockSecurityMetadata({ npmFailure: true })
+    mockSecurityMetadata({ npmFailure: true, nextFailure: true })
     await expect(
       getUpgradeAssessment(installed, 'latest')
     ).resolves.toMatchObject({
@@ -612,7 +669,7 @@ describe('prepare latest upgrade', () => {
         status: 'unaffected',
         reason: `Next.js ${installed} is newer than the latest stable release 17.2.0.`,
       })
-      expect(global.fetch).toHaveBeenCalledTimes(2)
+      expect(global.fetch).toHaveBeenCalledTimes(3)
     }
   )
 
@@ -759,10 +816,10 @@ describe('prepare latest upgrade', () => {
   })
 
   it.each(['latest', 'experimental-future'] as const)(
-    'fails a %s assessment when the advisory endpoint is unavailable',
+    'fails a %s assessment when both advisory endpoints are unavailable',
     async (policy) => {
       const directory = await createApp('17.2.0')
-      mockSecurityMetadata({ npmFailure: true })
+      mockSecurityMetadata({ npmFailure: true, nextFailure: true })
       await expect(prepareUpgrade(directory, policy)).resolves.toMatchObject({
         status: 'unknown',
         reason: expect.stringContaining(
@@ -784,7 +841,7 @@ describe('prepare latest upgrade', () => {
         references: ['https://registry.npmjs.org/next/latest'],
       })
     )
-    expect(global.fetch).toHaveBeenCalledTimes(3)
+    expect(global.fetch).toHaveBeenCalledTimes(4)
     expect(global.fetch).toHaveBeenCalledWith(
       'https://registry.npmjs.org/next/latest',
       expect.any(Object)
@@ -805,11 +862,16 @@ describe('prepare latest upgrade', () => {
     'reports invalid metadata for explicit upgrades but suppresses reminders: %j',
     async (metadata) => {
       const directory = await createApp('17.1.0')
-      global.fetch = jest.fn(async (input) =>
-        String(input).includes('/security/advisories/bulk')
-          ? Response.json({})
-          : Response.json(metadata)
-      )
+      global.fetch = jest.fn(async (input) => {
+        const url = String(input)
+        if (url.includes('/security/advisories/bulk')) {
+          return Response.json({})
+        }
+        if (url === 'https://nextjs.org/security-advisories.json') {
+          return Response.json(nextAdvisoriesFeed([]))
+        }
+        return Response.json(metadata)
+      })
 
       await expect(prepareUpgrade(directory, 'latest')).resolves.toMatchObject({
         status: 'unknown',
@@ -829,8 +891,12 @@ describe('prepare latest upgrade', () => {
   it('preserves target lookup failures in the shared assessment and command', async () => {
     const directory = await createApp('17.1.0')
     global.fetch = jest.fn(async (input) => {
-      if (String(input).includes('/security/advisories/bulk')) {
+      const url = String(input)
+      if (url.includes('/security/advisories/bulk')) {
         return Response.json({})
+      }
+      if (url === 'https://nextjs.org/security-advisories.json') {
+        return Response.json(nextAdvisoriesFeed([]))
       }
       throw new Error('Network unavailable')
     })
@@ -966,6 +1032,221 @@ describe('prepare latest upgrade', () => {
       status: 'ready',
       targetVersion: '16.4.0',
       futureDefaults: [],
+    })
+  })
+
+  describe('nextjs.org security advisories union', () => {
+    it('detects vulnerabilities published only on nextjs.org before npm curation', async () => {
+      const directory = await createApp('16.4.6')
+      mockSecurityMetadata({
+        ranges: [],
+        nextRanges: ['>= 16.0.0 <= 16.5.1'],
+        published: ['16.4.6', '16.5.1', '16.5.2'],
+      })
+
+      await expect(
+        getUpgradeAssessment('16.4.6', 'security')
+      ).resolves.toMatchObject({
+        affected: true,
+        reference: 'https://nextjs.org/security-advisories.json',
+        upgrade: {
+          status: 'ready',
+          installedVersion: '16.4.6',
+          targetVersion: '16.5.2',
+          references: [
+            'https://registry.npmjs.org/-/npm/v1/security/advisories/bulk',
+            'https://nextjs.org/security-advisories.json',
+            'https://registry.npmjs.org/next',
+          ],
+        },
+      })
+      await expect(
+        prepareUpgrade(directory, 'security')
+      ).resolves.toMatchObject({
+        status: 'ready',
+        targetVersion: '16.5.2',
+      })
+    })
+
+    it('unions npm and nextjs.org ranges when excluding vulnerable candidates', async () => {
+      // Installed is flagged by npm, 17.3.0 is flagged only by nextjs.org -> picks 18.0.1
+      mockSecurityMetadata({
+        ranges: ['17.2.0'],
+        nextRanges: ['>= 17.3.0 <= 17.3.0'],
+        published: ['17.2.0', '17.3.0', '18.0.1'],
+      })
+      await expect(
+        getUpgradeAssessment('17.2.0', 'security')
+      ).resolves.toMatchObject({
+        affected: true,
+        reference:
+          'https://registry.npmjs.org/-/npm/v1/security/advisories/bulk',
+        upgrade: { status: 'ready', targetVersion: '18.0.1' },
+      })
+
+      // Installed is flagged only by nextjs.org, 17.3.0 is flagged only by npm -> picks 18.0.1
+      mockSecurityMetadata({
+        ranges: ['17.3.0'],
+        nextRanges: ['17.2.0'],
+        published: ['17.2.0', '17.3.0', '18.0.1'],
+      })
+      await expect(
+        getUpgradeAssessment('17.2.0', 'security')
+      ).resolves.toMatchObject({
+        affected: true,
+        reference: 'https://nextjs.org/security-advisories.json',
+        upgrade: { status: 'ready', targetVersion: '18.0.1' },
+      })
+    })
+
+    it.each(['latest', 'experimental-future'] as const)(
+      'blocks a %s target flagged only by nextjs.org without refetching the feed',
+      async (policy) => {
+        const directory = await createApp('16.4.0')
+        mockSecurityMetadata({
+          ranges: [],
+          nextRanges: ['>= 16.5.0 <= 16.5.1'],
+          target: '16.5.1',
+          published: ['16.4.0', '16.5.1'],
+        })
+
+        await expect(
+          getUpgradeAssessment('16.4.0', policy)
+        ).resolves.toMatchObject({
+          affected: false,
+          upgrade: {
+            status: 'blocked',
+            reason: 'Next.js 16.5.1 is affected by an active advisory.',
+          },
+        })
+        const nextFeedRequests = jest
+          .mocked(global.fetch)
+          .mock.calls.filter(
+            ([url]) =>
+              String(url) === 'https://nextjs.org/security-advisories.json'
+          )
+        expect(nextFeedRequests).toHaveLength(1)
+
+        await expect(prepareUpgrade(directory, policy)).resolves.toMatchObject({
+          status: 'blocked',
+          reason: 'Next.js 16.5.1 is affected by an active advisory.',
+        })
+      }
+    )
+
+    it('blocks a prerelease promotion to a stable target flagged only by nextjs.org', async () => {
+      mockSecurityMetadata({
+        ranges: [],
+        nextRanges: ['17.2.0'],
+        target: '17.2.0',
+      })
+      await expect(
+        getUpgradeAssessment('17.2.0-rc.1', 'latest')
+      ).resolves.toMatchObject({
+        affected: null,
+        upgrade: {
+          status: 'blocked',
+          reason: 'Next.js 17.2.0 is affected by an active advisory.',
+        },
+      })
+    })
+
+    it('falls back to nextjs.org when npm advisories fail', async () => {
+      mockSecurityMetadata({
+        npmFailure: true,
+        nextRanges: ['>= 16.0.0 <= 16.5.1'],
+        published: ['16.4.6', '16.5.1', '16.5.2'],
+      })
+
+      await expect(
+        getUpgradeAssessment('16.4.6', 'security')
+      ).resolves.toMatchObject({
+        affected: true,
+        reference: 'https://nextjs.org/security-advisories.json',
+        upgrade: {
+          status: 'ready',
+          targetVersion: '16.5.2',
+          references: [
+            'https://nextjs.org/security-advisories.json',
+            'https://registry.npmjs.org/next',
+          ],
+        },
+      })
+
+      // Does not retry the failed npm advisory endpoint for candidates.
+      const npmAdvisoryCalls = jest
+        .mocked(global.fetch)
+        .mock.calls.filter(([url]) =>
+          String(url).includes('/security/advisories/bulk')
+        )
+      expect(npmAdvisoryCalls).toHaveLength(1)
+    })
+
+    it('falls back to npm when nextjs.org advisories fail or return invalid data', async () => {
+      mockSecurityMetadata({
+        ranges: ['17.2.0'],
+        nextFailure: true,
+        published: ['17.2.0', '17.2.1'],
+      })
+      await expect(
+        getUpgradeAssessment('17.2.0', 'security')
+      ).resolves.toMatchObject({
+        affected: true,
+        reference:
+          'https://registry.npmjs.org/-/npm/v1/security/advisories/bulk',
+        upgrade: {
+          status: 'ready',
+          targetVersion: '17.2.1',
+          references: [
+            'https://registry.npmjs.org/-/npm/v1/security/advisories/bulk',
+            'https://registry.npmjs.org/next',
+          ],
+        },
+      })
+
+      mockSecurityMetadata({
+        ranges: ['17.2.0'],
+        nextResponse: { version: 2, advisories: [] },
+        published: ['17.2.0', '17.2.1'],
+      })
+      await expect(
+        getUpgradeAssessment('17.2.0', 'security')
+      ).resolves.toMatchObject({
+        affected: true,
+        reference:
+          'https://registry.npmjs.org/-/npm/v1/security/advisories/bulk',
+        upgrade: {
+          status: 'ready',
+          targetVersion: '17.2.1',
+          references: [
+            'https://registry.npmjs.org/-/npm/v1/security/advisories/bulk',
+            'https://registry.npmjs.org/next',
+          ],
+        },
+      })
+    })
+
+    it('ignores skipped entries in the nextjs.org feed', async () => {
+      mockSecurityMetadata({
+        ranges: [],
+        nextResponse: nextAdvisoriesFeed(
+          [],
+          [
+            {
+              ghsaId: 'GHSA-skipped-test',
+              vulnerableVersions: '< 16.3.3',
+              patchedVersions: '16.3.3',
+              reason: 'patched-version-in-range',
+            },
+          ]
+        ),
+      })
+      await expect(
+        getUpgradeAssessment('15.5.31', 'security')
+      ).resolves.toMatchObject({
+        affected: false,
+        upgrade: { status: 'unaffected' },
+      })
     })
   })
 })
