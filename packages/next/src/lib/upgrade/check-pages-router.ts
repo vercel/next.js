@@ -261,7 +261,7 @@ async function main() {
     result.unexpectedPages.length ||
     result.conflicts.length ||
     result.unverified.length ||
-    !app.size
+    !(app.size + migratedNonHtmlEndpoints.length)
   )
   const scopeVerified = pagesVerified && result.cacheComponents
   const fullMigration =

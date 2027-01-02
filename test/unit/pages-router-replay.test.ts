@@ -269,7 +269,7 @@ describe('Pages Router production replay', () => {
             ? 'Chapter 1 &lt; 3'
             : 'Chapter 1 &lt; 2'
         res.end(
-          `<!DOCTYPE html><html><head><title>Books &amp; Notes &#x2014; O&#39;Reilly</title><meta name="description" content="Tom &amp; Jerry&#39;s list"><link rel="canonical" href="/rich"></head><body><main><section class="card"><h1>Books &amp; Notes</h1><!--$?--><template id="B:0"></template><!--$--><p>Loading</p><!--/$--><!--/$--></section><output id="rev" data-kind="live-v1">${revision}</output></main><div hidden id="S:0"><p>${chapter}</p></div><script>if (1 < 2 && 3 > 1) $RC("B:0","S:0")</script></body></html>`
+          `<!DOCTYPE html><html><head><title>Books &amp; Notes &#x2014; O&#39;Reilly</title><meta name="description" content="Tom &amp; Jerry&#39;s list"><link rel="canonical" href="/rich"></head><body><main><section class="card"><h1>Books &amp; Notes</h1><!--$?--><template id="B:0"></template><!--$--><p>Loading</p><!--/$--><!--/$--></section><!--$?--><template id="B:1"></template><p>Loading rev</p><!--/$--></main><div hidden id="S:0"><p>${chapter}</p></div><div hidden id="S:1"><output id="rev" data-kind="live-v1">${revision}</output></div><script>if (1 < 2 && 3 > 1) { $RC("B:0","S:0"); $RC("B:1","S:1") }</script></body></html>`
         )
       } else {
         res.end(
@@ -1680,5 +1680,53 @@ describe('Pages Router production replay', () => {
         }),
       ])
     )
+  })
+
+  it('completes endpoint-only migrations when all remaining Pages routes are verified non-HTML handlers', async () => {
+    await save('routes.json', {
+      pages: [{ file: 'pages/robots.txt.ts', route: '/robots.txt' }],
+      api: [],
+      special: [],
+      appPages: ['/existing'],
+      appHandlers: [],
+      basePath: '',
+      distDir: '.',
+      cacheComponents: false,
+      i18n: null,
+    })
+    await save('server/pages-manifest.json', {
+      '/robots.txt': 'pages/robots.txt.js',
+    })
+    await save('app-path-routes-manifest.json', {
+      '/existing/page': '/existing',
+    })
+    await save('requests.json', {
+      paths: { '/robots.txt': ['/robots.txt'] },
+      exceptions: { '/robots.txt': 'endpoint' },
+      browser: [],
+    })
+    expect((await run('--baseline', port)).code).toBe(0)
+    await build('new', true)
+    await save('server/pages-manifest.json', {})
+    await save('app-path-routes-manifest.json', {
+      '/existing/page': '/existing',
+      '/robots.txt/route': '/robots.txt',
+    })
+    await save('progress.json', {
+      '/robots.txt': {
+        outcome: 'endpoint',
+        evidence: 'converted robots.txt to App Route Handler',
+        buildId: 'new',
+      },
+    })
+    const res = await run('--verify', port)
+    expect(res.code).toBe(0)
+    expect(JSON.parse(res.output)).toMatchObject({
+      pagesVerified: true,
+      scopeVerified: true,
+      fullMigration: true,
+      endpoints: ['/robots.txt'],
+      changes: [],
+    })
   })
 })

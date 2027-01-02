@@ -1729,13 +1729,53 @@ async function observe(
   }
 }
 
+function localAssetUrl(
+  requestUrl: URL,
+  origin: string,
+  basePath: string,
+  assetPrefix: string
+): string | null {
+  if (!assetPrefix) return null
+  const protocolRelative = assetPrefix.startsWith('//')
+  let prefixUrl: URL
+  try {
+    prefixUrl = new URL(protocolRelative ? `http:${assetPrefix}` : assetPrefix)
+  } catch {
+    return null
+  }
+  if (
+    protocolRelative
+      ? requestUrl.host !== prefixUrl.host
+      : requestUrl.origin !== prefixUrl.origin
+  ) {
+    return null
+  }
+  if (prefixUrl.origin === origin) return null
+  const prefixPath = prefixUrl.pathname.replace(/\/$/, '')
+  let localPathname: string | null = null
+  if (requestUrl.pathname.startsWith(`${prefixPath}/_next/`)) {
+    localPathname = `${basePath}${requestUrl.pathname.slice(prefixPath.length)}`
+  } else if (
+    basePath &&
+    requestUrl.pathname.startsWith(`${prefixPath}${basePath}/_next/`)
+  ) {
+    localPathname = requestUrl.pathname.slice(prefixPath.length)
+  }
+  if (!localPathname) return null
+  const rewritten = new URL(localPathname + requestUrl.search, origin)
+  return rewritten.origin === origin ? rewritten.href : null
+}
+
 // The browser can follow redirects without another route callback. Inspect
 // each hop before handing the response back to Chromium. Never hit external
-// origins, but fulfill blocked third-party static subresources with empty
-// stubs so CDN script/style loaders don't throw spurious baseline pageerrors.
+// origins: rewrite first-party CDN-prefixed /_next/ assets to the local server,
+// and fulfill blocked third-party static subresources with empty stubs so CDN
+// script/style loaders don't throw spurious baseline pageerrors.
 async function localRead(
   route: Route,
-  origin: string
+  origin: string,
+  basePath: string,
+  assetPrefix: string
 ): Promise<'ok' | 'blocked-write'> {
   const request = route.request()
   let requestUrl: URL
@@ -1745,41 +1785,54 @@ async function localRead(
     await route.abort()
     return 'ok'
   }
+  let fetchUrl: string | undefined
   if (requestUrl.origin !== origin) {
-    const resourceType = request.resourceType()
-    if (resourceType === 'script') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/javascript',
-        body: '',
-      })
+    const rewritten =
+      request.method() === 'GET' || request.method() === 'HEAD'
+        ? localAssetUrl(requestUrl, origin, basePath, assetPrefix)
+        : null
+    if (rewritten) {
+      fetchUrl = rewritten
+    } else {
+      const resourceType = request.resourceType()
+      if (resourceType === 'script') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/javascript',
+          body: '',
+        })
+        return 'ok'
+      }
+      if (resourceType === 'stylesheet') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'text/css',
+          body: '',
+        })
+        return 'ok'
+      }
+      if (
+        resourceType === 'image' ||
+        resourceType === 'font' ||
+        resourceType === 'media'
+      ) {
+        await route.fulfill({ status: 204, body: '' })
+        return 'ok'
+      }
+      await route.abort()
       return 'ok'
     }
-    if (resourceType === 'stylesheet') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'text/css',
-        body: '',
-      })
-      return 'ok'
-    }
-    if (
-      resourceType === 'image' ||
-      resourceType === 'font' ||
-      resourceType === 'media'
-    ) {
-      await route.fulfill({ status: 204, body: '' })
-      return 'ok'
-    }
-    await route.abort()
-    return 'ok'
   }
-  const response = await route.fetch({ maxRedirects: 0, timeout: 15000 })
+  const response = await route.fetch({
+    ...(fetchUrl ? { url: fetchUrl } : {}),
+    maxRedirects: 0,
+    timeout: 15000,
+  })
   const location = response.headers().location
   if (location) {
     let redirectUrl: URL
     try {
-      redirectUrl = new URL(location, requestUrl)
+      redirectUrl = new URL(location, fetchUrl ?? requestUrl)
     } catch {
       await route.abort()
       return 'ok'
@@ -1798,6 +1851,16 @@ async function localRead(
       await route.abort()
       return 'blocked-write'
     }
+  }
+  if (fetchUrl && !response.headers()['access-control-allow-origin']) {
+    await route.fulfill({
+      response,
+      headers: {
+        ...response.headers(),
+        'access-control-allow-origin': origin,
+      },
+    })
+    return 'ok'
   }
   await route.fulfill({ response })
   return 'ok'
@@ -1918,6 +1981,8 @@ async function waitForStreamReveal(page: Page, javaScriptEnabled: boolean) {
 async function observePage(
   context: BrowserContext,
   origin: string,
+  basePath: string,
+  assetPrefix: string,
   test: Plan['browser'][number],
   label: string,
   meta: BrowserContextMeta,
@@ -1945,7 +2010,10 @@ async function observePage(
             url.origin === origin &&
             allowedReadOnlyPosts.has(url.pathname)
           ) {
-            if ((await localRead(route, origin)) === 'blocked-write') {
+            if (
+              (await localRead(route, origin, basePath, assetPrefix)) ===
+              'blocked-write'
+            ) {
               blockedWrites++
             }
             return
@@ -1953,7 +2021,7 @@ async function observePage(
           if (url.origin === origin) blockedWrites++
           return await route.abort()
         }
-        await localRead(route, origin)
+        await localRead(route, origin, basePath, assetPrefix)
       } catch {
         // Prefetches can be cancelled by a transition or by teardown.
         // Never let a late fulfill turn into an unhandled rejection.
@@ -2113,6 +2181,7 @@ async function launchChromium() {
 async function observeBrowser(
   origin: string,
   basePath: string,
+  assetPrefix: string,
   cases: Plan['browser'],
   allowedReadOnlyPosts: Set<string>,
   record: (sample: string, row: Observation, meta?: BrowserContextMeta) => void
@@ -2137,6 +2206,8 @@ async function observeBrowser(
         await observePage(
           context,
           origin,
+          basePath,
+          assetPrefix,
           {
             ...test,
             path: basePath + test.path,
@@ -2208,7 +2279,9 @@ async function observeFreshness(
           throw new Error(
             `${label} needs a direct HTML response (received ${response.status}).`
           )
-        const matches = serverDocument(body).doc.querySelectorAll(selector)
+        const matches = serverDocument(body, true).doc.querySelectorAll(
+          selector
+        )
         const text = matches[0]?.textContent.trim()
         if (matches.length !== 1 || !text)
           throw new Error(
@@ -3005,6 +3078,7 @@ export async function replayPagesRouter(
     await observeBrowser(
       origin,
       basePath,
+      config.assetPrefix ?? '',
       plan.browser,
       allowedReadOnlyPosts,
       (sample, row, browser) => {

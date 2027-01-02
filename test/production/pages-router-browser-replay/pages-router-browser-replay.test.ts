@@ -22,7 +22,16 @@ it('distinguishes a working page from a broken interaction with identical initia
   let buildId = 'original'
   let writes = 0
   let readOnlyPosts = 0
+  let localAssetHits = 0
   const server = createServer((req, res) => {
+    if (req.url === '/_next/static/runtime.js') {
+      localAssetHits++
+      res.setHeader('Content-Type', 'application/javascript')
+      res.end(
+        `document.querySelector('main').setAttribute('data-asset', 'loaded');`
+      )
+      return
+    }
     if (req.url === '/api/search' && req.method === 'POST') {
       readOnlyPosts++
       if (redirectPost) {
@@ -49,6 +58,7 @@ it('distinguishes a working page from a broken interaction with identical initia
       <link rel="canonical" href="/${changedHead ? 'other' : 'shelf'}">
       <script src="https://cdn.example.invalid/widget.js"></script>
       <main><h1><a href="/${changedLink ? 'wrong' : 'library'}">${french ? 'Favoris' : 'Favorites'}</a></h1><button>Choose</button><input type="checkbox" /></main>
+      <script src="https://cdn.example.invalid/assets/_next/static/runtime.js"></script>
       <script>
         fetch('/api/search', { method: 'POST', body: '{}' }).catch(() => {});
         if (${buildId !== 'original'}) {
@@ -102,7 +112,7 @@ it('distinguishes a working page from a broken interaction with identical initia
         {
           path: '/',
           selector: 'h1',
-          hydratedSelector: 'main output',
+          hydratedSelector: 'main[data-asset="loaded"] output',
           locale: 'fr-FR',
           steps: [
             { click: 'button', selector: 'main#ready' },
@@ -125,7 +135,12 @@ it('distinguishes a working page from a broken interaction with identical initia
       await writeFile(join(dir, 'BUILD_ID'), id)
       await mkdir(join(dir, 'static', id), { recursive: true })
       await writeFile(join(dir, 'static', id, '_buildManifest.js'), id)
-      await save('required-server-files.json', { config: { cacheComponents } })
+      await save('required-server-files.json', {
+        config: {
+          cacheComponents,
+          assetPrefix: 'https://cdn.example.invalid/assets',
+        },
+      })
       await save(
         'server/pages-manifest.json',
         cacheComponents ? {} : { '/': 'pages/index.js' }
@@ -191,6 +206,7 @@ it('distinguishes a working page from a broken interaction with identical initia
     })
     expect(writes).toBe(0)
     expect(readOnlyPosts).toBeGreaterThan(0)
+    expect(localAssetHits).toBeGreaterThan(0)
   } finally {
     server.close()
     await rm(dir, { recursive: true, force: true })
