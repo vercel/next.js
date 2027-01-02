@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/contracts"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/dispatch"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/router"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/services"
@@ -144,15 +145,11 @@ func (f *switchyard) apply(msg controlMessage) {
 // loadTable reads the route table: the routing part, and the settings for the
 // workers. A table it can't read changes nothing.
 func (s *directState) loadTable(data []byte) error {
-	table, err := router.Load(data)
+	table, err := contracts.ReadTable(data)
 	if err != nil {
 		return err
 	}
-	settings, err := goworker.LoadSettings(data)
-	if err != nil {
-		return err
-	}
-	s.table = table
-	s.settings = settings
+	s.table = router.Load(table)
+	s.settings = goworker.LoadSettings(table.Compress, table.Direct)
 	return nil
 }

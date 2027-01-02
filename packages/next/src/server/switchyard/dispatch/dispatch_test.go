@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/contracts"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/router"
 )
 
@@ -20,13 +21,8 @@ func answer(name string) http.Handler {
 }
 
 // tableFor is a route table in which route answers /api/echo.
-func tableFor(t *testing.T, route string) *router.Table {
-	t.Helper()
-	table, err := router.Load([]byte(`{"contract":{"version":2},"maxHeaderBytes":16384,"goExact":{"/api/echo":"` + route + `"}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return table
+func tableFor(route string) *router.Table {
+	return router.Load(&contracts.Table{MaxHeaderBytes: 16384, GoExact: map[string]string{"/api/echo": route}})
 }
 
 func get(d *Dispatcher, path string) string {
@@ -36,7 +32,7 @@ func get(d *Dispatcher, path string) string {
 }
 
 func TestSendsARequestToTheHandlerThatIsReadyForItsRoute(t *testing.T) {
-	table := tableFor(t, "echo")
+	table := tableFor("echo")
 	ready := map[string]http.Handler{"echo": answer("worker")}
 	for _, c := range []struct {
 		name  string
@@ -71,7 +67,7 @@ func TestSendsEveryRequestToNodeBeforeTheFirstUpdate(t *testing.T) {
 // connection here.
 func TestCountsTheTransferEncodingLineTowardNodesHeaderLimit(t *testing.T) {
 	d := New(answer("node"))
-	d.Update(tableFor(t, "echo"), map[string]http.Handler{"echo": answer("worker")})
+	d.Update(tableFor("echo"), map[string]http.Handler{"echo": answer("worker")})
 	server := httptest.NewServer(d)
 	defer server.Close()
 	for _, c := range []struct {
@@ -109,7 +105,7 @@ func TestCountsTheTransferEncodingLineTowardNodesHeaderLimit(t *testing.T) {
 // Node.
 func TestARequestNeverSeesHalfAnUpdate(t *testing.T) {
 	d := New(answer("node"))
-	first, second := tableFor(t, "first"), tableFor(t, "second")
+	first, second := tableFor("first"), tableFor("second")
 	d.Update(first, map[string]http.Handler{"first": answer("first")})
 
 	stop := make(chan struct{})

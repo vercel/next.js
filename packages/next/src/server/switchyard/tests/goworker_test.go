@@ -15,6 +15,7 @@ import (
 
 	"github.com/klauspost/compress/gzhttp"
 
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/contracts"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/dispatch"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/httpserver"
 	"github.com/vercel/next.js/packages/next/src/server/switchyard/router"
@@ -35,13 +36,12 @@ type directFixture struct {
 	worker     chan *http.Request
 }
 
-const testTable = `{"contract":{"version":2},"basePath":"","maxHeaderBytes":16384,
+const testTable = `{"contract":{"version":"` + contracts.TableVersion + `"},"basePath":"","maxHeaderBytes":16384,
 "compress":true,"nodePrefixes":["/_next/"],"nodeRequestHeaders":["rsc"],
 "nodeExact":["/"],"goExact":{"/api/echo":"/api/echo/route"},
 "dynamic":[{"path":["api","users",{"param":"id"}],"go":"/api/users/[id]/route"}],
 "direct":{"stripRequestHeaders":["x-matched-path"],
-"stripRequestHeaderPrefixes":["x-next-internal-"],
-"mimeTypes":{"application/json":true,"text/plain":true,"image/png":false}}}`
+"stripRequestHeaderPrefixes":["x-next-internal-"]}}`
 
 func startDirect(t *testing.T, worker http.HandlerFunc) *directFixture {
 	t.Helper()
@@ -123,13 +123,12 @@ func (fx *directFixture) announce(address string, pages ...string) {
 // useTable gives Switchyard a new route table.
 func (fx *directFixture) useTable(t *testing.T, data string) {
 	t.Helper()
-	var err error
-	if fx.table, err = router.Load([]byte(data)); err != nil {
+	table, err := contracts.ReadTable([]byte(data))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if fx.settings, err = goworker.LoadSettings([]byte(data)); err != nil {
-		t.Fatal(err)
-	}
+	fx.table = router.Load(table)
+	fx.settings = goworker.LoadSettings(table.Compress, table.Direct)
 	fx.update()
 }
 
@@ -378,9 +377,9 @@ func TestARequestTheWorkerAlreadyGotIsNotHandedToNode(t *testing.T) {
 	}
 }
 
-func TestNodesInternalHeadersAreStrippedWithoutATableDirectBlock(t *testing.T) {
+func TestNodesInternalHeadersAreStrippedWithoutAnExplicitPrefix(t *testing.T) {
 	fx := startDirect(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "go") })
-	fx.useTable(t, `{"contract":{"version":2},"maxHeaderBytes":16384,"goExact":{"/api/echo":"/api/echo/route"}}`)
+	fx.useTable(t, strings.Replace(testTable, `["x-next-internal-"]`, "[]", 1))
 	fx.raw(t, "GET /api/echo HTTP/1.1\r\nX-Next-Internal-Forged: 1")
 	if got := (<-fx.worker).Header.Get("X-Next-Internal-Forged"); got != "" {
 		t.Errorf("worker got X-Next-Internal-Forged: %q", got)

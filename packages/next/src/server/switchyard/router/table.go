@@ -9,16 +9,10 @@
 package router
 
 import (
-	"bytes"
-	"encoding/json"
-	"fmt"
 	"net/textproto"
-)
 
-// Version is the route table format this package reads. Version 2 added
-// basePath: a reader of version 1 would ignore it and answer requests outside
-// the base path, so it refuses these tables and leaves every request to Node.
-const Version = 2
+	"github.com/vercel/next.js/packages/next/src/server/switchyard/contracts"
+)
 
 // Table is a loaded route table. It is never changed after Load, so one
 // Table can serve concurrent calls to Decide.
@@ -61,115 +55,43 @@ type entry struct {
 	text string // the literal; unused for the other kinds
 }
 
-// tableJSON is the wire format Node writes (see table.ts).
-type tableJSON struct {
-	Contract struct {
-		Version int `json:"version"`
-	} `json:"contract"`
-	Reason         string            `json:"reason"`
-	BasePath       string            `json:"basePath"`
-	MaxHeaderBytes int               `json:"maxHeaderBytes"`
-	NodePrefixes   []string          `json:"nodePrefixes"`
-	NodeHeaders    []string          `json:"nodeRequestHeaders"`
-	NodeExact      []string          `json:"nodeExact"`
-	GoExact        map[string]string `json:"goExact"`
-	Dynamic        []struct {
-		Path []json.RawMessage `json:"path"`
-		Go   string            `json:"go"`
-	} `json:"dynamic"`
-}
-
-// Load reads a route table. A table of another version is an error; the
-// caller then routes nothing directly.
-func Load(data []byte) (*Table, error) {
-	var raw tableJSON
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, fmt.Errorf("route table: %w", err)
-	}
-	if raw.Contract.Version != Version {
-		return nil, fmt.Errorf("route table: version %d, want %d", raw.Contract.Version, Version)
-	}
+// Load indexes a checked table. The router owns the maps after this call.
+func Load(raw *contracts.Table) *Table {
 	if raw.Reason != "" {
-		return &Table{reason: raw.Reason}, nil
-	}
-	if raw.MaxHeaderBytes <= 0 {
-		return nil, fmt.Errorf("route table: maxHeaderBytes must be positive")
+		return &Table{reason: raw.Reason}
 	}
 	t := &Table{
 		basePath:       raw.BasePath,
 		maxHeaderBytes: raw.MaxHeaderBytes,
 		nodePrefixes:   raw.NodePrefixes,
-		nodeHeaders:    make([]string, len(raw.NodeHeaders)),
+		nodeHeaders:    make([]string, len(raw.NodeRequestHeaders)),
 		nodeExact:      make(map[string]struct{}, len(raw.NodeExact)),
-		goExact:        make(map[string]string, len(raw.GoExact)),
+		goExact:        raw.GoExact,
 	}
-	for i, name := range raw.NodeHeaders {
+	for i, name := range raw.NodeRequestHeaders {
 		// "rsc" → "Rsc", how Go's HTTP server keys request headers.
 		t.nodeHeaders[i] = textproto.CanonicalMIMEHeaderKey(name)
 	}
 	for _, p := range raw.NodeExact {
 		t.nodeExact[p] = struct{}{}
 	}
-	for p, route := range raw.GoExact {
-		if route == "" {
-			return nil, fmt.Errorf("route table: empty route id for %q", p)
-		}
-		t.goExact[p] = route
-	}
-	for i, d := range raw.Dynamic {
-		path, err := parsePattern(d.Path)
-		if err != nil {
-			return nil, fmt.Errorf("route table: dynamic route %d: %w", i, err)
+	for _, d := range raw.Dynamic {
+		path := make([]entry, len(d.Path))
+		for i, segment := range d.Path {
+			switch {
+			case segment.Param != nil:
+				path[i].kind = param
+			case segment.Rest == nil:
+				path[i] = entry{kind: literal, text: segment.Literal}
+			case *segment.Min == 0:
+				path[i].kind = optionalRest
+			default:
+				path[i].kind = rest
+			}
 		}
 		t.dynamic = append(t.dynamic, dynamicRoute{path: path, route: d.Go})
 	}
-	return t, nil
-}
-
-// parsePattern reads a pattern written as a segment list, as in the router
-// contract spec (section 9.1): "docs" is a literal segment, {"param": "id"}
-// one segment, {"rest": "path", "min": 1} the remaining segments.
-func parsePattern(items []json.RawMessage) ([]entry, error) {
-	path := make([]entry, 0, len(items))
-	for i, item := range items {
-		var text string
-		if err := json.Unmarshal(item, &text); err == nil {
-			if text == "" {
-				return nil, fmt.Errorf("empty literal segment")
-			}
-			path = append(path, entry{kind: literal, text: text})
-			continue
-		}
-		var obj struct {
-			Param *string `json:"param"`
-			Rest  *string `json:"rest"`
-			Min   *int    `json:"min"`
-		}
-		// Unknown fields (a "suffix", an "is" constraint from a later version
-		// of the format) are an error: matching without them would accept
-		// paths Node doesn't.
-		decoder := json.NewDecoder(bytes.NewReader(item))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&obj); err != nil {
-			return nil, fmt.Errorf("segment %d: %w", i, err)
-		}
-		switch {
-		case obj.Param != nil && obj.Rest == nil && obj.Min == nil:
-			path = append(path, entry{kind: param})
-		case obj.Rest != nil && obj.Param == nil && obj.Min != nil && (*obj.Min == 0 || *obj.Min == 1):
-			if i != len(items)-1 {
-				return nil, fmt.Errorf("segment %d: rest must be last", i)
-			}
-			kind := rest
-			if *obj.Min == 0 {
-				kind = optionalRest
-			}
-			path = append(path, entry{kind: kind})
-		default:
-			return nil, fmt.Errorf("segment %d: unsupported entry %s", i, item)
-		}
-	}
-	return path, nil
+	return t
 }
 
 // matches reports whether segments (non-empty, already checked by the

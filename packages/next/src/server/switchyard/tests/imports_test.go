@@ -15,12 +15,13 @@ import (
 // that a system only knows the ones it uses. bootstrap puts the systems
 // together and may import all of them.
 var mayImport = map[string][]string{
-	"router":            {},
+	"contracts":         {},
+	"router":            {"contracts"},
 	"httpserver":        {},
 	"dispatch":          {"router"},
 	"services":          {},
 	"services/node":     {"httpserver", "services"},
-	"services/goworker": {"httpserver", "services"},
+	"services/goworker": {"contracts", "httpserver", "services"},
 }
 
 func TestFoldersImportOnlyWhatTheyMay(t *testing.T) {

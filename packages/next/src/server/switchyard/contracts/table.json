@@ -1,0 +1,21 @@
+{
+  "Enabled": {
+    "basePath": "string",
+    "maxHeaderBytes": "int",
+    "compress": "bool",
+    "nodePrefixes": "[]string",
+    "nodeRequestHeaders": "[]string",
+    "nodeExact": "[]string",
+    "goExact": "[string]string",
+    "dynamic": "[]Route",
+    "direct": "Direct"
+  },
+  "Direct": {
+    "stripRequestHeaders": "[]string",
+    "stripRequestHeaderPrefixes": "[]string"
+  },
+  "Route": {
+    "path": "[]Segment",
+    "go?": "string"
+  }
+}

@@ -66,6 +66,10 @@ async function main() {
     )
   }
 
+  require('../packages/next/src/server/switchyard/contracts/generate.cjs')(
+    true,
+    true
+  )
   await fs.mkdir(outDir, { recursive: true })
 
   for (const target of targets.targets) {
