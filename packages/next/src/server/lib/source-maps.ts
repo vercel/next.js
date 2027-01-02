@@ -236,6 +236,21 @@ const sourceMapURLs = new LRUCache<string | typeof invalidSourceMap>(
       : // these URLs contain only ASCII characters so .length is equal to Buffer.byteLength
         url.length)
 )
+
+/**
+ * Makes React give a fake function its virtual `about://React/...` URL without
+ * attaching an actual source map to it.
+ *
+ * Node.js never releases the source map of an eval'd script. Inlining the
+ * module's source map as a `data:` URL would retain a copy of it for every fake
+ * function, and editing a module creates new fake functions for all the frames
+ * that moved. We don't need those copies: we map the frames through the
+ * module's own source map after `devirtualizeReactServerURL`.
+ *
+ * Node.js doesn't load source maps from `about:` URLs.
+ */
+const VIRTUAL_SOURCE_MAP_URL = 'about:blank'
+
 /**
  * The `findSourceMapURL` option of the Flight clients that run on the server
  * (SSR, "use cache", ...). React calls it for every fake function it creates
@@ -256,10 +271,11 @@ const sourceMapURLs = new LRUCache<string | typeof invalidSourceMap>(
  * source map URL on the fake function itself. React caches fake functions,
  * so frames created before a debugger attached stay unmapped in it.
  *
- * Any other script keeps the source map URL, e.g. modules evaluated by
- * server HMR, whose URL has a query: React re-encodes the fake function's
- * URL, so it would no longer match the script Node.js knows the source map
- * of.
+ * Any other script keeps a source map URL, e.g. modules evaluated by server
+ * HMR, whose URL has a query: without one, React re-encodes the fake
+ * function's URL, so it would no longer match the script Node.js knows the
+ * source map of. See `VIRTUAL_SOURCE_MAP_URL` for how we avoid inlining the
+ * source map in that case.
  */
 export function findSourceMapURLDEV(
   scriptNameOrSourceURL: string
@@ -301,8 +317,20 @@ function findSourceMapURLWithBundlerDEV(
     )
   }
 
-  // No bundler implementation (e.g. Webpack): inline the source map Node.js
-  // knows as a `data:` URL.
+  // The bundler has no URL for this script's source map (e.g. Webpack, or
+  // modules evaluated by server HMR), but Node.js may know the source map.
+  if (!isInspectorActive()) {
+    try {
+      return findSourceMap(scriptNameOrSourceURL) === undefined
+        ? null
+        : VIRTUAL_SOURCE_MAP_URL
+    } catch {
+      // Invalid source map. Reported (once) below.
+    }
+  }
+
+  // A debugger can only map the fake function through its own source map, so
+  // inline the one Node.js knows as a `data:` URL.
   let sourceMapURL = sourceMapURLs.get(scriptNameOrSourceURL)
   if (sourceMapURL === undefined) {
     let sourceMapPayload: ModernSourceMapPayload | undefined
