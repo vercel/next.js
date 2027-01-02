@@ -3,9 +3,15 @@ import { retry } from 'next-test-utils'
 import type { Playwright } from 'next-webdriver'
 
 describe('client-params-shallow-routing', () => {
-  const { next } = nextTestSetup({
+  const { next, isNextDev } = nextTestSetup({
     files: __dirname,
   })
+
+  async function getPathnameWarnings(browser: Playwright) {
+    return (await browser.log()).filter(({ message }) =>
+      message.includes('changed the pathname without a Next.js navigation')
+    )
+  }
 
   async function waitForRenderedQuery(browser: Playwright, q: string) {
     await retry(async () => {
@@ -66,6 +72,26 @@ describe('client-params-shallow-routing', () => {
       expect(await browser.elementByCss('#value').text()).toBe('1')
       await expectNoSyncAccessWarning(browser)
     })
+  })
+
+  describe('dev warning for shallow pathname changes', () => {
+    it.each(['pushState', 'replaceState'])(
+      'should warn only in dev when %s changes the pathname',
+      async (method) => {
+        const browser = await next.browser('/page-params/1')
+        await typeIntoInput(browser)
+        expect(await getPathnameWarnings(browser)).toEqual([])
+        await browser.eval(
+          `history.${method}(null, '', '/page-params/2?q=moved')`
+        )
+        await waitForRenderedQuery(browser, 'moved')
+        await retry(async () => {
+          expect(await getPathnameWarnings(browser)).toHaveLength(
+            isNextDev ? 1 : 0
+          )
+        })
+      }
+    )
   })
 
   describe('use(searchParams) in a client page', () => {
