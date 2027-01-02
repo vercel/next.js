@@ -88,7 +88,6 @@ swc_core = { workspace = true, features = [
   "ecma_visit_path",
   "ecma_visit_serde",
   "ecma_utils",
-  "testing",
   "base",
 ] }
 
@@ -96,6 +95,7 @@ swc_core = { workspace = true, features = [
 default = []
 
 [dev-dependencies]
+swc_core = { workspace = true, features = ["testing"] }
 criterion = { workspace = true, features = ["async_tokio"] }
 rstest = { workspace = true }
 turbo-tasks-backend = { workspace = true }
