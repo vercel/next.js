@@ -605,6 +605,8 @@ The date can change when React replaces the fallback. If the browser-formatted d
 
 React's [two-pass rendering example](https://react.dev/reference/react/useEffect#displaying-different-content-on-the-server-and-the-client) uses the same placeholder on the server and during hydration, then updates it in an effect. The user can see the placeholder before the effect runs. Setting state synchronously in the effect also adds a render and triggers [`react-hooks/set-state-in-effect`](https://react.dev/reference/eslint-plugin-react-hooks/lints/set-state-in-effect).
 
+If a server-rendered fallback is acceptable for browser-stored preferences, use the [saved-draft pattern](/docs/app/guides/single-page-applications#rendering-components-only-in-the-browser) instead of restoring state in an effect. If the saved value must be visible before React loads, use the inline script pattern above.
+
 `useLayoutEffect` runs before paint but after hydration. It prevents the flash between hydration and paint, but not the flash between the HTML arriving and React hydrating. On slow connections, the browser paints the server HTML before React has loaded. The inline script runs during HTML **parsing**, before React is involved.
 
 ### Why not read from headers or cookies at request time?

@@ -362,7 +362,7 @@ export default async function sitemap({ id }) {
 
 ## React 19.2
 
-The App Router in **Next.js 16** uses the latest React [Canary release](https://react.dev/blog/2023/05/03/react-canaries), which includes the newly released React 19.2 features and other features being incrementally stabilized. Highlights include:
+The App Router uses a bundled React [Canary release](https://react.dev/blog/2023/05/03/react-canaries). Next.js 16.0 shipped with React 19.2 features; [Next.js 16.4](/blog/next-16-4#react-193) added React 19.3 features, including `browser()`. React 19.2 highlights include:
 
 - **[View Transitions](https://react.dev/reference/react/ViewTransition)**: Animate elements that update inside a Transition or navigation
 - **[`useEffectEvent`](https://react.dev/reference/react/useEffectEvent)**: Extract non-reactive logic from Effects into reusable Effect Event functions
@@ -956,33 +956,21 @@ Prefer updating the code instead of silencing the rule.
 
 <AppOnly>
 
-For browser-only state such as `localStorage`, render the component only in the browser with [`use(browser())`](/docs/app/guides/single-page-applications#rendering-components-only-in-the-browser), or see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration).
+The App Router in [Next.js 16.4](/blog/next-16-4#react-193) ships with React's `browser()` API. Check your Next.js version, not just the `react` version in `package.json`. If a server-rendered fallback is acceptable, follow the [saved-draft example](/docs/app/guides/single-page-applications#rendering-components-only-in-the-browser): use `use(browser())` inside a `<Suspense>` boundary and read `localStorage` in a lazy state initializer. If the stored value must be visible before React loads, see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration).
 
 </AppOnly>
 
 <PagesOnly>
 
-For browser-only state such as `localStorage`, load the component with [`next/dynamic` and `ssr: false`](/docs/pages/guides/lazy-loading#with-no-ssr) and read the value in a lazy `useState` initializer instead of an effect.
+The Pages Router uses the React version installed in your project. If the component can render only in the browser, load it with [`next/dynamic` and `ssr: false`](/docs/pages/guides/lazy-loading#with-no-ssr) and read `localStorage` in a lazy `useState` initializer instead of an effect.
 
 </PagesOnly>
 
-If you can't migrate yet, lower the rule's severity in your ESLint config, or disable it on a single line with `// eslint-disable-next-line react-hooks/set-state-in-effect`. Treat either as temporary and plan to move to one of the patterns above.
+If you can't migrate an existing component yet and it needs to render the same UI on the server and during hydration before restoring preferences, keep the rule enabled. Temporarily suppress it on the state update only, and explain why the extra render is intentional:
 
-```js filename="eslint.config.mjs"
-import { defineConfig } from 'eslint/config'
-import nextVitals from 'eslint-config-next/core-web-vitals'
-
-const eslintConfig = defineConfig([
-  ...nextVitals,
-  {
-    rules: {
-      // Temporary: migrate effects that set state, then remove this override
-      'react-hooks/set-state-in-effect': 'warn',
-    },
-  },
-])
-
-export default eslintConfig
+```js
+// eslint-disable-next-line react-hooks/set-state-in-effect -- Keep the default UI through hydration, then restore the saved preference.
+setPreferences(savedPreferences)
 ```
 
 ## Scroll Behavior Override

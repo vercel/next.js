@@ -33,7 +33,7 @@ Ensure that the component renders the same content on the server and during the 
 
 If the browser can reuse a server-generated value, generate it once in a Server Component and [pass it as a prop](/docs/app/getting-started/server-and-client-components#passing-data-from-server-to-client-components). Use the same formatting on the server and during hydration.
 
-When content depends on browser-only APIs or settings, defer that rendering to the browser. With React 19.3, call `use(browser())` in a Client Component inside a parent `<Suspense>` boundary. The fallback can show useful server-rendered content or a placeholder. The `use(browser())` call suspends during server rendering; wrapping a Client Component in `<Suspense>` alone does not make it browser-only.
+When content depends on browser-only APIs or settings, defer that rendering to the browser. In the App Router on [Next.js 16.4 and later](/blog/next-16-4#react-193), call `use(browser())` in a Client Component inside a parent `<Suspense>` boundary. The fallback can show useful server-rendered content or a placeholder. The `use(browser())` call suspends during server rendering; wrapping a Client Component in `<Suspense>` alone does not make it browser-only. For a `localStorage` example, see [Rendering components only in the browser](/docs/app/guides/single-page-applications#rendering-components-only-in-the-browser).
 
 See the [client-specific rendering and fallback choices](/docs/app/guides/preventing-flash-before-hydration#rendering-client-specific-content).
 

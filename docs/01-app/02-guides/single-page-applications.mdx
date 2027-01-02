@@ -218,7 +218,7 @@ A component that renders only after an interaction is already left out of preren
 
 To decide whether a component's code should load separately, see [Choosing what to lazy load](/docs/app/guides/lazy-loading#choosing-what-to-lazy-load).
 
-React 19.3 includes the [`browser`](https://react.dev/reference/react-dom/browser) API. Use `use(browser())` only when a Client Component's first browser render cannot match server-rendered HTML. A `<Suspense>` boundary alone does not disable server rendering; `use(browser())` makes the component suspend on the server.
+[Next.js 16.4](/blog/next-16-4#react-193) includes React 19.3's [`browser`](https://react.dev/reference/react-dom/browser) API in the App Router. Use `use(browser())` only when a Client Component's first browser render cannot match server-rendered HTML. A `<Suspense>` boundary alone does not disable server rendering; `use(browser())` makes the component suspend on the server.
 
 If a Client Component must read a browser API like `window` or `localStorage` during render, call `use(browser())` before that read. On the server, the component suspends at that call, and the closest `<Suspense>` boundary renders its fallback. During prerendering, the fallback becomes the component's initial HTML, so crawlers that don't execute JavaScript see the fallback instead of the component. Keep content that should be indexed outside the browser-only boundary. If the client-specific value needs to be visible before React loads, see [Preventing flash before hydration](/docs/app/guides/preventing-flash-before-hydration).
 
