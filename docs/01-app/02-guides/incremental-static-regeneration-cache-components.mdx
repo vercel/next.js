@@ -218,6 +218,7 @@ After the first visit, Next.js renders the page in the background with the known
 
 - If every data access is cached and all params are resolved, the upgrade produces a **fully static page**.
 - If all params are resolved but the render still reaches uncached data or Request-time APIs (`cookies()`, `headers()`) wrapped in `<Suspense>` boundaries, the upgrade produces a **cached page with those fallbacks**. The uncached or request-specific parts stream in at request time.
+- If the render calls [`notFound()`](/docs/app/api-reference/functions/not-found) or [`redirect()`](/docs/app/api-reference/functions/redirect) using only the resolved params and cached data, the upgrade caches that `404` or `3xx` status for subsequent visits. Because the first visit already streamed the App Shell with `200`, only later requests receive the cached status unless the route uses [`ensureStatic = 'navigation'`](/docs/app/api-reference/file-conventions/route-segment-config/ensureStatic#navigation) or handles the check in [Proxy](/docs/app/api-reference/file-conventions/proxy).
 
 ## Choosing what to prerender
 

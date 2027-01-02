@@ -192,7 +192,7 @@ export default function NotFound() {
 
 The response starts streaming from the `<Suspense>` boundary before `notFound()` runs, so it keeps its `200` status. Next.js adds a `noindex` tag.
 
-`notFound()` returns a `404` when it runs before the response starts, including during prerendering. See [Status codes](/docs/app/api-reference/file-conventions/loading#status-codes).
+`notFound()` returns a `404` when it runs before the response starts, or whenever it runs during prerendering (at build time or during an ISR background upgrade, even inside `<Suspense>`), because Next.js saves the `404` status with the cached output. With Cache Components and Partial Prefetching, the first visit to an unlisted dynamic param still receives `200` from the fallback shell before the background upgrade caches the `404` for later visits. See [Status codes](/docs/app/guides/streaming#status-codes).
 
 ### Serving a 404 from a Route Handler
 

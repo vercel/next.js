@@ -707,6 +707,8 @@ export default async function PostPage({ params }) {
 
 > **Good to know:** With [Cache Components](/docs/app/getting-started/caching), Next.js sends the prerendered shell and headers that preload CSS, fonts, and images while the request-time check runs. This starts a `200` response even when the shell has no visible UI or the route sets `instant = false`. A later `notFound()` still renders the not-found UI and adds `noindex`.
 >
+> If `notFound()` or `redirect()` runs **during prerendering** (at build time or during an [ISR background upgrade](/docs/app/guides/incremental-static-regeneration-cache-components#what-the-upgrade-produces) when it depends only on `params` and cached data), Next.js stores the `404` or `3xx` status with the cached output, so subsequent requests receive that status directly.
+>
 > To return a request-time `404`, use [Proxy](/docs/app/api-reference/file-conventions/proxy) before the page renders. Proxy can also redirect, rewrite, or return a response before rendering starts. Redirects configured in [`next.config.js`](/docs/app/api-reference/config/next-config-js/redirects) also run before the page renders.
 
 ### Bots and crawlers
