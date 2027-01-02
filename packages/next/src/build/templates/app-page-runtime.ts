@@ -1024,6 +1024,10 @@ export function createAppPageEntrypoint({
           // renders retain the caller's router state and prefetch stage.
           renderHeaders = { ...renderHeaders }
           stripFlightHeaders(renderHeaders)
+          // The shell is shared between visitors, so it must not embed this
+          // request's CSP nonce.
+          delete renderHeaders['content-security-policy']
+          delete renderHeaders['content-security-policy-report-only']
         }
         const parsedRequestHeaders: ParsedRequestHeaders = parseRequestHeaders(
           renderHeaders,
