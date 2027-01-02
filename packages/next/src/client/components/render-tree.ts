@@ -468,7 +468,8 @@ function updateRenderTreeOnNavigation(
             oldRenderTree.varyPath,
             newRouteTree.varyPath,
             oldCacheNode.varyParams
-          )
+          ) &&
+          !isAbortedRsc(oldCacheNode.rsc)
         ) {
           const cacheNode = createCacheNode(
             oldCacheNode.rsc,
@@ -520,7 +521,9 @@ function updateRenderTreeOnNavigation(
   } else if (
     shouldRefreshDynamicData ||
     // During a same-page navigation, we always refetch the page segments
-    (isLeafSegment && isSamePageNavigation)
+    (isLeafSegment && isSamePageNavigation) ||
+    // The existing data never arrived; it has to be requested again.
+    isAbortedRsc(oldRenderTree.data.rsc)
   ) {
     // This is a refresh of an existing segment. Ignore the existing render
     // tree and create a new one.
@@ -1082,7 +1085,7 @@ function createRenderTreeForSegment(
           preparedAt,
           tree.varyPath
         )
-        if (preparedEntry !== null) {
+        if (preparedEntry !== null && !isAbortedRsc(preparedEntry.rsc)) {
           // As with a back/forward navigation, skip the prefetched state if
           // the dynamic data has already started arriving. Unlike a
           // back/forward navigation, this is a fresh navigation, so we use
@@ -1116,7 +1119,7 @@ function createRenderTreeForSegment(
         now,
         tree.varyPath
       )
-      if (bfcacheEntry !== null) {
+      if (bfcacheEntry !== null && !isAbortedRsc(bfcacheEntry.rsc)) {
         // A regular navigation that happens to read cached data is still a
         // fresh navigation, so we use the caller-supplied bfcacheId — the
         // BFCacheEntry's id is only restored on history-traversal
@@ -1167,7 +1170,7 @@ function createRenderTreeForSegment(
     }
     case FreshnessPolicy.HistoryTraversal:
       const bfcacheEntry = readFromBFCache(tree.varyPath)
-      if (bfcacheEntry !== null) {
+      if (bfcacheEntry !== null && !isAbortedRsc(bfcacheEntry.rsc)) {
         // Only show prefetched data if the dynamic data is still pending. This
         // avoids a flash back to the prefetch state in a case where it's highly
         // likely to have already streamed in.
@@ -1212,7 +1215,11 @@ function createRenderTreeForSegment(
   if (segmentEntry !== null) {
     switch (segmentEntry.status) {
       case EntryStatus.Fulfilled: {
-        // Happy path: a cache hit
+        // A full prefetch can copy a deferred RSC from the BFCache. Even a
+        // fully complete entry is unusable if that promise resolved to null.
+        if (isAbortedRsc(segmentEntry.rsc)) {
+          break
+        }
         cachedRsc = segmentEntry.rsc
         isCachedRscPartial =
           segmentEntry.completeness !== Completeness.FullyComplete
@@ -1398,13 +1405,8 @@ function generateBFCacheId(freshness: FreshnessPolicy): number {
 let previousNavigationDidMismatch = false
 
 // Writes a dynamic server response into the tree created by
-// updateRenderTreeOnNavigation. All pending promises that were spawned by the
-// navigation will be resolved, either with dynamic data from the server, or
-// `null` to indicate that the data is missing.
-//
-// A `null` value will trigger a lazy fetch during render, which will then patch
-// up the tree using the same mechanism as the non-PPR implementation
-// (serverPatchReducer).
+// updateRenderTreeOnNavigation. If the response omits a requested segment,
+// finishNavigationTask marks its data as missing and handles the retry.
 //
 // Usually, the server will respond with exactly the subset of data that we're
 // waiting for — everything below the nearest shared layout. But technically,
@@ -1595,11 +1597,9 @@ async function finishNavigationTask(
     // own, so we skip the retry, including when the commit has already
     // happened while these requests were in flight.
     //
-    // TODO: Handle failures. Currently, the BFCache entries written by the
-    // prepare phase are left as-is: a mismatch leaves segments that lazily
-    // fetch during render, a network error leaves segments that error, and a
-    // redirect leaves the wrong canonical URL. The commit (and any
-    // back/forward navigation) will render them. Instead, perform the retry as
+    // TODO: A later commit can request missing segments again, but a commit
+    // that already reused a pending segment won't recover from a mismatch.
+    // Network errors and redirects also need handling. Perform the retry as
     // another prepare-style navigation that only fills the cache, and track
     // the mismatch loop guard per prepared navigation rather than globally.
     return
@@ -2097,9 +2097,8 @@ function finishPendingCacheNode(
   // a missing segment will cause the layout router to suspend) but it cannot
   // delete them.
   //
-  // We must resolve every promise in the tree, or else it will suspend
-  // indefinitely. If we did not receive data for a segment, we will resolve its
-  // data promise to `null` to trigger a lazy fetch during render.
+  // Once all requests finish, abortRemainingPendingTasks resolves any missing
+  // segments to `null` so the router can retry with a fresh tree.
 
   // Use the dynamic data from the server to fulfill the deferred RSC promise.
   const rsc = cacheNode.rsc
@@ -2218,7 +2217,7 @@ function abortPendingCacheNode(
   const rsc = cacheNode.rsc
   if (isDeferredRsc(rsc)) {
     if (error === null) {
-      // This will trigger a lazy fetch during render.
+      // LayoutRouter suspends until the router replaces this node.
       rsc.resolve(null, debugInfo)
     } else {
       // This will trigger an error during rendering.
@@ -2266,6 +2265,15 @@ type DeferredRsc<T extends React.ReactNode = React.ReactNode> =
 // too. We can remove it once type Cache Node type is more settled.
 export function isDeferredRsc(value: any): value is DeferredRsc {
   return value && typeof value === 'object' && value.tag === DEFERRED
+}
+
+// When the response omits a requested segment, abortPendingCacheNode resolves
+// its deferred RSC to null. Unlike a pending RSC, it can never receive data.
+// Reusing it would suspend LayoutRouter indefinitely.
+export function isAbortedRsc(value: unknown): boolean {
+  return (
+    isDeferredRsc(value) && value.status === 'fulfilled' && value.value === null
+  )
 }
 
 function createDeferredRsc<

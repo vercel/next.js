@@ -101,6 +101,7 @@ import { pingVisibleLinks } from '../links'
 import { AppStage, Completeness } from './types'
 import { createPromiseWithResolvers } from '../../../shared/lib/promise-with-resolvers'
 import { readFromBFCache, UnknownDynamicStaleTime } from './bfcache'
+import { isAbortedRsc } from '../render-tree'
 import {
   discoverKnownRoute,
   matchKnownRoute,
@@ -1345,6 +1346,11 @@ export function attemptToFulfillDynamicSegmentFromBFCache(
     if (now > dynamicPrefetchStaleAt) {
       return null
     }
+    // An aborted entry has no data and never will. Fulfilling the segment
+    // with it would skip the request that could provide the data.
+    if (isAbortedRsc(bfcacheEntry.rsc)) {
+      return null
+    }
 
     const pendingSegment = upgradeToPendingSegment(
       segment,
@@ -1383,6 +1389,11 @@ export function attemptToUpgradeSegmentFromBFCache(
     const dynamicPrefetchStaleAt =
       bfcacheEntry.navigatedAt + STATIC_STALETIME_MS
     if (now > dynamicPrefetchStaleAt) {
+      return null
+    }
+    // An aborted entry has no data and never will. Upserting it would replace
+    // a usable prefetch entry and skip the request for a complete one.
+    if (isAbortedRsc(bfcacheEntry.rsc)) {
       return null
     }
     const pendingSegment = upgradeToPendingSegment(
