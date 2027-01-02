@@ -182,6 +182,31 @@ describe('mcp-server get_errors tool without a browser session', () => {
     }
   })
 
+  it('can read server errors and validation without querying connected tabs', async () => {
+    const socket = await connectToHmr(next.url)
+    const requests: string[] = []
+    try {
+      socket.on('message', (message, isBinary) => {
+        if (!isBinary) requests.push(JSON.parse(message.toString()).type)
+      })
+      const server = JSON.parse(
+        await callGetErrorsAt(next.url, 'server', { scope: 'server' })
+      )
+      expect(server.browserConnected).toBe(true)
+      expect(server.sessionErrors).toEqual([])
+      const progress = JSON.parse(
+        await callGetErrorsAt(next.url, 'progress', {
+          scope: 'validation',
+          validationRequestIds: ['abcdef01'],
+        })
+      )
+      expect(progress).toEqual({ validation: {} })
+      expect(requests).not.toContain('requestCurrentErrorState')
+    } finally {
+      socket.terminate()
+    }
+  })
+
   it('should disclose when only some connected browser sessions respond', async () => {
     const responding = await connectToHmr(next.url)
     let unresponsive: WebSocket | undefined

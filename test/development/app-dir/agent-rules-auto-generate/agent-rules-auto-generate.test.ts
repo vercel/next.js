@@ -31,6 +31,7 @@ describe('agent-rules auto-generate on next dev (agent detected)', () => {
     expect(agentsContent).toContain(AGENT_RULES_MARKER)
     expect(agentsContent).toContain('\n## This is NOT the Next.js you know\n')
     expect(agentsContent).toContain('node_modules/next/dist/docs/')
+    expect(agentsContent).toContain('`next experimental-check /path`')
     // The bundled docs include the pages behind error and warning links, at
     // the path the nextjs.org/docs/messages/<name> link uses.
     expect(

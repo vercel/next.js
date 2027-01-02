@@ -41,16 +41,22 @@ When `agentRules` is enabled, `next dev` creates or updates this managed block i
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 
+While editing, check changed pages with `next experimental-check /path` and run browser tests on `next dev`. Run `next build` once, when you're done.
+
 `next dev` restores this block if you remove it. Commit it with your changes to keep the working tree clean.
 
 <!-- END:nextjs-agent-rules -->
 ```
 
-The managed block directs agents to documentation bundled with the installed Next.js version. Next.js updates only the content between the markers and preserves the rest of the file.
+The managed block directs agents to documentation bundled with the installed Next.js version, and tells them to check changes with [`next experimental-check`](/docs/app/api-reference/cli/next#next-experimental-check-options) instead of rebuilding. Next.js updates only the content between the markers and preserves the rest of the file.
+
+## Build reminder
+
+When a coding agent runs `next build` outside CI and without an interactive terminal, the build ends with a one-line reminder to check changes with [`next experimental-check`](/docs/app/api-reference/cli/next#next-experimental-check-options) while still editing.
 
 ## Disable agent rules
 
-Set `agentRules` to `false` to stop `next dev` from creating or updating the managed block. The next `next dev` run removes the existing agent rules block and preserves all other content. If the file contained only the managed block, Next.js deletes the file instead of leaving it empty.
+Set `agentRules` to `false` to stop `next dev` from creating or updating the managed block and to turn off the build reminder. The next `next dev` run removes the existing agent rules block and preserves all other content. If the file contained only the managed block, Next.js deletes the file instead of leaving it empty.
 
 To prevent [`create-next-app`](/docs/app/api-reference/cli/create-next-app) from creating agent files in a new project, pass the `--no-agents-md` option. Also set `agentRules: false` in the generated project's Next.js config to prevent `next dev` from adding the managed rules block later.
 

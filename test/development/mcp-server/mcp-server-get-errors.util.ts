@@ -1,4 +1,8 @@
-export async function callGetErrorsAt(url: string, id: string) {
+export async function callGetErrorsAt(
+  url: string,
+  id: string,
+  args: Record<string, unknown> = {}
+) {
   const response = await fetch(`${url}/_next/mcp`, {
     method: 'POST',
     headers: {
@@ -9,7 +13,7 @@ export async function callGetErrorsAt(url: string, id: string) {
       jsonrpc: '2.0',
       id,
       method: 'tools/call',
-      params: { name: 'get_errors', arguments: {} },
+      params: { name: 'get_errors', arguments: args },
     }),
   })
 

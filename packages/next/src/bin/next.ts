@@ -34,6 +34,7 @@ import type {
 } from '../cli/next-analyze.js'
 import type { NextBuildOptions } from '../cli/next-build.js'
 import type { NextTypegenOptions } from '../cli/next-typegen.js'
+import type { NextCheckOptions } from '../cli/next-check.js'
 import type { NextPostBuildOptions } from '../cli/next-post-build.js'
 import { ensureProfilesDir } from '../lib/profiles-dir'
 import type {
@@ -94,6 +95,8 @@ class NextRootCommand extends Command {
       const commandName = event.name()
       const defaultEnv =
         commandName === 'dev' ||
+        // It reads the development config and checks a dev server.
+        commandName === 'experimental-check' ||
         commandName === 'experimental-request-insights' ||
         (commandName === 'internal' &&
           actionCommand.name() === 'browser-warnings')
@@ -663,6 +666,127 @@ program
     )
   )
   .usage('[directory] [options]')
+
+// `next experimental-check [what] <paths...>`: a path starts with a slash and the name of a
+// check does not, so one command takes both.
+program
+  .command('experimental-check')
+  .description(
+    'Checks pages on the development server and reports what Next.js knows about them. Give it the paths your change affects.'
+  )
+  .argument(
+    '[check]',
+    'Run one check only, to iterate on a finding. Without it, every check runs.'
+  )
+  .argument(
+    '[paths...]',
+    'Paths to check, as a visitor opens them, such as /dashboard or "/search?q=shoes". A route pattern such as "/blog/[slug]" is checked with the first path of its generateStaticParams.'
+  )
+  .option('--url <url>', 'Override automatic dev server discovery.')
+  .option('--json', 'Output the result as JSON.')
+  .option(
+    '--width <pixels>',
+    'Window width for the layout check, instead of 390 and 1280. Repeat it for several.',
+    (value: string, widths: number[] = []) => {
+      const width = Number(value)
+      if (!Number.isInteger(width) || width < 200 || width > 4000) {
+        throw new InvalidArgumentError('Pass a width from 200 to 4000.')
+      }
+      return [...widths, width]
+    }
+  )
+  .option(
+    '--cookie <name=value|file>',
+    'Cookie to open the paths with, such as the session of a signed-in user, or a file of cookies: Playwright storageState JSON or a Netscape cookie jar. Repeat it for several.',
+    (value: string, cookies: string[] = []) => {
+      // The path of a file, which the command reads.
+      if (value && !value.includes('=')) return [...cookies, value]
+      // Also as a Cookie header has them: "a=1; b=2".
+      const pairs = value.split(/;\s*/).filter(Boolean)
+      // Not an InvalidArgumentError, which repeats the value: it can be a
+      // session.
+      if (
+        pairs.length === 0 ||
+        !pairs.every((pair) => /^[^\s=]+=/.test(pair))
+      ) {
+        console.error('Pass a cookie as --cookie "name=value".')
+        process.exit(2)
+      }
+      return [...cookies, ...pairs]
+    }
+  )
+  .action(
+    async (
+      first: string | undefined,
+      rest: string[],
+      options: NextCheckOptions
+    ) => {
+      const { nextCheck, isCheckName, CHECKS } =
+        await import('../cli/next-check.js')
+      // `next experimental-check /dashboard errors` means the same as `next experimental-check errors
+      // /dashboard`: the name of a check never starts with a slash.
+      const given = first === undefined ? rest : [first, ...rest]
+      const named = [...new Set(given.filter(isCheckName))]
+      if (named.length > 1) {
+        console.error(
+          `Name one check, or none to run them all: ${named.join(', ')}.`
+        )
+        process.exit(2)
+      }
+      const only = named[0]
+      const args = given.filter((arg) => !isCheckName(arg))
+      // `next experimental-check /a /b ./app-dir`: an argument that is not a path of the
+      // app is the directory of the application. An absolute directory starts
+      // with a slash too: it is the one that holds a project. Not the one the
+      // command runs in, though: from `/app`, `/app` names the route.
+      const holdsCwd = (dir: string) =>
+        !path.relative(dir, process.cwd()).startsWith('..')
+      // A relative argument has to hold a project too: `app/dashboard` is the
+      // source of a route, not an application to check.
+      const directory = args.find(
+        (arg) =>
+          existsSync(path.join(arg, 'package.json')) &&
+          (!arg.startsWith('/') || !holdsCwd(arg))
+      )
+      const routes = args.filter(
+        (arg) => arg !== directory && arg.startsWith('/')
+      )
+      // Anything else was meant as a path or is a typo: say so instead of
+      // leaving it out of the check.
+      const unknown = args.filter(
+        (arg) => arg !== directory && !arg.startsWith('/')
+      )
+      if (unknown.length > 0) {
+        console.error(
+          `${unknown.join(', ')} ${unknown.length > 1 ? 'are' : 'is'} not a check, a path or the directory of the application.\nChecks: ${Object.keys(CHECKS).join(', ')}. A path starts with a slash: next experimental-check /${unknown[0].replace(/^\.?\/*/, '')}`
+        )
+        // 2 is a mistake in the command, 1 is errors found in the application.
+        process.exit(2)
+      }
+      return nextCheck(options, only, routes, directory)
+    }
+  )
+  .usage('[check] <paths...> [options]')
+  .addHelpText(
+    'after',
+    `
+Checks:
+  errors     Server errors, and Cache Components validation. Part of every check.
+  browser    Hydration errors, client errors and console warnings, in a headless browser.
+  layout     What moves while a page loads, on a phone and on a laptop, and pages
+             that show nothing until their data arrives.
+  lint       The project's own ESLint, and the React and Next.js rules that comments
+             turn off. By default on the files changed in git. Named, on every file.
+
+Examples:
+  next experimental-check /dashboard
+  next experimental-check /dashboard "/search?q=shoes"
+  next experimental-check layout /dashboard --width 768
+  next experimental-check lint
+  next experimental-check /account --cookie ./auth.json`
+  )
+  // An unknown option is a mistake in the command too.
+  .exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : 2))
 
 const nextVersion = process.env.__NEXT_VERSION || 'unknown'
 program
