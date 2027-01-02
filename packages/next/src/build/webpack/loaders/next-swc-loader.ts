@@ -74,6 +74,12 @@ export interface SWCLoaderOptions {
   serverComponents?: boolean
   serverReferenceHashSalt: string
   bundleLayer?: WebpackLayerName
+  /**
+   * When `bundleLayer` is unset, use the layer webpack assigned to the module
+   * if it is an app router layer. Set for the loader exposed as
+   * `defaultLoaders.babel`, whose rules are not split by layer.
+   */
+  inferBundleLayer?: boolean
   esm?: boolean
   transpilePackages?: string[]
 }
@@ -102,6 +108,22 @@ async function loaderTransform(
   }
 
   let loaderOptions: SWCLoaderOptions = this.getOptions() || {}
+  if (
+    loaderOptions.inferBundleLayer &&
+    loaderOptions.bundleLayer === undefined
+  ) {
+    const moduleLayer = this._module?.layer
+    if (
+      moduleLayer &&
+      (WEBPACK_LAYERS.GROUP.appPages as readonly string[]).includes(moduleLayer)
+    ) {
+      loaderOptions = {
+        ...loaderOptions,
+        bundleLayer: moduleLayer as WebpackLayerName,
+      }
+    }
+  }
+
   const shouldMaybeExclude = maybeExclude(
     filename,
     loaderOptions.transpilePackages || []

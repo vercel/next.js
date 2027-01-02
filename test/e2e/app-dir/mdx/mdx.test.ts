@@ -1,4 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
+import { retry } from 'next-test-utils'
 
 for (const type of ['with-mdx-rs', 'without-mdx-rs']) {
   describe(`mdx ${type}`, () => {
@@ -56,6 +57,28 @@ for (const type of ['with-mdx-rs', 'without-mdx-rs']) {
       it('should allow importing client components', async () => {
         const $ = await next.render$('/')
         expect($('h2').text()).toBe('This is a client component')
+      })
+
+      it('should apply metadata exported from an mdx page', async () => {
+        const $ = await next.render$('/metadata')
+        expect($('title').text()).toBe('MDX Metadata Title')
+        expect($('meta[name="description"]').attr('content')).toBe(
+          'MDX metadata description'
+        )
+        expect($('h1').text()).toBe('Metadata Page')
+      })
+
+      it('should compile mdx imported from a client component as client code', async () => {
+        const $ = await next.render$('/client-mdx')
+        expect($('#mdx-counter').text()).toBe('count: 0')
+
+        const browser = await next.browser('/client-mdx')
+        await browser.elementByCss('#mdx-counter').click()
+        await retry(async () => {
+          expect(await browser.elementByCss('#mdx-counter').text()).toBe(
+            'count: 1'
+          )
+        })
       })
 
       it('should work with next/image', async () => {
