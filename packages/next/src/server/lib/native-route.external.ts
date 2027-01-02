@@ -74,7 +74,7 @@ interface Worker {
   active: number
   retired: boolean
   killTimer: ReturnType<typeof setTimeout> | undefined
-  /** Pages already reported to the worker observer. */
+  /** Pages already announced to Switchyard. */
   announced: Set<string>
 }
 
@@ -97,28 +97,6 @@ export type NativeRouteWorkerEvent =
   // token identifies the worker: a new worker can get an exited one's port.
   | Readonly<{ event: 'gone'; address: string; token: string }>
 
-let workerObserver: ((event: NativeRouteWorkerEvent) => void) | undefined
-
-/**
- * Registers the one observer of every NativeRouteManager's workers, replacing
- * any earlier one. Pass undefined to stop observing.
- */
-export function observeNativeRouteWorkers(
-  observer: ((event: NativeRouteWorkerEvent) => void) | undefined
-) {
-  workerObserver = observer
-}
-
-function reportGone(worker: Worker) {
-  if (worker.announced.size === 0) return
-  worker.announced.clear()
-  workerObserver?.({
-    event: 'gone',
-    address: `127.0.0.1:${worker.port}`,
-    token: worker.token,
-  })
-}
-
 /** Owns worker activation and lifetime, never compilation or filesystem watching. */
 export class NativeRouteManager {
   private workers = new Map<string, Promise<Worker>>()
@@ -130,8 +108,19 @@ export class NativeRouteManager {
 
   constructor(
     private readonly distDir: string,
-    private readonly dev: boolean
+    private readonly dev: boolean,
+    private readonly report?: (event: NativeRouteWorkerEvent) => void
   ) {}
+
+  private reportGone(worker: Worker) {
+    if (worker.announced.size === 0) return
+    worker.announced.clear()
+    this.report?.({
+      event: 'gone',
+      address: `127.0.0.1:${worker.port}`,
+      token: worker.token,
+    })
+  }
 
   private async readTarget(entry: string): Promise<NativeTarget> {
     const descriptor = JSON.parse(
@@ -274,7 +263,7 @@ export class NativeRouteManager {
     )
     child.once('exit', () => {
       worker.retired = true
-      reportGone(worker)
+      this.reportGone(worker)
       worker.agent.destroy()
       clearTimeout(worker.killTimer)
       this.allWorkers.delete(worker)
@@ -295,7 +284,7 @@ export class NativeRouteManager {
 
   private retire(worker: Worker) {
     worker.retired = true
-    reportGone(worker)
+    this.reportGone(worker)
     worker.killTimer ??= setTimeout(() => worker.child.kill('SIGKILL'), 21_000)
     worker.killTimer.unref()
     if (worker.active === 0) {
@@ -352,9 +341,9 @@ export class NativeRouteManager {
       this.workers.delete(previous)
       old?.then((value) => this.retire(value)).catch(() => {})
     }
-    if (workerObserver && !worker.announced.has(page)) {
+    if (this.report && !worker.announced.has(page)) {
       worker.announced.add(page)
-      workerObserver({
+      this.report({
         event: 'worker',
         page,
         ...(route !== undefined && { route }),

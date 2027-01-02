@@ -211,6 +211,7 @@ export async function initialize(opts: {
   experimentalHttpsServer?: boolean
   serverFastRefresh?: boolean
   startServerSpan?: Span
+  startRoutes?: import('./start-server').PublicServer['startRoutes']
   quiet?: boolean
 }): Promise<ServerInitResult> {
   if (!process.env.NODE_ENV) {
@@ -1130,6 +1131,14 @@ export async function initialize(opts: {
       setIsrStatus: development?.service?.setIsrStatus.bind(
         development?.service
       ),
+      routerServerHandler: requestHandlerImpl,
+      ...(opts.startRoutes && {
+        switchyardRoutes: opts.startRoutes({
+          dir: opts.dir,
+          config,
+          fsChecker,
+        }),
+      }),
     } satisfies ServerFields,
     experimentalTestProxy: !!config.experimental.testProxy,
     experimentalHttpsServer: !!opts.experimentalHttpsServer,
@@ -1143,8 +1152,6 @@ export async function initialize(opts: {
     partialPrefetching: config.partialPrefetching,
     devMemoryThresholdRestart,
   }
-  renderServerOpts.serverFields.routerServerHandler = requestHandlerImpl
-
   // pre-initialize workers
   const handlers = await renderServer.instance.initialize(renderServerOpts)
   const getAssetPrefix = () => handlers.server.getAssetPrefix()
@@ -1737,14 +1744,5 @@ export async function initialize(opts: {
       ? development.config.experimental.agentUpgrade !== false
       : undefined,
     devMemoryThresholdRestart,
-    getSwitchyardRouteTable: () => {
-      const { collectSwitchyardRouteTable } =
-        require('../switchyard/router/table') as typeof import('../switchyard/router/table')
-      return collectSwitchyardRouteTable({
-        dir: opts.dir,
-        config,
-        fsChecker,
-      })
-    },
   }
 }

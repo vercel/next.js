@@ -1,3 +1,4 @@
+import { findPort, retry } from 'next-test-utils'
 import { request, type IncomingHttpHeaders } from 'http'
 import { gunzipSync, inflateSync } from 'zlib'
 import { nextTestSetup } from 'e2e-utils'
@@ -157,6 +158,50 @@ describe('switchyard-go direct path', () => {
       }
     } finally {
       process.kill(parentPid, 'SIGCONT')
+    }
+  })
+
+  it('finishes a direct stream on SIGTERM and leaves no worker', async () => {
+    const port = await findPort()
+    const controller = new AbortController()
+    const exit = next.runCommand(['start', '-p', String(port)], {
+      signal: controller.signal,
+      env: { NODE_ENV: 'production' },
+    })
+    try {
+      let pid = 0
+      await retry(async () => {
+        pid = (await receivedFrom(port, '/go/echo')).parentPid
+        expect(pid).toBeGreaterThan(1)
+      })
+      const warm = await getFrom(port, '/go/compress?size=1')
+      const worker = Number(warm.headers['x-worker-pid'])
+      expect(worker).toBeGreaterThan(1)
+
+      // Pause Node to prove the stream went directly to the worker. With
+      // the client waiting at the headers the body won't fit in the socket.
+      process.kill(pid, 'SIGSTOP')
+      let response: Response
+      try {
+        response = await fetch(
+          `http://127.0.0.1:${port}/go/compress?size=65536&parts=256`,
+          {
+            headers: { 'Accept-Encoding': 'identity' },
+            signal: AbortSignal.timeout(10000),
+          }
+        )
+        expect(response.headers.get('x-worker-pid')).toBe(String(worker))
+        process.kill(pid, 'SIGTERM')
+      } finally {
+        process.kill(pid, 'SIGCONT')
+      }
+      expect((await response.arrayBuffer()).byteLength).toBe(65536 * 256)
+      expect((await exit).exitCode).toBe(143)
+      await retry(() => {
+        expect(() => process.kill(worker, 0)).toThrow(/ESRCH/)
+      })
+    } finally {
+      controller.abort()
     }
   })
 

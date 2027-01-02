@@ -22,7 +22,12 @@ describe('switchyard standalone', () => {
     files: { app: new FileRef(path.join(__dirname, 'app')) },
     // Request a fresh install instead of copying links from NEXT_TEST_STARTER.
     packageJson: { private: true },
-    nextConfig: { output: 'standalone', distDir: 'build-output' },
+    nextConfig: {
+      output: 'standalone',
+      distDir: 'build-output',
+      // There are no Go files, so standalone omits the route.go runtime.
+      experimental: { goRoutes: true },
+    },
     skipStart: true,
     skipDeployment: true,
   })

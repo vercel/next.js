@@ -169,6 +169,10 @@ export interface DevRoutesManifest {
 }
 
 export type ServerFields = {
+  routerServerHandler?: import('../types').WorkerRequestHandler
+  switchyardRoutes?: ReturnType<
+    import('../start-server').PublicServer['startRoutes']
+  >
   actualMiddlewareFile?: string | undefined
   actualInstrumentationHookFile?: string | undefined
   appPathRoutes?: Record<string, string | string[]>

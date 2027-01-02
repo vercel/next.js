@@ -1,5 +1,6 @@
 import { spawn } from 'child_process'
 import fs from 'fs'
+import path from 'path'
 import { randomBytes } from 'crypto'
 import readline from 'readline'
 import type { Readable } from 'stream'
@@ -7,11 +8,14 @@ import setupDebug from 'next/dist/compiled/debug'
 import * as Log from '../../../build/output/log'
 import {
   startServer,
-  type PublicServer,
   type StartServerOptions,
   type StartServerResult,
 } from '../../lib/start-server'
 import { findSwitchyardBinary } from './binary'
+import type {
+  NativeRouteManager,
+  NativeRouteWorkerEvent,
+} from '../../lib/native-route.external'
 import type { SwitchyardRouteTable } from '../router/table'
 import { SWITCHYARD_ENV, SWITCHYARD_TOKEN_ENV } from './env'
 import { formatHostname } from '../../lib/format-hostname'
@@ -23,8 +27,8 @@ const debug = setupDebug('next:switchyard')
 
 /**
  * `next start` with __NEXT_EXPERIMENTAL_SWITCHYARD=1: a Go process
- * (src/server/switchyard) owns the public port and forwards every request,
- * unchanged, to Node on a private loopback port.
+ * owns the public port. Node handles requests on a private loopback port
+ * until Switchyard can send them directly to a running Go worker.
  *
  *   client ──► switchyard :3000 ──► Node 127.0.0.1:<OS-chosen>
  *
@@ -66,8 +70,8 @@ export async function startSwitchyard(
     switchyardToken: token,
     // Start Switchyard: it takes the public port and forwards to
     // the Node server above.
-    beforeStartLog: (privateServer) =>
-      spawnSwitchyard(binary.path, {
+    beforeStartLog: async (privateServer) => {
+      const front = await spawnSwitchyard(binary.path, {
         hostname: options.hostname,
         port: options.port,
         privatePort: privateServer.port,
@@ -85,8 +89,69 @@ export async function startSwitchyard(
         headerTimeoutMs: privateServer.headersTimeout,
         requestTimeoutMs: privateServer.requestTimeout,
         upstreamIdleMs: privateServer.keepAliveTimeout - 1000,
-      }),
+      })
+
+      let workers: NativeRouteManager | undefined
+      return {
+        hostname: options.hostname,
+        port: front.port,
+        startRoutes(app) {
+          const { collectSwitchyardRouteTable } =
+            require('../router/table') as typeof import('../router/table')
+          const table = collectSwitchyardRouteTable(app)
+          debug(
+            'route table: %s',
+            'reason' in table
+              ? `every request goes to Node (${table.reason})`
+              : `${Object.keys(table.goExact).length + table.dynamic.filter((route) => route.go).length} route.go routes`
+          )
+          front.send({ event: 'table', table })
+          // A standalone app without route.go files omits the worker runtime,
+          // even if goRoutes is enabled. Load it on the first invocation.
+          return {
+            invoke(...args) {
+              if (!workers) {
+                const { NativeRouteManager } =
+                  require('../../lib/native-route.external') as typeof import('../../lib/native-route.external')
+                workers = new NativeRouteManager(
+                  path.join(path.resolve(app.dir), app.config.distDir),
+                  false,
+                  'reason' in table
+                    ? undefined
+                    : (event) => {
+                        debug(
+                          'route.go worker %s: %s',
+                          event.event,
+                          event.address
+                        )
+                        front.send(event)
+                      }
+                )
+              }
+              return workers.invoke(...args)
+            },
+          }
+        },
+        async close(closeNode) {
+          // A request accepted by Switchyard can still need a new connection
+          // to Node. Both listeners must drain before the route.go workers stop.
+          await front.close()
+          await closeNode()
+          await workers?.close()
+        },
+      }
+    },
   })
+}
+
+type SwitchyardProcess = {
+  port: number
+  close: () => Promise<void>
+  send: (
+    message:
+      | NativeRouteWorkerEvent
+      | { event: 'table'; table: SwitchyardRouteTable }
+  ) => void
 }
 
 function spawnSwitchyard(
@@ -102,7 +167,7 @@ function spawnSwitchyard(
     requestTimeoutMs: number
     upstreamIdleMs: number
   }
-): Promise<PublicServer> {
+) {
   const listen = `${options.hostname ? formatHostname(options.hostname) : ''}:${options.port}`
   const switchyard = spawn(
     binary,
@@ -146,28 +211,10 @@ function spawnSwitchyard(
   // Control messages to Switchyard, one JSON object per line on its stdin
   // (src/server/switchyard/bootstrap/control.go): the route table once the
   // router has loaded, then each route.go worker as Node starts or retires it.
-  const send = (message: object) => {
+  const send: SwitchyardProcess['send'] = (message) => {
     if (!closing) switchyard.stdin.write(JSON.stringify(message) + '\n')
   }
-  const setRouteTable = (table: SwitchyardRouteTable) => {
-    debug(
-      'route table: %s',
-      'reason' in table
-        ? `every request goes to Node (${table.reason})`
-        : `${Object.keys(table.goExact).length + table.dynamic.filter((route) => route.go).length} route.go routes`
-    )
-    send({ event: 'table', table })
-    // An app without direct routes has no use for its workers' addresses.
-    if ('reason' in table) return
-    const { observeNativeRouteWorkers } =
-      require('../../lib/native-route.external') as typeof import('../../lib/native-route.external')
-    observeNativeRouteWorkers((event) => {
-      debug('route.go worker %s: %s', event.event, event.address)
-      send(event)
-    })
-  }
-
-  return new Promise<PublicServer>((resolve, reject) => {
+  return new Promise<SwitchyardProcess>((resolve, reject) => {
     let ready = false
     switchyard.once('error', (err) => {
       if (!ready) reject(err)
@@ -188,7 +235,7 @@ function spawnSwitchyard(
     })
     readSwitchyardStdout(switchyard.stdout, (port) => {
       ready = true
-      resolve({ hostname: options.hostname, port, close, setRouteTable })
+      resolve({ port, close, send })
     })
   })
 }
