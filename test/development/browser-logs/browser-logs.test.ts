@@ -359,10 +359,10 @@ describe(`Terminal Logging (${bundlerName})`, () => {
        https://react.dev/link/hydration-mismatch
 
          ...
-           <ScrollHandler renderTree={{...}}>
-             <InnerScrollHandler scrollRef={{scrollRef:null, ...}} renderTree={{...}}>
-               <ErrorBoundary errorComponent={undefined} errorStyles={undefined} errorScripts={undefined}>
-                 <LoadingBoundary name="hydration-..." loading={null}>
+           <RenderFromTemplateContext>
+             <ScrollHandler renderTree={{...}}>
+               <InnerScrollHandler scrollRef={{scrollRef:null, ...}} renderTree={{...}}>
+                 <ErrorBoundary errorComponent={undefined} errorStyles={undefined} errorScripts={undefined}>
                    <HTTPAccessFallbackBoundary notFound={undefined} forbidden={undefined} unauthorized={undefined}>
                      <RedirectBoundary isActive={true}>
                        <RedirectErrorBoundary router={{...}} isActive={true}>
@@ -377,7 +377,7 @@ describe(`Terminal Logging (${bundlerName})`, () => {
        -                             server
                            ...
                          ...
-               ...
+                 ...
 
            at <unknown> (https://react.dev/link/hydration-mismatch)
            at p (<anonymous>)

@@ -18,6 +18,12 @@ import {
   type ReducerState,
 } from './router-reducer/router-reducer-types'
 
+export function throwUninitializedRouterError(): never {
+  throw new Error(
+    'Internal Next.js error: Router action dispatched before initialization.'
+  )
+}
+
 // The app router state lives outside of React, so we can import the dispatch
 // method directly wherever we need it, rather than passing it around via props
 // or context.
@@ -62,9 +68,7 @@ export function dispatchAppRouterAction(action: ReducerActions) {
   }
 
   if (dispatch === null) {
-    throw new Error(
-      'Internal Next.js error: Router action dispatched before initialization.'
-    )
+    throwUninitializedRouterError()
   }
   dispatch(action)
 }
@@ -74,21 +78,20 @@ export function dispatchAppRouterAction(action: ReducerActions) {
 let setGestureRouterState: ((state: ReducerState) => void) | null = null
 
 export function dispatchGestureState(state: ReducerState) {
-  if (setGestureRouterState === null) {
-    throw new Error(
-      'Internal Next.js error: Router action dispatched before initialization.'
-    )
+  if (process.env.__NEXT_GESTURE_TRANSITION) {
+    if (setGestureRouterState === null) {
+      throwUninitializedRouterError()
+    }
+    setGestureRouterState(state)
   }
-  setGestureRouterState(state)
 }
 
-const __DEV__ = process.env.NODE_ENV !== 'production'
 const promisesWithDebugInfo: WeakMap<
   Promise<AppRouterState>,
   Promise<AppRouterState> & { _debugInfo?: Array<unknown> }
   // TODO(as-any): pre-existing cast, not yet reviewed
   // eslint-disable-next-line @next/internal/no-as-any
-> = __DEV__ ? new WeakMap() : (null as any)
+> = process.env.NODE_ENV !== 'production' ? new WeakMap() : (null as any)
 
 export function useActionQueue(
   actionQueue: AppRouterActionQueue
@@ -99,9 +102,14 @@ export function useActionQueue(
   // experimental_gesturePush. During a gesture transition, this returns a fork
   // of the router state that represents the eventual target if/when the gesture
   // completes. Otherwise it returns the canonical state.
-  const [state, setGesture] = useOptimistic(canonicalState)
-  if (typeof window !== 'undefined') {
-    setGestureRouterState = setGesture
+  let state: ReducerState = canonicalState
+  if (process.env.__NEXT_GESTURE_TRANSITION) {
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    const [optimisticState, setGesture] = useOptimistic(canonicalState)
+    state = optimisticState
+    if (typeof window !== 'undefined') {
+      setGestureRouterState = setGesture
+    }
   }
 
   // Because of a known issue that requires to decode Flight streams inside the
@@ -148,32 +156,34 @@ export function useActionQueue(
   // from the underlying Flight response onto the top-level promise that is
   // passed to React (via `use`) so that the latency is accurately represented
   // in the React DevTools.
-  const stateWithDebugInfo = useMemo(() => {
-    if (!__DEV__) {
-      return state
-    }
+  const stateWithDebugInfo =
+    process.env.NODE_ENV !== 'production'
+      ? // eslint-disable-next-line react-hooks/rules-of-hooks
+        useMemo(() => {
+          if (isThenable(state)) {
+            // useMemo can't be used to cache a Promise since the memoized value is thrown
+            // away when we suspend. So we use a WeakMap to cache the Promise with debug info.
+            let promiseWithDebugInfo = promisesWithDebugInfo.get(state)
+            if (promiseWithDebugInfo === undefined) {
+              const debugInfo: Array<unknown> = []
+              promiseWithDebugInfo = Promise.resolve(state).then(
+                (asyncState) => {
+                  if (asyncState.debugInfo !== null) {
+                    debugInfo.push(...asyncState.debugInfo)
+                  }
+                  return asyncState
+                }
+              ) as Promise<AppRouterState> & { _debugInfo?: Array<unknown> }
+              promiseWithDebugInfo._debugInfo = debugInfo
 
-    if (isThenable(state)) {
-      // useMemo can't be used to cache a Promise since the memoized value is thrown
-      // away when we suspend. So we use a WeakMap to cache the Promise with debug info.
-      let promiseWithDebugInfo = promisesWithDebugInfo.get(state)
-      if (promiseWithDebugInfo === undefined) {
-        const debugInfo: Array<unknown> = []
-        promiseWithDebugInfo = Promise.resolve(state).then((asyncState) => {
-          if (asyncState.debugInfo !== null) {
-            debugInfo.push(...asyncState.debugInfo)
+              promisesWithDebugInfo.set(state, promiseWithDebugInfo)
+            }
+
+            return promiseWithDebugInfo
           }
-          return asyncState
-        }) as Promise<AppRouterState> & { _debugInfo?: Array<unknown> }
-        promiseWithDebugInfo._debugInfo = debugInfo
-
-        promisesWithDebugInfo.set(state, promiseWithDebugInfo)
-      }
-
-      return promiseWithDebugInfo
-    }
-    return state
-  }, [state])
+          return state
+        }, [state])
+      : state
 
   return isThenable(stateWithDebugInfo)
     ? use(stateWithDebugInfo)

@@ -1,5 +1,4 @@
-const basePath = process.env.__NEXT_ROUTER_BASEPATH || ''
-const pathname = `${basePath}/__nextjs_source-map`
+'use turbopack: no side effects'
 
 export const findSourceMapURL =
   // Source maps are only served by the dev server.
@@ -23,6 +22,7 @@ export const findSourceMapURL =
           return `${filename}.map`
         }
 
+        const pathname = `${process.env.__NEXT_ROUTER_BASEPATH || ''}/__nextjs_source-map`
         const url = new URL(pathname, document.location.origin)
         url.searchParams.set('filename', filename)
 
