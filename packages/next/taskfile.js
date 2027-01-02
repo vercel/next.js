@@ -1956,6 +1956,18 @@ export async function ncc_send(task, opts) {
   await task
     .source(relative(__dirname, require.resolve('send')))
     .ncc({ packageName: 'send', externals })
+    // eslint-disable-next-line require-yield
+    .run({ every: true }, function* (file) {
+      if (file.base === 'index.js') {
+        const source = file.data.toString()
+        // depd@2 builds deprecation wrappers with `new Function(...)`, which
+        // throws EvalError under `--disallow-code-generation-from-strings`.
+        file.data = source.replace(
+          'var r=new Function("fn","log","deprecate","message","site",\'"use strict"\\n\'+"return function ("+a+") {"+"log.call(deprecate, message, site)\\n"+"return fn.apply(this, arguments)\\n"+"}")(e,log,this,t,n);return r',
+          'var r=this;return function(){log.call(r,t,n);return e.apply(this,arguments)}'
+        )
+      }
+    })
     .target('src/compiled/send')
 }
 // NB: Used by other dependencies, but Vercel version is a duplicate
