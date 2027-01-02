@@ -16,7 +16,7 @@ fn task_id_of<T>(vc: Vc<T>) -> TaskId {
         .expect("a resolved Vc should be backed by a task")
 }
 
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 struct Selector(State<bool>);
 
 #[turbo_tasks::function(operation, root)]

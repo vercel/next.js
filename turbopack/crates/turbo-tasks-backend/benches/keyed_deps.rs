@@ -94,7 +94,7 @@ use turbo_tasks_malloc::TurboMalloc;
 /// Counts reader executions, to report how many readers an invalidation re-executed.
 static READER_EXECUTIONS: AtomicU64 = AtomicU64::new(0);
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(evict = "never")]
 struct Input {
     /// Changes the value of key 0 (read by reader 0, or by all readers in the `shared` layout).
     one: State<u32>,

@@ -118,7 +118,7 @@ async fn test_spawns_detached_changing() -> anyhow::Result<()> {
     .await
 }
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(evict = "never")]
 struct ChangingInput {
     state: State<u32>,
 }

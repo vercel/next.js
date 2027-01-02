@@ -112,7 +112,7 @@ pub fn run(data: Vec<TaskSpec>) {
     actual_operation(Arc::new(data), max_count);
 }
 
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 struct Iteration(State<usize>);
 
 fn actual_operation(spec: Arc<Vec<TaskSpec>>, iterations: usize) {

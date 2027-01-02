@@ -58,7 +58,7 @@ async fn test_hidden_mutate() {
     .unwrap();
 }
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(evict = "never")]
 struct ChangingInput {
     state: State<u32>,
 }

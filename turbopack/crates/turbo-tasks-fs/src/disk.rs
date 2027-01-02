@@ -2282,7 +2282,7 @@ mod tests {
             rope::Rope,
         };
 
-        #[turbo_tasks::value]
+        #[turbo_tasks::value(evict = "never")]
         struct Switch {
             fail: State<bool>,
         }
@@ -2473,7 +2473,7 @@ mod tests {
             .unwrap();
         }
 
-        #[turbo_tasks::value]
+        #[turbo_tasks::value(evict = "never")]
         struct Executable {
             executable: State<bool>,
         }

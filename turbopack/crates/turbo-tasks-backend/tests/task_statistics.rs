@@ -350,7 +350,7 @@ async fn test_executions() -> Result<()> {
     .await
 }
 
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 struct Step(State<u32>);
 
 #[turbo_tasks::function(operation, root)]

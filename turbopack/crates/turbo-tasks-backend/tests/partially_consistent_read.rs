@@ -44,7 +44,7 @@ async fn read_of_aggregating_task_waits_for_dirty_children() {
     .unwrap()
 }
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(evict = "never")]
 struct Holder {
     state: State<u32>,
 }

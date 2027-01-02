@@ -60,7 +60,7 @@ fn create_tt() -> (Arc<TurboTasks<TurboTasksBackend>>, tempfile::TempDir) {
     (tt, dir)
 }
 
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 struct Generation(State<u32>);
 
 #[turbo_tasks::function(operation, root)]

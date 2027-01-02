@@ -23,7 +23,7 @@ use criterion::{BenchmarkId, Criterion, Throughput};
 use turbo_tasks::{OperationVc, ResolvedVc, State, TryJoinIterExt, TurboTasks, Vc};
 use turbo_tasks_backend::{BackendOptions, TurboTasksBackend, noop_backing_storage};
 
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 struct Input(State<u32>);
 
 #[turbo_tasks::function(operation, root)]

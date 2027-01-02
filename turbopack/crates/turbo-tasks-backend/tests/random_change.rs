@@ -42,7 +42,7 @@ struct Value {
     value: i32,
 }
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(evict = "never")]
 #[derive(Debug)]
 struct ValueContainer {
     state: State<i32>,

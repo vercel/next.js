@@ -39,7 +39,7 @@ async fn taken_collectibles_stay_hidden_from_many_uppers() {
     .unwrap()
 }
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(evict = "never")]
 struct ChangingInput {
     state: State<u32>,
 }

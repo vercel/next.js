@@ -165,7 +165,7 @@ async fn skipped_cells_still_invalidate_readers_on_change() {
     .unwrap();
 }
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(evict = "never")]
 struct ChangingInput {
     state: State<u32>,
 }

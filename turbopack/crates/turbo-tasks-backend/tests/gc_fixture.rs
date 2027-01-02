@@ -8,7 +8,7 @@ use anyhow::Result;
 use turbo_tasks::{ResolvedVc, State, Vc};
 
 /// A flag a test flips to disconnect a subtree.
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 pub struct Selector(State<bool>);
 
 #[turbo_tasks::function(operation, root)]
@@ -25,7 +25,7 @@ pub fn create_other_selector() -> Vc<Selector> {
 
 /// A never-changing State read by leaf tasks purely to make them mutable, so a reader records a
 /// real dependency edge (an immutable constant records none — see `add_cell_dependency`).
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 pub struct Constant(State<u32>);
 
 #[turbo_tasks::function(operation, root)]
@@ -82,7 +82,7 @@ pub async fn diamond_root_op(constant: ResolvedVc<Constant>, fanout: u32) -> Res
 // --- Generation fixture ---
 
 /// The generation counter. A `State` so a test can bump it without rebuilding the graph.
-#[turbo_tasks::value(transparent)]
+#[turbo_tasks::value(transparent, evict = "never")]
 pub struct Generation(State<u32>);
 
 #[turbo_tasks::function(operation, root)]

@@ -64,7 +64,7 @@ fn thing_name(generation: u32, index: u32) -> RcStr {
     format!("thing {generation}/{index}").into()
 }
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(evict = "never")]
 struct Generation {
     state: State<u32>,
 }

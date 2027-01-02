@@ -37,7 +37,7 @@ use turbo_tasks_testing::{Registration, register, run_once};
 
 static REGISTRATION: Registration = register!();
 
-#[turbo_tasks::value]
+#[turbo_tasks::value(evict = "never")]
 struct Input {
     count: State<u32>,
 }

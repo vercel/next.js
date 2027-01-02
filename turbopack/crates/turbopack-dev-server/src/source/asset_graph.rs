@@ -25,7 +25,7 @@ struct OutputAssetsMap(OrderedAutoMap<RcStr, ResolvedVc<Box<dyn OutputAsset>>>);
 
 type ExpandedState = TransientState<FxHashSet<RcStr>>;
 
-#[turbo_tasks::value(serialization = "skip", eq = "manual", cell = "new")]
+#[turbo_tasks::value(serialization = "skip", evict = "never", eq = "manual", cell = "new")]
 pub struct AssetGraphContentSource {
     root_path: FileSystemPath,
     root_assets: ResolvedVc<OutputAssetsSet>,
