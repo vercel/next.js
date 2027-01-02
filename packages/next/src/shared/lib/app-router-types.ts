@@ -201,7 +201,8 @@ export type FlightRouterState = [
  * URL that was used to fetch the segment, and the (possibly rewritten) search
  * query that was rendered by the server. The URL is needed when performing
  * a refresh of the segment, and the search query is needed for looking up
- * matching entries in the segment cache.
+ * matching entries in the segment cache. Its keys may be in the order of the
+ * URL instead of the server's (see matchKeyOrderOfURL).
  */
 export type CompressedRefreshState = [url: string, renderedSearch: string]
 

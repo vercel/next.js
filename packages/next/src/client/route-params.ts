@@ -28,21 +28,57 @@ export function normalizeRenderedSearch(search: string): NormalizedSearch {
   return getRenderedSearchFromQuery(query) as NormalizedSearch
 }
 
+/**
+ * The router uses the rendered search as a cache key, and predicts it from the
+ * URL. A rewrite may return the same params in a different key order. If that's
+ * the only difference, this returns the rendered search in the order of the
+ * URL, so that it matches the prediction. Everything else, including the order
+ * of the values of a repeated key, still counts as a different search.
+ *
+ * The page keeps the order it was rendered with. URLs that differ only in the
+ * order in which the server gave the same params share an entry.
+ */
+export function matchKeyOrderOfURL(
+  renderedSearch: string,
+  urlSearch: string
+): NormalizedSearch {
+  const requestedSearch = normalizeRenderedSearch(urlSearch)
+  return sortSearchByKey(renderedSearch) === sortSearchByKey(requestedSearch)
+    ? requestedSearch
+    : (renderedSearch as NormalizedSearch)
+}
+
+function sortSearchByKey(search: string): string {
+  // The sort is stable, so the values of a repeated key keep their order.
+  return search
+    .slice(1)
+    .split('&')
+    .sort((a, b) => {
+      const keyA = a.split('=', 1)[0]
+      const keyB = b.split('=', 1)[0]
+      return keyA < keyB ? -1 : keyA > keyB ? 1 : 0
+    })
+    .join('&')
+}
+
 export function getRenderedSearch(
   response: RSCResponse | Response
 ): NormalizedSearch {
+  const urlSearch = urlToUrlWithoutFlightMarker(new URL(response.url)).search
+
   // If the server performed a rewrite, the search params used to render the
   // page will be different from the params in the request URL. In this case,
   // the response will include a header that gives the rewritten search query.
   const rewrittenQuery = response.headers.get(NEXT_REWRITTEN_QUERY_HEADER)
   if (rewrittenQuery !== null) {
-    return normalizeRenderedSearch(rewrittenQuery)
+    return matchKeyOrderOfURL(
+      normalizeRenderedSearch(rewrittenQuery),
+      urlSearch
+    )
   }
   // If the header is not present, there was no rewrite, so we use the search
   // query of the response URL.
-  return normalizeRenderedSearch(
-    urlToUrlWithoutFlightMarker(new URL(response.url)).search
-  )
+  return normalizeRenderedSearch(urlSearch)
 }
 
 export function getRenderedPathname(

@@ -41,6 +41,7 @@ import { getRedirectError } from '../../redirect'
 import type { RedirectType } from '../../redirect-error'
 import { removeBasePath } from '../../../remove-base-path'
 import { hasBasePath } from '../../../has-base-path'
+import { matchKeyOrderOfURL } from '../../../route-params'
 import {
   extractInfoFromServerReferenceId,
   omitUnusedArgs,
@@ -511,7 +512,7 @@ export function serverActionReducer(
           // Navigation responses always include the param values in the
           // tree, so there's no pathname to parse them from (nor a need to).
           null,
-          flightDataRenderedSearch,
+          matchKeyOrderOfURL(flightDataRenderedSearch, redirectUrl.search),
           null,
           UnknownDynamicStaleTime
         )

@@ -34,7 +34,10 @@ import { findSourceMapURL } from '../../app-find-source-map-url'
 import { prepareFlightRouterStateForRequest } from '../../flight-data-helpers'
 import type { PartialTransportData } from '../../../shared/lib/rsc-transport'
 import { setCacheBustingSearchParam } from './set-cache-busting-search-param'
-import { urlToUrlWithoutFlightMarker } from '../../route-params'
+import {
+  matchKeyOrderOfURL,
+  urlToUrlWithoutFlightMarker,
+} from '../../route-params'
 import type { NormalizedSearch } from '../segment-cache/cache-key'
 import { getDeploymentId } from '../../../shared/lib/deployment-id'
 import { getNavigationBuildId } from '../../navigation-build-id'
@@ -290,7 +293,7 @@ export async function fetchServerResponse(
       // prefetch responses don't embed the value in the body; they rely on the
       // header alone. So we need to investigate why the header is sometimes
       // wrong for interception routes.
-      renderedSearch: flightResponse.q as NormalizedSearch,
+      renderedSearch: matchKeyOrderOfURL(flightResponse.q, canonicalUrl.search),
       couldBeIntercepted: interception,
       supportsPerSegmentPrefetching: flightResponse.S,
       postponed,
