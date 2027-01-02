@@ -447,6 +447,10 @@ function transformMiddlewareFunction(
 ): { hasChanges: boolean } {
   const proxyIdentifier = generateUniqueIdentifier(root, j, 'proxy')
   const needsAlias = proxyIdentifier !== 'proxy'
+  const hasModuleBinding = root
+    .find(j.Program)
+    .paths()[0]
+    .scope.declares('middleware')
 
   let hasChanges = false
   // Track if we exported something as 'proxy'
@@ -545,29 +549,39 @@ function transformMiddlewareFunction(
     })
 
   // Update all references to middleware in the scope
-  if (hasChanges && needsAlias) {
+  if (hasModuleBinding) {
     root
       .find(j.Identifier, { name: 'middleware' })
       .filter((astPath: ASTPath<any>) => {
-        // Don't rename if it's part of an export specifier we already handled
-        const parent = astPath.parent
-        if (j.ExportSpecifier.check(parent.node)) {
+        const { node } = astPath
+        const parent = astPath.parent.node
+
+        if (/^Export.*Specifier$/.test(parent.type)) {
           return false
         }
-
-        // Don't rename if it's a function/variable declaration we already handled
-        if (
-          (j.FunctionDeclaration.check(parent.node) &&
-            parent.node.id === astPath.node) ||
-          (j.VariableDeclarator.check(parent.node) &&
-            parent.node.id === astPath.node)
-        ) {
+        if (/^Import.*Specifier$/.test(parent.type)) {
+          return parent.local === node
+        }
+        if (/MemberExpression$/.test(parent.type) && parent.property === node) {
+          return parent.computed
+        }
+        if (parent.key === node && !parent.computed) {
           return false
         }
-
-        return true
+        return astPath.scope.lookup('middleware')?.isGlobal
       })
       .forEach((astPath: ASTPath<any>) => {
+        const parent = astPath.parent.node
+
+        if (parent.type === 'ImportSpecifier') {
+          astPath.parent.replace(
+            j.importSpecifier(parent.imported, j.identifier(proxyIdentifier))
+          )
+          return
+        }
+        if (parent.shorthand) {
+          parent.shorthand = false
+        }
         astPath.node.name = proxyIdentifier
       })
   }
