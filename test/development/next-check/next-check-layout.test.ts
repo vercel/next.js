@@ -239,6 +239,37 @@ describe('next experimental-check layout', () => {
     )
   }, 240_000)
 
+  it('finds what a fallback and its content show in different places', async () => {
+    const result = await check('/swapped', '--width', '390', '--json')
+    const [swapped] = JSON.parse(result.stdout).routes
+    expect(result.code).toBe(0)
+    // The browser reports no shift for replaced nodes. Numbers are left out.
+    expect(swapped.layout).toEqual([
+      {
+        width: 390,
+        causes: [
+          expect.objectContaining({
+            element: '<Suspense> in Page',
+            from: 200,
+            to: 200,
+          }),
+        ],
+        elements: [
+          {
+            element: expect.stringContaining('Your account'),
+            down: 40,
+            right: 0,
+          },
+          {
+            element: expect.stringContaining('Basket (2)'),
+            down: 40,
+            right: 12,
+          },
+        ],
+      },
+    ])
+  }, 240_000)
+
   it('loads a page behind a sign-in with the cookies it is given', async () => {
     const result = await check('/account', '--cookie', 'session=ada', '--json')
     const [account] = JSON.parse(result.cliOutput).routes

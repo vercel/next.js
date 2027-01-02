@@ -222,7 +222,7 @@ function describeChange({ fallback, content, side, from, to }: Change): string {
   if (fallback === undefined || from === null)
     return `the fallback takes no space, ${arrived}`
   return from === to
-    ? `the fallback ${fallback} and the content ${content} are both ${inPixels(to, side)}, so the margins around them differ`
+    ? `the fallback ${fallback} and the content ${content} are both ${inPixels(to, side)}, so their margins or what is inside them differ`
     : `the fallback ${fallback} is ${inPixels(from, side)}, ${arrived}`
 }
 
@@ -301,7 +301,16 @@ function trackMovement() {
     parent: Element
     /** Which of the boundaries directly in `parent` it is. */
     index: number
-    fallback: { name?: string; size: Size }
+    fallback: { name?: string; size: Size; marks: Mark[] }
+  }
+  /** A text, link or button, to find again in what replaces it. */
+  type Mark = {
+    key: string
+    control: boolean
+    element: Element
+    /** In the document. */
+    box: { left: number; top: number; right: number; bottom: number }
+    inView: boolean
   }
   type Found = {
     element: string
@@ -459,7 +468,11 @@ function trackMovement() {
                   : framesOf(each._debugStack?.stack).slice(0, 3),
               parent: host.stateNode,
               index: boundariesIn(host.stateNode).indexOf(each),
-              fallback: { name: describe(nodes), size: sizeOf(nodes) },
+              fallback: {
+                name: describe(nodes),
+                size: sizeOf(nodes),
+                marks: marksIn(nodes),
+              },
             })
           }
           // What is inside is not there yet.
@@ -470,6 +483,148 @@ function trackMovement() {
     }
     visit(rootFiber())
     boundaries = pending
+  }
+
+  /** The texts, links and buttons in `nodes`, and where they are. */
+  function marksIn(nodes: Node[]): Mark[] {
+    const marks: Mark[] = []
+    const clean = (text: string | null) =>
+      (text ?? '').replace(/\s+/g, ' ').trim()
+    const add = (
+      key: string,
+      control: boolean,
+      element: Element,
+      rect: DOMRect
+    ) => {
+      if (rect.width <= 1 || rect.height <= 1) return
+      if (getComputedStyle(element).visibility === 'hidden') return
+      marks.push({
+        key,
+        control,
+        element,
+        box: {
+          left: rect.left + scrollX,
+          top: rect.top + scrollY,
+          right: rect.right + scrollX,
+          bottom: rect.bottom + scrollY,
+        },
+        inView:
+          rect.bottom > 0 &&
+          rect.right > 0 &&
+          rect.top < innerHeight &&
+          rect.left < innerWidth,
+      })
+    }
+    const CONTROL = 'a[href], button, [role="button"]'
+    const visit = (node: Node) => {
+      if (node instanceof Element) {
+        if (node.matches('script, style, noscript, template, svg')) return
+        if (node.matches(CONTROL)) {
+          const href = node.getAttribute('href')
+          // "Cart" and "Cart (2)" are the same button.
+          const words = clean(
+            (node as HTMLElement).innerText || node.getAttribute('aria-label')
+          )
+            .toLowerCase()
+            .match(/^[^\d([:·|]*/)?.[0]
+            .trim()
+          if (href)
+            add(`link ${href}`, true, node, node.getBoundingClientRect())
+          else if (words && /\p{L}/u.test(words))
+            add(`button ${words}`, true, node, node.getBoundingClientRect())
+          return
+        }
+        node.childNodes.forEach(visit)
+      } else if (node instanceof Text && node.parentElement) {
+        const text = clean(node.data)
+        // Numbers, times and prices say little about being the same thing.
+        if (text.length < 3 || !/\p{L}/u.test(text)) return
+        const range = document.createRange()
+        range.selectNodeContents(node)
+        add(
+          `text ${text}`,
+          false,
+          node.parentElement,
+          range.getBoundingClientRect()
+        )
+      }
+    }
+    nodes.forEach(visit)
+    return marks
+  }
+
+  /**
+   * What a fallback showed and its content shows elsewhere. The browser
+   * reports no shift for a node that was replaced.
+   */
+  function swapped(native: (Found & { node: Element })[]): Found[] {
+    const unique = (marks: Mark[]) => {
+      const byKey = new Map<string, Mark | null>()
+      for (const mark of marks)
+        byKey.set(mark.key, byKey.has(mark.key) ? null : mark)
+      return byKey
+    }
+    // Growing to one side is not moving: both edges have to go the same way.
+    const shift = (start: number, end: number) =>
+      start * end <= 0
+        ? 0
+        : Math.round(Math.abs(start) < Math.abs(end) ? start : end)
+    return (boundaries ?? []).flatMap((boundary) => {
+      const nodes = contentOf(boundary)
+      if (boundary.fallback.marks.length === 0 || nodes.length === 0) return []
+      const after = unique(marksIn(nodes))
+      const found: (Found & { far: number })[] = []
+      for (const [key, was] of unique(boundary.fallback.marks)) {
+        const now = after.get(key)
+        if (!was || !now || !(was.inView || now.inView)) continue
+        const limit = now.control ? 8 : 16
+        let down = shift(
+          now.box.top - was.box.top,
+          now.box.bottom - was.box.bottom
+        )
+        let right = shift(
+          now.box.left - was.box.left,
+          now.box.right - was.box.right
+        )
+        if (Math.abs(down) <= limit) down = 0
+        if (Math.abs(right) <= limit) right = 0
+        if (down === 0 && right === 0) continue
+        const covered = native.some(
+          (each) =>
+            each.node.contains(now.element) ||
+            (Math.abs(each.down - down) <= 2 &&
+              Math.abs(each.right - right) <= 2)
+        )
+        if (covered) continue
+        found.push({
+          element: name(now.element),
+          top: 0,
+          down,
+          right,
+          causes: [],
+          far: Math.max(Math.abs(down), Math.abs(right)),
+        })
+      }
+      if (found.length === 0) return []
+      // The largest first. `group` keeps that order.
+      found.sort((a, b) => b.far - a.far)
+      const side: Side = found[0].down !== 0 ? 'height' : 'width'
+      const from = Math.round(boundary.fallback.size[side])
+      const cause: RecordedChange = {
+        element: boundary.element,
+        stack: boundary.stack,
+        fallback: from > 0 ? boundary.fallback.name : undefined,
+        content: describe(nodes) ?? 'nothing',
+        side,
+        from: from > 0 ? from : null,
+        to: Math.round(sizeOf(nodes)[side]),
+      }
+      return found.map(({ far: _, ...each }, rank) => ({
+        ...each,
+        top: rank,
+        causes: [cause],
+      }))
+    })
   }
 
   /** The boundaries directly in an element, in the tree that is on screen. */
@@ -688,25 +843,37 @@ function trackMovement() {
       shows,
       expectsShell,
       waiting,
-      moved: () =>
-        [...moved]
-          // What moves away and comes back moves twice for a visitor.
-          .map(([element, found]): [Element, Found] =>
-            found.down === 0 && found.right === 0
-              ? [element, { ...found, ...furthest.get(element), back: true }]
-              : [element, found]
-          )
-          .map(([element, found]) => ({
-            ...found,
-            causes:
-              found.causes.length === 0 && element.isConnected
-                ? causesOf(
-                    element,
-                    found.down || found.right,
-                    found.down === 0 ? 'width' : 'height'
-                  )
-                : found.causes,
-          })),
+      moved: () => {
+        const native = shiftsSeen()
+        return [
+          ...native.map(({ node: _, ...each }) => each),
+          ...swapped(native),
+        ]
+      },
     },
   })
+
+  function shiftsSeen() {
+    return (
+      [...moved]
+        // What moves away and comes back moves twice for a visitor.
+        .map(([element, found]): [Element, Found] =>
+          found.down === 0 && found.right === 0
+            ? [element, { ...found, ...furthest.get(element), back: true }]
+            : [element, found]
+        )
+        .map(([element, found]) => ({
+          ...found,
+          node: element,
+          causes:
+            found.causes.length === 0 && element.isConnected
+              ? causesOf(
+                  element,
+                  found.down || found.right,
+                  found.down === 0 ? 'width' : 'height'
+                )
+              : found.causes,
+        }))
+    )
+  }
 }
