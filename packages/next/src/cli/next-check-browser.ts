@@ -315,11 +315,24 @@ export function launchBrowser(executable: string) {
           addScript: (source: string) =>
             command('Page.addScriptToEvaluateOnNewDocument', { source }),
           async navigate(url: URL) {
+            const before = [...open]
             const { errorText } = await command<{ errorText?: string }>(
               'Page.navigate',
               { url: url.href }
             )
             if (errorText) throw new Error(errorText)
+            // What the last page still waited for, whose end is not told.
+            for (const requestId of before) open.delete(requestId)
+          },
+          /** What is on screen as a PNG, without the dev tools. */
+          async screenshot(): Promise<Buffer> {
+            await evaluate(
+              `document.querySelectorAll('nextjs-portal').forEach((portal) => { portal.style.display = 'none' })`
+            )
+            const { data } = await command<{ data: string }>(
+              'Page.captureScreenshot'
+            )
+            return Buffer.from(data, 'base64')
           },
           /**
            * Holds back everything that is not prefetched, on this page and in
