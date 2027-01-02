@@ -1532,8 +1532,19 @@ export async function copy_vendor_react(task_) {
       )
     }
 
-    function aliasVendoredReactPackages(source) {
+    // React falls back to `process.emit('uncaughtException')` when `reportError`
+    // isn't available, which is the case in Node.js. Bundlers inject a polyfill
+    // for the free variable `process` in browser bundles, even though browsers
+    // never reach that branch. These files are used for both the server and the
+    // browser, so keep the branch but don't reference the free variable.
+    function rewriteFreeProcess(source) {
       return source
+        .replace(/\btypeof process\b/g, 'typeof globalThis.process')
+        .replace(/(?<![.\w])process\.emit\b/g, 'globalThis.process.emit')
+    }
+
+    function aliasVendoredReactPackages(source) {
+      return rewriteFreeProcess(source)
         .replace(
           /require\(["']react["']\)/g,
           `require("next/dist/compiled/react${packageSuffix}")`

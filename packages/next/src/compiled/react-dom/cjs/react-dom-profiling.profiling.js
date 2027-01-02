@@ -2639,10 +2639,10 @@ var reportGlobalError =
             });
             if (!window.dispatchEvent(event)) return;
           } else if (
-            "object" === typeof process &&
-            "function" === typeof process.emit
+            "object" === typeof globalThis.process &&
+            "function" === typeof globalThis.process.emit
           ) {
-            process.emit("uncaughtException", error);
+            globalThis.process.emit("uncaughtException", error);
             return;
           }
           console.error(error);
