@@ -1,0 +1,11 @@
+:root {
+  --g1: 1;
+}
+
+#overridden-by-g1 {
+  color: rgb(1, 0, 0);
+}
+
+.text {
+  color: rgb(1, 0, 0);
+}

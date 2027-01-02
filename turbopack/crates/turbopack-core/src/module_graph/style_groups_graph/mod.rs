@@ -65,8 +65,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::Result;
-use indexmap::map::Entry;
+use anyhow::{Result, bail};
 use petgraph::graph::NodeIndex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::{Instrument, instrument};
@@ -82,7 +81,10 @@ use crate::{
         GraphTraversalAction, ModuleGraph,
         module_batch::ModuleOrBatch,
         module_batches::ModuleBatchesGraphEdge,
-        style_groups::{StyleGroups, StyleItemInfo, make_style_groups},
+        style_groups::{
+            ChunkGroupStyles, StyleGroups, StyleItemInfo, make_style_groups,
+            remove_styles_available_from_parents,
+        },
     },
 };
 
@@ -107,10 +109,6 @@ struct StyleModuleRef {
     chunkable: ResolvedVc<Box<dyn ChunkableModule>>,
     style: ResolvedVc<Box<dyn StyleModule>>,
 }
-
-/// Per-discovered-chunkable-module classification: `Some((id, style))` for CSS modules and
-/// `None` for non-CSS modules.
-type ClassifiedModule = Option<(usize, ResolvedVc<Box<dyn StyleModule>>)>;
 
 /// Build [`StyleGroups`] using the graph-analysis algorithm. See the module-level docs for
 /// details.
@@ -342,9 +340,12 @@ async fn assemble_style_groups(
     Ok(make_style_groups(shared_chunk_items))
 }
 
+type StyleModuleVc = ResolvedVc<Box<dyn StyleModule>>;
+
 /// Walk every chunk group post-order, returning `(chunk_groups, modules_in_order)` where:
 /// * `chunk_groups[i]` is the list of CSS module ids loaded by chunk group `i` (after dedup of
-///   empty groups),
+///   empty groups), without the CSS that is always available from the contexts the group is chunked
+///   in (see [`remove_styles_available_from_parents`]),
 /// * `modules_in_order` is the densely-numbered list of distinct CSS modules referenced by any
 ///   chunk group, in insertion order.
 async fn collect_chunk_groups(
@@ -355,14 +356,11 @@ async fn collect_chunk_groups(
     let batches_graph = module_graph
         .module_batches(chunking_context.batching_config())
         .await?;
-    // Per discovered chunkable module: `Some((id, sidecast_style))` for CSS modules and `None`
-    // for non-CSS modules (which still occupy an entry so we don't repeat the classification).
-    // Ids are densely packed in `0..modules_in_order.len()` — assigned via a separate counter
-    // because the underlying `IndexMap`'s insertion order also includes non-CSS entries.
-    let mut module_id_map: FxIndexMap<ResolvedVc<Box<dyn ChunkableModule>>, ClassifiedModule> =
-        FxIndexMap::default();
-    let mut next_css_id: usize = 0;
-    let mut chunk_groups: Vec<Vec<usize>> = Vec::new();
+    // Per discovered chunkable module: `Some(sidecast_style)` for CSS modules and `None` for
+    // non-CSS modules (which still occupy an entry so we don't repeat the classification).
+    let mut classified: FxHashMap<ResolvedVc<Box<dyn ChunkableModule>>, Option<StyleModuleVc>> =
+        FxHashMap::default();
+    let mut styles_per_chunk_group: ChunkGroupStyles = Vec::with_capacity(all_chunk_groups.len());
 
     for (i, chunk_group) in all_chunk_groups.iter().enumerate() {
         let ordered_entries = batches_graph.get_ordered_entries(chunk_group, i)?;
@@ -399,29 +397,15 @@ async fn collect_chunk_groups(
             },
         )?;
 
-        // Collect CSS module ids for this group, classifying modules on first sight. `seen`
-        // dedups within a single group in O(1); the parallel `ids` Vec preserves insertion
-        // order.
-        let mut ids: Vec<usize> = Vec::new();
-        let mut seen: FxHashSet<usize> = FxHashSet::default();
+        // Collect the CSS modules of this group, classifying modules on first sight. The
+        // `FxIndexSet` dedups within a single group and preserves insertion order.
+        let mut styles = FxIndexSet::default();
         let mut handle_module = |module| {
-            let id_slot = match module_id_map.entry(module) {
-                Entry::Occupied(e) => *e.get(),
-                Entry::Vacant(e) => {
-                    let assigned =
-                        ResolvedVc::try_sidecast::<Box<dyn StyleModule>>(module).map(|style| {
-                            let id = next_css_id;
-                            next_css_id += 1;
-                            (id, style)
-                        });
-                    e.insert(assigned);
-                    assigned
-                }
-            };
-            if let Some((id, _)) = id_slot
-                && seen.insert(id)
-            {
-                ids.push(id);
+            let style = *classified
+                .entry(module)
+                .or_insert_with(|| ResolvedVc::try_sidecast::<Box<dyn StyleModule>>(module));
+            if style.is_some() {
+                styles.insert(module);
             }
         };
 
@@ -441,17 +425,40 @@ async fn collect_chunk_groups(
             }
         }
 
-        if !ids.is_empty() {
-            chunk_groups.push(ids);
-        }
+        styles_per_chunk_group.push(styles.into_iter().collect());
     }
 
-    // Compact the id space: drop entries for non-CSS modules and keep CSS modules in insertion
-    // order. The sidecast `StyleModule` is carried through so [`resolve_module_data`] doesn't
-    // need to redo it.
-    let modules_in_order: Vec<StyleModuleRef> = module_id_map
-        .iter()
-        .filter_map(|(&chunkable, slot)| slot.map(|(_, style)| StyleModuleRef { chunkable, style }))
+    remove_styles_available_from_parents(
+        module_graph,
+        chunking_context,
+        &all_chunk_groups,
+        &mut styles_per_chunk_group,
+    )
+    .await?;
+
+    // Assign dense ids in first-seen order and drop empty groups. The sidecast `StyleModule` is
+    // carried through so [`resolve_module_data`] doesn't need to redo it.
+    let mut module_ids: FxIndexMap<ResolvedVc<Box<dyn ChunkableModule>>, StyleModuleVc> =
+        FxIndexMap::default();
+    let mut chunk_groups: Vec<Vec<usize>> = Vec::new();
+    for styles in styles_per_chunk_group {
+        if styles.is_empty() {
+            continue;
+        }
+        let mut ids = Vec::with_capacity(styles.len());
+        for module in styles {
+            let Some(Some(style)) = classified.get(&module).copied() else {
+                bail!("a style list contains a module that wasn't classified as a style module");
+            };
+            let (id, _) = module_ids.insert_full(module, style);
+            ids.push(id);
+        }
+        chunk_groups.push(ids);
+    }
+
+    let modules_in_order: Vec<StyleModuleRef> = module_ids
+        .into_iter()
+        .map(|(chunkable, style)| StyleModuleRef { chunkable, style })
         .collect();
     Ok((chunk_groups, modules_in_order))
 }

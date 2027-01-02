@@ -19,7 +19,14 @@ use crate::{
     chunk::{ChunkingType, worker_type::WorkerType},
     emit_collect::CollectingModule,
     module::{ActivatableModule, Module},
-    module_graph::{GraphTraversalAction, ModuleGraph, RefData, collect::CollectedModules},
+    module_graph::{
+        GraphTraversalAction, ModuleGraph, RefData,
+        always_available::{
+            AsyncChunkGroupParents, compute_always_available_chunk_groups,
+            compute_async_chunk_group_parents,
+        },
+        collect::CollectedModules,
+    },
 };
 
 #[turbo_tasks::value(transparent, cell = "keyed")]
@@ -569,6 +576,8 @@ pub struct ChunkGroupInfo {
     /// For each async module, the parts of an availability that chunking its async chunk group
     /// can observe. See [`AsyncLoaderRelevantChunkGroups`].
     pub async_loader_relevant_chunk_groups: ResolvedVc<AsyncLoaderRelevantChunkGroupsMap>,
+    /// The chunk groups each async chunk group is chunked from.
+    pub async_chunk_group_parents: ResolvedVc<AsyncChunkGroupParents>,
     /// The chunk groups by index, see [`ChunkGroupsByIndex`]. Read one chunk group with
     /// [`Vc::get`] (or [`ChunkGroupInfo::get_chunk_group`]) to depend only on that group.
     pub chunk_groups: ResolvedVc<ChunkGroupsByIndex>,
@@ -613,6 +622,29 @@ impl ChunkGroupInfo {
     #[turbo_tasks::function]
     pub fn module_chunk_groups(&self) -> Vc<ModuleToChunkGroups> {
         *self.module_chunk_groups
+    }
+
+    /// For each module, the chunk groups of [`ChunkGroupInfo::module_chunk_groups`] that never emit
+    /// it, because it is proven to be available everywhere they are chunked. Modules without such a
+    /// chunk group are left out. See [`crate::module_graph::always_available`].
+    ///
+    /// Use this to decide which modules to put into one chunk, not to test availability. It
+    /// only applies to chunking contexts that split async imports, and depends on whether nested
+    /// async availability is enabled in the chunking context.
+    #[turbo_tasks::function]
+    pub async fn always_available_chunk_groups(
+        &self,
+        nested_async_availability: bool,
+    ) -> Result<Vc<ModuleToChunkGroups>> {
+        let chunk_groups = self.chunk_groups.await?;
+        let async_parents = self.async_chunk_group_parents.await?;
+        let module_chunk_groups = self.module_chunk_groups.await?;
+        Ok(Vc::cell(compute_always_available_chunk_groups(
+            &chunk_groups,
+            &async_parents,
+            &module_chunk_groups,
+            nested_async_availability,
+        )))
     }
 
     /// The modules grouped by the chunk groups that contain them, with the identity of each group
@@ -1837,6 +1869,15 @@ pub async fn compute_chunk_group_info(
             collected_modules,
         )?;
 
+        let async_chunk_group_parents = compute_async_chunk_group_parents(
+            &entries,
+            &chunk_groups_map,
+            &module_chunk_groups,
+            &async_loader_chunk_groups,
+            &shared_references,
+            collected_modules,
+        )?;
+
         let chunk_group_clusters: Vec<Vec<u16>> = clusters
             .into_iter()
             .map(|bm| bm.iter().map(|id| id as u16).collect())
@@ -1849,6 +1890,7 @@ pub async fn compute_chunk_group_info(
             async_loader_relevant_chunk_groups: ResolvedVc::cell(
                 async_loader_relevant_chunk_groups,
             ),
+            async_chunk_group_parents: async_chunk_group_parents.resolved_cell(),
             chunk_group_keys: chunk_groups_map.keys().cloned().collect(),
             chunk_group_indices: ResolvedVc::cell(
                 chunk_groups_map
@@ -1903,7 +1945,7 @@ pub async fn compute_chunk_group_info(
 type AsyncReference = (ResolvedVc<Box<dyn Module>>, ResolvedVc<Box<dyn Module>>);
 
 /// A shared reference: `(referencing module, referenced module, merge tag)`.
-type SharedReference = (
+pub(super) type SharedReference = (
     ResolvedVc<Box<dyn Module>>,
     ResolvedVc<Box<dyn Module>>,
     Option<RcStr>,
