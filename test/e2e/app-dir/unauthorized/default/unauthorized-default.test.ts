@@ -42,7 +42,9 @@ describe('app dir - unauthorized with default unauthorized boundary', () => {
     await browser.elementByCss('#navigate-unauthorized').click()
     await browser.waitForElementByCss('.next-error-h1')
 
-    expect(await browser.elementByCss('h1').text()).toBe('401')
+    expect(await browser.elementByCss('main[role="alert"] h1').text()).toBe(
+      '401'
+    )
     expect(await browser.elementByCss('h2').text()).toBe(
       `You're not authorized to access this page.`
     )
