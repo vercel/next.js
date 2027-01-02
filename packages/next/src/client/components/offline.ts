@@ -41,6 +41,7 @@ export type OfflineState = {
   resolve: () => void
   timeoutHandle: ReturnType<typeof setTimeout> | null
   backoffStep: number
+  isChecking: boolean
 }
 
 let offlineState: OfflineState | null = null
@@ -90,6 +91,7 @@ function notifyOffline(): OfflineState {
     resolve: resolve!,
     timeoutHandle: null,
     backoffStep: 0,
+    isChecking: false,
   }
   dispatchOfflineChange(true)
   checkConnectivity(offlineState)
@@ -120,8 +122,12 @@ export function notifyOnline(): void {
  * offline state or schedules the next check with backoff.
  */
 async function checkConnectivity(state: OfflineState): Promise<void> {
-  // Cancel any previously scheduled check so we don't end up with
-  // parallel polling loops.
+  // An in-flight check will schedule the next one itself. Cancel any
+  // previously scheduled check. Both prevent parallel polling loops.
+  if (state.isChecking) {
+    return
+  }
+  state.isChecking = true
   if (state.timeoutHandle !== null) {
     clearTimeout(state.timeoutHandle)
     state.timeoutHandle = null
@@ -153,7 +159,11 @@ async function checkConnectivity(state: OfflineState): Promise<void> {
       notifyOnline()
       return
     }
-    // Network error — still offline. Schedule the next check with backoff.
+    // Network error — still offline. Schedule the next check with backoff,
+    // unless something else already brought us back online.
+    if (state !== offlineState) {
+      return
+    }
     const delay =
       state.backoffStep === 0
         ? 500
@@ -164,6 +174,8 @@ async function checkConnectivity(state: OfflineState): Promise<void> {
             : 3000
     state.backoffStep++
     state.timeoutHandle = setTimeout(() => checkConnectivity(state), delay)
+  } finally {
+    state.isChecking = false
   }
 }
 
@@ -184,4 +196,11 @@ function pingOfflineState() {
 if (typeof window !== 'undefined') {
   window.addEventListener('offline', notifyOffline)
   window.addEventListener('online', pingOfflineState)
+  // Timers don't run while a tab is frozen, so a pending backoff would
+  // otherwise keep the stale offline state around after the tab is resumed.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      pingOfflineState()
+    }
+  })
 }
