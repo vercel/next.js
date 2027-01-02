@@ -626,8 +626,12 @@ export default class FileSystemCache implements CacheHandler {
 
     // areTagsExpired compares with the monotonic clock, so the entry is stamped
     // with it in memory and on disk. Without a stored stamp, a read from disk
-    // would fall back to the file's mtime, which is wall-clock time.
-    const lastModified = Math.floor(performance.timeOrigin + performance.now())
+    // would fall back to the file's mtime, which is wall-clock time. A route
+    // entry is dated from when its render started, so tags invalidated while
+    // it rendered still expire it.
+    const lastModified =
+      (ctx.fetchCache ? undefined : ctx.renderStartedAt) ??
+      Math.floor(performance.timeOrigin + performance.now())
 
     FileSystemCache.memoryCache?.set(key, {
       value: data,
