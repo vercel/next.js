@@ -33,6 +33,7 @@ import {
   HEAD_REQUEST_KEY,
 } from '../../shared/lib/segment-cache/segment-value-encoding'
 import { getDigestForWellKnownError } from './create-error-handler'
+import { createStageByteLengthsIterable } from './staged-rendering'
 import {
   Phase,
   printDebugThrownValueForProspectiveRender,
@@ -196,12 +197,16 @@ export async function collectSegmentData(
       }
     )
     await waitAtLeastOneReactRenderTask()
-    // The whole buffer is here, so `a` has resolved. If the shell isn't
-    // listed, it ends at the end of the response.
     if (pagePayload.a !== undefined) {
-      const [shellByteLength, prefetchByteLength] = await pagePayload.a
-      pageShellByteLength = shellByteLength ?? null
-      pagePrefetchByteLength = prefetchByteLength
+      const offsets = readFulfilledValue(
+        pagePayload.a[Symbol.asyncIterator]().next(),
+        undefined
+      )
+      if (offsets !== undefined && !offsets.done) {
+        const [shellByteLength, prefetchByteLength] = offsets.value
+        pageShellByteLength = shellByteLength ?? null
+        pagePrefetchByteLength = prefetchByteLength
+      }
     }
     if (pagePayload.u !== undefined) {
       // Every byte of the page buffer is present, so the flag's row (if the
@@ -1323,7 +1328,7 @@ async function renderSegmentPrefetch(
     u: needsRuntimeRequest,
   }
   if (shellStageRelease !== null) {
-    payload.a = stageByteLengths.promise
+    payload.a = createStageByteLengthsIterable(stageByteLengths.promise)
   }
   if (buildId) {
     payload.b = buildId
