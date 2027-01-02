@@ -1,4 +1,5 @@
 import { load } from 'cheerio'
+import { createHash } from 'crypto'
 import { nextTestSetup } from 'e2e-utils'
 import { createServer, type Server } from 'http'
 import httpProxy from 'http-proxy'
@@ -9,6 +10,71 @@ describe('external-browser-runtime', () => {
   const { next, isNextDev } = nextTestSetup({
     files: __dirname,
   })
+
+  for (const [router, pathname] of [
+    ['App Router', '/static'],
+    ['Pages Router', '/counter'],
+  ]) {
+    // Development needs eval for hot reloading and doesn't use the shared runtime.
+    // @force-gate prod
+    it(`hydrates a static ${router} counter under a hash-only CSP`, async () => {
+      // Model a static host that pins each external script by its content.
+      // Never hash inline scripts: doing so would allow the very bootstrap
+      // this test is intended to catch.
+      const $ = await next.render$(pathname)
+      const assets = $('script[src], link[as="script"][href]').toArray()
+      const hashes = await Promise.all(
+        assets.map(async (asset) => {
+          const src = asset.attribs.src || asset.attribs.href
+          const response = await next.fetch(src)
+          expect(response.status).toBe(200)
+          const hash = createHash('sha256')
+            .update(Buffer.from(await response.arrayBuffer()))
+            .digest('base64')
+          $(asset).attr('integrity', `sha256-${hash}`)
+          return `'sha256-${hash}'`
+        })
+      )
+      expect(hashes.length).toBeGreaterThan(0)
+      const policy = `script-src ${[...new Set(hashes)].join(' ')}`
+
+      let documentPolicy: string | undefined
+      const browser = await next.browser(pathname, {
+        async beforePageLoad(page) {
+          page.on('response', (response) => {
+            if (response.request().isNavigationRequest()) {
+              documentPolicy = response.headers()['content-security-policy']
+            }
+          })
+          await page.addInitScript(() => {
+            const violations: string[] = []
+            Object.assign(window, { __cspViolations: violations })
+            document.addEventListener('securitypolicyviolation', (event) => {
+              violations.push(
+                `${event.effectiveDirective}: ${event.blockedURI}`
+              )
+            })
+          })
+          await page.route(`**${pathname}`, (route) =>
+            route.fulfill({
+              contentType: 'text/html',
+              headers: { 'Content-Security-Policy': policy },
+              body: $.html(),
+            })
+          )
+        },
+      })
+
+      expect(documentPolicy).toBe(policy)
+      expect(await browser.eval('window.__cspViolations')).toEqual([])
+      expect(await browser.elementById('counter').text()).toBe('count: 0')
+      await browser.elementById('counter').click()
+      await retry(async () => {
+        expect(await browser.elementById('counter').text()).toBe('count: 1')
+      })
+      expect(await browser.eval('window.__cspViolations')).toEqual([])
+    })
+  }
 
   it('emits no inline scripts', async () => {
     const response = await next.fetch('/')

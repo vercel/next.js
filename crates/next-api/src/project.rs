@@ -2008,6 +2008,7 @@ impl Project {
                 .next_config()
                 .turbo_nested_async_chunking(self.next_mode(), true),
             shared_runtime: self.next_config().turbo_shared_runtime(self.next_mode()),
+            contains_pages_endpoints: self.contains_pages_endpoints(),
             external_browser_runtime: self.next_config().enable_external_browser_runtime(),
             support_module_federation: self
                 .next_config()

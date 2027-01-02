@@ -568,6 +568,7 @@ pub struct ClientChunkingContextOptions {
     pub scope_hoisting: Vc<bool>,
     pub nested_async_chunking: Vc<bool>,
     pub shared_runtime: Vc<bool>,
+    pub contains_pages_endpoints: Vc<bool>,
     pub external_browser_runtime: Vc<bool>,
     pub support_module_federation: Vc<bool>,
     pub per_page_module_graph: Vc<bool>,
@@ -624,6 +625,7 @@ pub async fn get_client_chunking_context(
         scope_hoisting,
         nested_async_chunking,
         shared_runtime,
+        contains_pages_endpoints,
         external_browser_runtime,
         support_module_federation,
         per_page_module_graph,
@@ -724,6 +726,11 @@ pub async fn get_client_chunking_context(
             &CLIENT_CHUNKING_CONFIG_OPTION_NAMES,
             root_path.clone(),
         );
+        // The Pages Router always passes the shared runtime's bootstrap in a template.
+        // The App Router uses the same format with the external browser runtime.
+        let shared_runtime = *shared_runtime.await?;
+        let bootstrap_metadata = *external_browser_runtime.await?
+            || (shared_runtime && *contains_pages_endpoints.await?);
         builder = builder
             .chunking_config(
                 Vc::<EcmascriptChunkType>::default().to_resolved().await?,
@@ -739,9 +746,9 @@ pub async fn get_client_chunking_context(
             )
             .chunk_content_hashing(ContentHashing::Direct { length: 13 })
             .module_merging(*scope_hoisting.await?)
-            .shared_runtime(*shared_runtime.await?)
+            .shared_runtime(shared_runtime)
             .bootstrap_metadata_attribute(
-                (*external_browser_runtime.await?).then(|| rcstr!("data-next-turbopack")),
+                bootstrap_metadata.then(|| rcstr!("data-next-turbopack")),
             );
     }
 
