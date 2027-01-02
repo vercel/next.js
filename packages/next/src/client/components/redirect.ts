@@ -2,10 +2,15 @@ import { RedirectStatusCode } from './redirect-status-code'
 import {
   type RedirectType,
   type RedirectError,
-  isRedirectError,
   REDIRECT_ERROR_CODE,
 } from './redirect-error'
 import { actionAsyncStorage } from './server-async-storage'
+
+export {
+  getURLFromRedirectError,
+  getRedirectTypeFromError,
+  getRedirectStatusCodeFromError,
+} from './redirect-error'
 
 export function getRedirectError(
   url: string,
@@ -61,36 +66,4 @@ export function permanentRedirect(
   type ??= actionAsyncStorage?.getStore()?.isAction ? 'push' : 'replace'
 
   throw getRedirectError(url, type, RedirectStatusCode.PermanentRedirect)
-}
-
-/**
- * Returns the encoded URL from the error if it's a RedirectError, null
- * otherwise. Note that this does not validate the URL returned.
- *
- * @param error the error that may be a redirect error
- * @return the url if the error was a redirect error
- */
-export function getURLFromRedirectError(error: RedirectError): string
-export function getURLFromRedirectError(error: unknown): string | null {
-  if (!isRedirectError(error)) return null
-
-  // Slices off the beginning of the digest that contains the code and the
-  // separating ';'.
-  return error.digest.split(';').slice(2, -2).join(';')
-}
-
-export function getRedirectTypeFromError(error: RedirectError): RedirectType {
-  if (!isRedirectError(error)) {
-    throw new Error('Not a redirect error')
-  }
-
-  return error.digest.split(';', 2)[1] as RedirectType
-}
-
-export function getRedirectStatusCodeFromError(error: RedirectError): number {
-  if (!isRedirectError(error)) {
-    throw new Error('Not a redirect error')
-  }
-
-  return Number(error.digest.split(';').at(-2))
 }

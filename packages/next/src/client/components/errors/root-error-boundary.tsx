@@ -3,11 +3,11 @@
 import type React from 'react'
 import type { JSX } from 'react'
 import GracefulDegradeBoundary from './graceful-degrade-boundary'
-import { ErrorBoundary, type ErrorBoundaryProps } from '../error-boundary'
-import { isBot } from '../../../shared/lib/router/utils/is-bot'
-
-const isBotUserAgent =
-  typeof window !== 'undefined' && isBot(window.navigator.userAgent)
+import {
+  ErrorBoundary,
+  isBotUserAgent,
+  type ErrorBoundaryProps,
+} from '../error-boundary'
 
 export default function RootErrorBoundary({
   children,

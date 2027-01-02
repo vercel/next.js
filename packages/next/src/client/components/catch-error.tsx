@@ -10,12 +10,12 @@ import { useUntrackedPathname } from './navigation-untracked'
 import { isNextRouterError } from './is-next-router-error'
 import { handleHardNavError } from './nav-failure-handler'
 import { handleISRError } from './handle-isr-error'
-import { isBot } from '../../shared/lib/router/utils/is-bot'
+import { isBotClient } from '../../shared/lib/router/utils/is-bot'
 import { AppRouterContext } from '../../shared/lib/app-router-context.shared-runtime'
 import { RouterContext as PagesRouterContext } from '../../shared/lib/router-context.shared-runtime'
 
 const isBotUserAgent =
-  typeof window !== 'undefined' && isBot(window.navigator.userAgent)
+  typeof window !== 'undefined' && isBotClient(window.navigator.userAgent)
 
 type UserProps = Record<string, any>
 

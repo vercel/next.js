@@ -46,8 +46,22 @@ function isHtmlLimitedBotUA(userAgent: string) {
   )
 }
 
+function matchesBotUA(userAgent: string): boolean {
+  return (
+    HEADLESS_BROWSER_BOT_UA_RE.test(userAgent) ||
+    HTML_LIMITED_BOT_UA_RE.test(userAgent)
+  )
+}
+
 export function isBot(userAgent: string): boolean {
-  return isDomBotUA(userAgent) || isHtmlLimitedBotUA(userAgent)
+  return !isOversizedUserAgent(userAgent) && matchesBotUA(userAgent)
+}
+
+/**
+ * Browser-side bot check without the server-only oversized-header warning.
+ */
+export function isBotClient(userAgent: string): boolean {
+  return userAgent.length <= MAX_USER_AGENT_LENGTH && matchesBotUA(userAgent)
 }
 
 export function getBotType(userAgent: string): 'dom' | 'html' | undefined {

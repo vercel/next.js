@@ -2,7 +2,9 @@ import { workUnitAsyncStorage } from './server-async-storage'
 
 // if we are revalidating we want to re-throw the error so the
 // function crashes so we can maintain our previous cache
-// instead of caching the error page
+// instead of caching the error page.
+// In the browser bundle this module is aliased to `./handle-isr-error.browser`
+// (see scripts/generate-browser-variant-aliases.mjs).
 export function handleISRError({ error }: { error: any }) {
   if (!workUnitAsyncStorage) {
     return

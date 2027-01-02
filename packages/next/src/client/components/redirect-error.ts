@@ -1,4 +1,6 @@
-import { RedirectStatusCode } from './redirect-status-code'
+import type { RedirectStatusCode } from './redirect-status-code'
+
+type AssertNever<T extends never> = T
 
 export const REDIRECT_ERROR_CODE = 'NEXT_REDIRECT'
 
@@ -27,16 +29,53 @@ export function isRedirectError(error: unknown): error is RedirectError {
 
   const digest = error.digest.split(';')
   const [errorCode, type] = digest
-  const destination = digest.slice(2, -2).join(';')
-  const status = digest.at(-2)
-
-  const statusCode = Number(status)
+  // Keep in sync with `RedirectStatusCode` in `./redirect-status-code.ts`
+  // (inlined so client bundles don't pull the runtime enum object).
+  const statusCode:
+    | number
+    | AssertNever<
+        Exclude<
+          RedirectStatusCode,
+          | RedirectStatusCode.SeeOther
+          | RedirectStatusCode.TemporaryRedirect
+          | RedirectStatusCode.PermanentRedirect
+        >
+      > = Number(digest.at(-2))
 
   return (
     errorCode === REDIRECT_ERROR_CODE &&
     (type === 'replace' || type === 'push') &&
-    typeof destination === 'string' &&
-    !isNaN(statusCode) &&
-    statusCode in RedirectStatusCode
+    (statusCode === (303 satisfies RedirectStatusCode.SeeOther) ||
+      statusCode === (307 satisfies RedirectStatusCode.TemporaryRedirect) ||
+      statusCode === (308 satisfies RedirectStatusCode.PermanentRedirect))
   )
+}
+
+/**
+ * Returns the encoded URL from the error if it's a RedirectError, null
+ * otherwise. Note that this does not validate the URL returned.
+ *
+ * @param error the error that may be a redirect error
+ * @return the url if the error was a redirect error
+ */
+export function getURLFromRedirectError(error: RedirectError): string
+export function getURLFromRedirectError(error: unknown): string | null {
+  if (!isRedirectError(error)) return null
+  // Slices off the beginning of the digest that contains the code and the
+  // separating ';'.
+  return error.digest.split(';').slice(2, -2).join(';')
+}
+
+export function getRedirectTypeFromError(error: RedirectError): RedirectType {
+  if (!isRedirectError(error)) {
+    throw new Error('Not a redirect error')
+  }
+  return error.digest.split(';', 2)[1] as RedirectType
+}
+
+export function getRedirectStatusCodeFromError(error: RedirectError): number {
+  if (!isRedirectError(error)) {
+    throw new Error('Not a redirect error')
+  }
+  return Number(error.digest.split(';').at(-2))
 }
