@@ -348,6 +348,12 @@ After running `next build`, Next.js will generate the following files:
 - `/out/blog/post-1.html`
 - `/out/blog/post-2.html`
 
+<AppOnly>
+
+With the App Router, `next build` also writes a `.txt` file next to each page's HTML file, such as `/out/index.txt` and `/out/blog/post-1.txt`. These files contain the [RSC payload](/docs/app/getting-started/server-and-client-components) for that route, which the client router fetches for client-side navigation and prefetching. Each route also gets segment files named `__next.*.txt`, such as `/out/__next._tree.txt` and `/out/blog/post-1/__next._tree.txt`, which are used when prefetching. Deploy these `.txt` files together with the HTML files.
+
+</AppOnly>
+
 If you are using a static host like Nginx, you can configure rewrites from incoming requests to the correct files:
 
 ```nginx filename="nginx.conf"
