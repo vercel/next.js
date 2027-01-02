@@ -1,4 +1,5 @@
 import path from 'path'
+import { serializeTurbopackPath } from './turbopack-path'
 import { pathToFileURL } from 'url'
 import { resolveCacheHandlerPathToFilesystem } from '../../lib/format-dynamic-import-path'
 import { arch, platform } from 'os'
@@ -1014,9 +1015,7 @@ function bindingToApi(
     if (nextConfigSerializable.instrumentationInject?.length) {
       nextConfigSerializable.instrumentationInject =
         nextConfigSerializable.instrumentationInject.map((entry: string) =>
-          path.isAbsolute(entry)
-            ? './' + normalizePathOnWindows(path.relative(projectPath, entry))
-            : entry
+          serializeTurbopackPath(projectPath, entry, 'instrumentationInject')
         )
     }
 
@@ -1234,11 +1233,8 @@ function bindingToApi(
       }
     }
 
-    // Webpack loader specifiers can be absolute paths, we need it to be relative for turbopack.
     function serializeLoader(loader: string) {
-      return path.isAbsolute(loader)
-        ? normalizePathOnWindows('./' + path.relative(projectPath, loader))
-        : loader
+      return serializeTurbopackPath(projectPath, loader, 'loader')
     }
   }
 
