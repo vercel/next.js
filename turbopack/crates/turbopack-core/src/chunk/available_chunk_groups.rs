@@ -262,17 +262,20 @@ impl AvailableChunkGroups {
 }
 
 /// The identity of the chunk group `key` of `module_graph`. Only depends on that key's entry of
-/// the keyed key-to-identity map, so the caller only re-runs when this key's identity changes.
+/// the keyed key-to-identity map (through the per-key
+/// [`ChunkGroupInfo::chunk_group_ident_of_key`] task), so the caller only re-runs when this key's
+/// identity changes.
+///
+/// [`ChunkGroupInfo::chunk_group_ident_of_key`]:
+/// crate::module_graph::chunk_group_info::ChunkGroupInfo::chunk_group_ident_of_key
 pub async fn chunk_group_ident_of(
     module_graph: ResolvedVc<ModuleGraph>,
     key: ChunkGroupKey,
 ) -> Result<ChunkGroupIdent> {
     Ok(*module_graph
         .chunk_group_info()
-        .chunk_group_key_to_ident()
-        .get(&key)
-        .await?
-        .context("chunk group is not part of the module graph")?)
+        .chunk_group_ident_of_key(key)
+        .await?)
 }
 
 /// Hashes the identity hashes of the available chunk groups.

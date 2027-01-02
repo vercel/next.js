@@ -433,25 +433,16 @@ async fn chunk_group_content_operation(
     };
 
     let chunk_group_info = module_graph.chunk_group_info();
+    // The `chunk_groups` are the registered chunk groups: callers resolve them from the graph with
+    // `ChunkGroupInfo::get_chunk_group`, and when one of them changes, the caller is invalidated
+    // and calls this operation with the new one. So only their indices are looked up here, through
+    // per-key tasks (see `ChunkGroupInfo::chunk_group_index_of_key`), which only depend on these
+    // chunk groups' entries rather than the whole `ChunkGroupInfo`.
     let chunk_group_indices = chunk_groups
         .iter()
         .map(async |chunk_group| chunk_group_info.get_index_of(chunk_group.key()).await)
         .try_join()
         .await?;
-    // Only the registered chunk groups being chunked, so this doesn't depend on other chunk
-    // groups (or on the whole `ChunkGroupInfo`).
-    let registered_chunk_groups = {
-        let all_chunk_groups = chunk_group_info.chunk_groups().keyed_reader().await?;
-        chunk_group_indices
-            .iter()
-            .map(|&index| {
-                all_chunk_groups
-                    .get(&index)
-                    .cloned()
-                    .with_context(|| format!("chunk group index {index} is out of range"))
-            })
-            .collect::<Result<SmallVec<[_; 1]>>>()?
-    };
     // The indices refer to this graph's `ChunkGroupInfo`; `available_chunk_group_indices` checks
     // that the availability belongs to this graph.
     let available_chunk_groups = match availability_info.available_chunk_groups() {
@@ -467,7 +458,7 @@ async fn chunk_group_content_operation(
     // The ordered entries of all groups, in list order. An entry shared by several groups is
     // traversed once.
     let mut ordered_entries = FxIndexSet::default();
-    for (&index, chunk_group) in chunk_group_indices.iter().zip(&registered_chunk_groups) {
+    for (&index, chunk_group) in chunk_group_indices.iter().zip(&chunk_groups) {
         ordered_entries.extend(module_batches_graph.get_ordered_entries(chunk_group, index)?);
     }
     let entries = ordered_entries
