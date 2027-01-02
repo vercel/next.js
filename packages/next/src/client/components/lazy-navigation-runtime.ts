@@ -1,5 +1,5 @@
 import {
-  ACTION_SERVER_ACTION,
+  RouterActionType,
   type ReadonlyReducerState,
   type ReducerActions,
   type ReducerState,
@@ -87,7 +87,7 @@ export function lazyReducer(
   return loadNavigationRuntime().then(
     (mod) => mod.reducer(state, action),
     (err) => {
-      if (action.type === ACTION_SERVER_ACTION) {
+      if (action.type === RouterActionType.ServerAction) {
         action.reject(err)
         return state
       }

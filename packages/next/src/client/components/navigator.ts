@@ -65,20 +65,10 @@ export function navigate(
   transitionTypes: string[] | undefined,
   prefetchIntent: RouterTransitionPrefetchIntent | null
 ): void {
-  const sync = getLoadedNavigationRuntime()
-  if (sync !== null) {
-    sync.navigate(
-      href,
-      navigateType,
-      scrollBehavior,
-      linkInstanceRef,
-      transitionTypes,
-      prefetchIntent
-    )
-    return
-  }
   assertNotJavaScriptURL(href)
-  setPendingNavUrl(href)
+  if (getLoadedNavigationRuntime() === null) {
+    setPendingNavUrl(href)
+  }
   runNav(
     (nav) =>
       nav.navigate(
@@ -116,8 +106,9 @@ export function replace(href: string, options?: NavigateOptions): void {
 }
 
 export function prepare(href: string): PreparedNavigation {
-  const sync = getLoadedNavigationRuntime()
-  if (sync !== null) return sync.prepare(href)
+  if (process.env.__NEXT_PREPARE_NAVIGATION) {
+    return getLoadedNavigationRuntime()!.prepare(href)
+  }
   throw new Error(
     '`router.experimental_prepare()` requires `experimental.prepareNavigation`.'
   )

@@ -144,15 +144,13 @@ function coercePrefetchableUrl(href: string): URL | null {
 
   try {
     return createPrefetchURL(href)
-  } catch {
+  } catch (err) {
     // createPrefetchURL sometimes throws an error if an invalid URL is
     // provided, though I'm not sure if it's actually necessary.
     // TODO: Consider removing the throw from the inner function, or change it
     // to reportError. Or maybe the error isn't even necessary for automatic
     // prefetches, just navigations.
-    reportGlobalError(
-      `Cannot prefetch '${href}' because it cannot be converted to a URL.`
-    )
+    reportGlobalError((err as Error).message)
     return null
   }
 }
@@ -283,6 +281,23 @@ export function onNavigationIntent(
   rescheduleLinkPrefetch(instance, PrefetchPriority.Intent)
 }
 
+function scheduleInstancePrefetch(
+  nav: NonNullable<ReturnType<typeof getLoadedNavigationRuntime>>,
+  instance: PrefetchableInstance,
+  nextUrl: string | null,
+  root: RootRouteTree<CacheNode>,
+  priority: PrefetchPriority.Default | PrefetchPriority.Intent
+) {
+  instance.prefetchTask = nav.schedulePrefetchTask(
+    createCacheKey(instance.prefetchHref, nextUrl),
+    root,
+    instance.prefetchStage,
+    priority,
+    null,
+    null
+  )
+}
+
 function rescheduleLinkPrefetch(
   instance: PrefetchableInstance,
   priority: PrefetchPriority.Default | PrefetchPriority.Intent
@@ -322,15 +337,12 @@ function rescheduleLinkPrefetch(
     const appRouterState = getCurrentAppRouterState()
     if (appRouterState !== null) {
       if (existingPrefetchTask === null) {
-        const nextUrl = appRouterState.nextUrl
-        const cacheKey = createCacheKey(instance.prefetchHref, nextUrl)
-        instance.prefetchTask = nav.schedulePrefetchTask(
-          cacheKey,
+        scheduleInstancePrefetch(
+          nav,
+          instance,
+          appRouterState.nextUrl,
           appRouterState.root,
-          instance.prefetchStage,
-          priority,
-          null,
-          null
+          priority
         )
       } else {
         nav.reschedulePrefetchTask(
@@ -359,14 +371,12 @@ export function pingVisibleLinks(
     if (task !== null) {
       nav.cancelPrefetchTask(task)
     }
-    const cacheKey = createCacheKey(instance.prefetchHref, nextUrl)
-    instance.prefetchTask = nav.schedulePrefetchTask(
-      cacheKey,
+    scheduleInstancePrefetch(
+      nav,
+      instance,
+      nextUrl,
       root,
-      instance.prefetchStage,
-      PrefetchPriority.Default,
-      null,
-      null
+      PrefetchPriority.Default
     )
   }
 }
