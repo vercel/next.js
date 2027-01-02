@@ -27,7 +27,10 @@ use std::{
 };
 
 use self::counter::{add, flush, remove, update};
-pub use self::eager_purge::EagerPurgeGuard;
+pub use self::{
+    eager_purge::EagerPurgeGuard,
+    memory_pressure::{MemoryHeadroom, MemorySample, MemoryStall},
+};
 
 #[derive(Default, Clone, Debug)]
 pub struct AllocationInfo {
@@ -238,17 +241,32 @@ impl TurboMalloc {
     /// the current platform does not expose a memory pressure signal or a
     /// query for it failed.
     ///
-    /// `0` means no memory pressure, `100` means maximum pressure.
+    /// `0` means no memory pressure, `100` means maximum pressure. Derived from
+    /// [`TurboMalloc::memory_sample`]:
     ///
-    /// - On Linux this is derived from `/proc/pressure/memory` (the `some` `avg10` stall
-    ///   percentage), falling back to `(MemTotal - MemAvailable) / MemTotal` from `/proc/meminfo`
-    ///   when PSI is not available (older kernels, no `CONFIG_PSI`, or containers without access).
-    /// - On macOS this is derived from the `kern.memorystatus_level` sysctl (`100 -
-    ///   free_memory_percentage`).
-    /// - On Windows this is `MEMORYSTATUSEX::dwMemoryLoad` (percentage of physical memory in use).
+    /// - When pressure stall information is available (Linux), the `some` `avg10` stall percentage,
+    ///   from the process's cgroup when it has one (cgroup v2), otherwise from
+    ///   `/proc/pressure/memory`.
+    /// - Otherwise the percentage of the tightest memory limit that is in use: physical memory or,
+    ///   on Linux, any cgroup limit of the process.
     /// - On other platforms this returns `None`.
     pub fn memory_pressure() -> Option<u8> {
         memory_pressure::memory_pressure()
+    }
+
+    /// Returns how much memory is left under every limit the process is bound
+    /// by, and memory stalls where available, or `None` when the current
+    /// platform does not expose these signals or a query for them failed.
+    ///
+    /// - On Linux, physical memory from `/proc/meminfo` (`MemAvailable`), then each limit of the
+    ///   process's memory cgroup and its ancestors (cgroup v1 and v2) minus inactive file pages,
+    ///   and pressure stall information from the cgroup's `memory.pressure` (cgroup v2) or
+    ///   `/proc/pressure/memory`.
+    /// - On macOS, physical memory and the `kern.memorystatus_level` sysctl.
+    /// - On Windows, `MEMORYSTATUSEX::ullAvailPhys` and `ullTotalPhys`.
+    /// - On other platforms this returns `None`.
+    pub fn memory_sample() -> Option<MemorySample> {
+        memory_pressure::memory_sample()
     }
 
     /// Returns the resident memory size of the current process in bytes, or
