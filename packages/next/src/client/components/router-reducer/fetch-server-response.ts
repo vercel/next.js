@@ -609,16 +609,16 @@ export async function createFetch(
   let fetchUrl = new URL(url)
   let browserResponse!: Response
   let redirected = false
-  for (
-    let n = 0;
-    n <= (process.env.__NEXT_CLIENT_VALIDATE_RSC_REQUEST_HEADERS ? 20 : 0);
-    n++
-  ) {
+  for (let n = 0; ; n++) {
     await setCacheBustingSearchParam(fetchUrl, headers)
     browserResponse = await fetch(fetchUrl, fetchOptions)
-    if (!browserResponse.redirected) break
+    if (!browserResponse.redirected) {
+      break
+    }
     redirected = true
-    if (!process.env.__NEXT_CLIENT_VALIDATE_RSC_REQUEST_HEADERS) break
+    if (!process.env.__NEXT_CLIENT_VALIDATE_RSC_REQUEST_HEADERS || n >= 20) {
+      break
+    }
     const nextUrl = new URL(browserResponse.url, fetchUrl)
     if (
       nextUrl.origin !== fetchUrl.origin ||
