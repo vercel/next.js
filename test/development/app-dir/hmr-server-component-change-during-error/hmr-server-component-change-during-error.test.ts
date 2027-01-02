@@ -42,13 +42,13 @@ describe('hmr-server-component-change-during-error', () => {
 
     // Wait for the change to be observed and flushed while the route's error
     // blocks announcing it. `built.hash` advances in the same turn as
-    // `handleServerComponentChanges`, and `built` is sent right after
-    // `flushServerComponentChanges`.
+    // `handleServerComponentChanges`, and `built` is sent at the update's
+    // `end`, right after pending changes are checked.
     await next.patchFile('app/value.ts', `export const value = 'two'\n`)
     await retry(async () => {
       if (!builds.some((b) => b.errors > 0 && b.hash > hashBefore)) {
         // If `serverChanged` arrived after the edit's `end`, trigger another
-        // `end` so `flushServerComponentChanges` runs and emits `built`.
+        // `end` so pending changes are checked again and `built` is emitted.
         await next.fetch('/api/route-with-error')
       }
       expect(builds.some((b) => b.errors > 0 && b.hash > hashBefore)).toBe(true)
