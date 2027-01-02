@@ -44,4 +44,23 @@ describe('turbopack-css-url-asset-rule', () => {
       await browser.eval(`document.querySelector('#js-import').src`)
     )
   })
+
+  it.each(['server', 'client'])(
+    'resolves a CSS import matched by the rule in a %s component to the emitted asset URL',
+    async (kind) => {
+      const browser = await next.browser('/css-import')
+      const url = await browser.elementByCss(`#${kind}`).getAttribute('href')
+      expect(url).toMatch(/\/_next\/static\/(.+\/)?media\/raw\.[\w~.-]+\.css/)
+
+      const res = await next.fetch(url)
+      expect(res.status).toBe(200)
+      expect(await res.text()).toContain('.raw-marker')
+    }
+  )
+
+  it('emits a CSS file referenced with `new URL()` in a server component as an asset', async () => {
+    const $ = await next.render$('/css-import')
+    // On the server this is a `file:` URL, so only the emitted file name is meaningful.
+    expect($('#new-url').attr('data-url')).toMatch(/\/raw\.[\w~.-]+\.css$/)
+  })
 })
