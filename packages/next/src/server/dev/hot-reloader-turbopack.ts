@@ -33,7 +33,11 @@ import type {
   Entrypoints,
   NodeJsPartialHmrUpdate,
 } from '../../build/swc/types'
-import { createDefineEnv, getBindingsSync } from '../../build/swc'
+import {
+  createDefineEnv,
+  getBindingsSync,
+  getNativeBindingsLoadFailureMessage,
+} from '../../build/swc'
 import * as Log from '../../build/output/log'
 import { readGoProxyConfig } from '../../build/analysis/go-config'
 import type { ProxyMatcher } from '../../build/analysis/get-page-static-info'
@@ -397,6 +401,12 @@ export async function createHotReloaderTurbopack(
   // Turbopack requires native bindings and cannot run with WASM bindings.
   // Detect this early and give a clear, actionable error message.
   if (bindings.isWasm) {
+    // The platform has native bindings, but they failed to load.
+    const nativeLoadFailure = getNativeBindingsLoadFailureMessage()
+    if (nativeLoadFailure) {
+      throw new Error(nativeLoadFailure)
+    }
+
     throw new Error(
       `Turbopack is not supported on this platform (${process.platform}/${process.arch}) because native bindings are not available. ` +
         `Only WebAssembly (WASM) bindings were loaded, and Turbopack requires native bindings.\n\n` +
