@@ -95,6 +95,7 @@ use turbopack_core::{
         VisitedModules,
         binding_usage_info::{
             BindingUsageInfo, OptionBindingUsageInfo, compute_binding_usage_info,
+            drop_unused_module_data,
         },
         chunk_group_info::{ChunkGroupEntry, EntryHeuristics},
         style_groups::StyleGroupsConfig,
@@ -3435,10 +3436,8 @@ async fn whole_app_module_graph_operation(
         let base = if turbopack_remove_unused_imports {
             // TODO suboptimal that we do compute_binding_usage_info twice (once for the base
             // graph and later for the full graph)
-            let binding_usage_info = compute_binding_usage_info(
-                base, /* remove_unused_imports */ true,
-                /* drop_unused_module_data */ false,
-            );
+            let binding_usage_info =
+                compute_binding_usage_info(base, /* remove_unused_imports */ true);
             ModuleGraph::from_graphs(vec![base_single_module_graph], Some(binding_usage_info))
         } else {
             base
@@ -3491,7 +3490,6 @@ async fn whole_app_module_graph_operation(
             let binding_usage_info = compute_binding_usage_info(
                 full_with_unused_references,
                 /* remove_unused_imports */ true,
-                /* drop_unused_module_data */ true,
             );
             (
                 ModuleGraph::from_graphs(graphs, Some(binding_usage_info)),
@@ -3501,9 +3499,17 @@ async fn whole_app_module_graph_operation(
             (ModuleGraph::from_graphs(graphs, None), None)
         };
 
+        let full = full.connect().to_resolved().await?;
+        if let Some(binding_usage_info) = binding_usage_info {
+            // This graph decides which modules are code generated. Not awaited, as nothing depends
+            // on it. In per-route graphs a module that is unused might still be code generated via
+            // another graph, so dropping its data there would only cause re-parses.
+            let _ = drop_unused_module_data(*binding_usage_info.connect().to_resolved().await?);
+        }
+
         Ok(BaseAndFullModuleGraph {
             base: base.connect().to_resolved().await?,
-            full: full.connect().to_resolved().await?,
+            full,
             binding_usage_info,
         }
         .cell())
