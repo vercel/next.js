@@ -314,11 +314,11 @@ function rescheduleLinkPrefetch(
     }
 
     const nav = getLoadedNavigationRuntime()
-    if (nav === null || nav.initialStaticCacheReady !== null) {
+    if (nav === null || nav.initialCacheSeedReady !== null) {
       ;(nav === null ? loadNavigationRuntime() : Promise.resolve(nav)).then(
         async (mod) => {
-          if (mod.initialStaticCacheReady !== null) {
-            await mod.initialStaticCacheReady
+          if (mod.initialCacheSeedReady !== null) {
+            await mod.initialCacheSeedReady
           }
           if (instance.isVisible) {
             rescheduleLinkPrefetch(instance, priority)

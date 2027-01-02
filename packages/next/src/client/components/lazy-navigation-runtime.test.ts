@@ -19,7 +19,7 @@ type MockNavRuntime = {
   cancelPrefetchTask: jest.Mock
   reschedulePrefetchTask: jest.Mock
   isPrefetchTaskDirty: jest.Mock
-  initialStaticCacheReady: null
+  initialCacheSeedReady: Promise<void> | null
 }
 
 describe('lazy-navigation-runtime (production lazy path)', () => {
@@ -127,7 +127,7 @@ describe('lazy-navigation-runtime (production lazy path)', () => {
       }
       return {
         reducer: reducerMock,
-        initialStaticCacheReady: null,
+        initialCacheSeedReady: null,
       }
     })
 
@@ -326,7 +326,11 @@ describe('lazy-navigation-runtime (production lazy path)', () => {
     navigatorMod.push('/next-page')
     await flushMicrotasks()
 
-    // Navigation proceeds immediately without awaiting the pending seed write.
+    // Navigation proceeds immediately without awaiting the pending seed write,
+    // even while initialCacheSeedReady is still pending for deferred prefetches.
+    const { getLoadedNavigationRuntime } =
+      require('./lazy-navigation-runtime') as typeof import('./lazy-navigation-runtime')
+    expect(getLoadedNavigationRuntime()?.initialCacheSeedReady).not.toBeNull()
     expect(pushMock).toHaveBeenCalledWith('/next-page', undefined)
     // Both route discovery and segment-cache write use seed.navigatedAt.
     expect(discoverKnownRouteMock).toHaveBeenCalledWith(
@@ -406,7 +410,7 @@ describe('lazy-navigation-runtime (production lazy path)', () => {
       cancelPrefetchTask: cancelPrefetchTaskMock,
       reschedulePrefetchTask: jest.fn(),
       isPrefetchTaskDirty: jest.fn(),
-      initialStaticCacheReady: null,
+      initialCacheSeedReady: null,
     }
     resolveRuntime(loadedRuntime)
     await flushMicrotasks()
