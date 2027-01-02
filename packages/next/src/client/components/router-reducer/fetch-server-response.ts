@@ -1,8 +1,6 @@
 'use client'
 
-// TODO: Explicitly import from client.browser
-// oxlint-disable-next-line import-js/no-extraneous-dependencies
-import { createFromReadableStream as createFromReadableStreamBrowser } from 'react-server-dom-webpack/client'
+import { createFromReadableStream as createFromReadableStreamBrowser } from '../../flight-client-decoder'
 
 import { InvariantError } from '../../../shared/lib/invariant-error'
 import { fetch } from '../segment-cache/fetch'

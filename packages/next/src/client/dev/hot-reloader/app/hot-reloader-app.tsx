@@ -38,9 +38,7 @@ import {
 import { InvariantError } from '../../../../shared/lib/invariant-error'
 import { markErrorAsAlreadyLoggedOnServer } from '../../../../next-devtools/shared/forward-logs-shared'
 import { getOrCreateDebugChannelReadableWriterPair } from '../../debug-channel'
-// TODO: Explicitly import from client.browser (doesn't work with Webpack).
-// oxlint-disable-next-line import-js/no-extraneous-dependencies
-import { createFromReadableStream as createFromReadableStreamBrowser } from 'react-server-dom-webpack/client'
+import { createFromReadableStream as createFromReadableStreamBrowser } from '../../../flight-client-decoder'
 import { findSourceMapURL } from '../../../app-find-source-map-url'
 
 export interface StaticIndicatorState {

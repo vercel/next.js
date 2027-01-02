@@ -3,12 +3,10 @@ import { createRoot, hydrateRoot, type RootOptions } from 'react-dom/client'
 import type React from 'react'
 import { startTransition, StrictMode, useEffect } from 'react'
 import { Fragment } from 'react/jsx-runtime'
-// TODO: Explicitly import from client.browser
-// oxlint-disable-next-line import-js/no-extraneous-dependencies
 import {
   createFromReadableStream as createFromReadableStreamBrowser,
   createFromFetch as createFromFetchBrowser,
-} from 'react-server-dom-webpack/client'
+} from './flight-client-decoder'
 import { HeadManagerContext } from '../shared/lib/head-manager-context.shared-runtime'
 import { onRecoverableError } from './react-client-callbacks/on-recoverable-error'
 import {

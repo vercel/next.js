@@ -13,6 +13,7 @@ const {
   createDocLinkRewriter,
 } = require('./taskfile-doc-links')
 const { docIndexEntry, renderDocIndex } = require('./taskfile-doc-index')
+const { splitFlightClientReplyEsm } = require('./taskfile-flight-esm')
 
 export async function next__polyfill_nomodule(task, opts) {
   await task
@@ -1888,6 +1889,20 @@ export async function copy_vendor_react(task_) {
     await res
   }
 
+  for (const packageSuffix of ['', '-experimental']) {
+    splitFlightClientReplyEsm(
+      join(__dirname, `src/compiled/react-server-dom-webpack${packageSuffix}`),
+      'react-server-dom-webpack'
+    )
+    splitFlightClientReplyEsm(
+      join(
+        __dirname,
+        `src/compiled/react-server-dom-turbopack${packageSuffix}`
+      ),
+      'react-server-dom-turbopack'
+    )
+  }
+
   // TODO: Support react-is experimental channel. We currently assume Canary and Experimental are equal.
   await task_
     .source(
@@ -2499,6 +2514,7 @@ export async function next_compile(task, opts) {
       'lib_esm',
       'client',
       'client_esm',
+      'client_flight_decoder',
       'diagnostics',
       'telemetry',
       'trace',
@@ -2691,17 +2707,34 @@ export async function nextbuildjest(task, opts) {
     .target('dist/build/jest')
 }
 
+const clientEsmOnlyFiles = ['src/client/flight-client-decoder.ts']
+
 export async function client(task, opts) {
   await task
-    .source('src/client/**/!(*.test|*.stories).+(js|ts|tsx|woff2)')
+    .source('src/client/**/!(*.test|*.stories).+(js|ts|tsx|woff2)', {
+      ignore: clientEsmOnlyFiles,
+    })
     .swc('client', { dev: opts.dev, interopClientDefaultExport: true })
     .target('dist/client')
 }
 
 export async function client_esm(task, opts) {
   await task
-    .source('src/client/**/!(*.test|*.stories).+(js|ts|tsx|woff2)')
+    .source('src/client/**/!(*.test|*.stories).+(js|ts|tsx|woff2)', {
+      ignore: clientEsmOnlyFiles,
+    })
     .swc('client', { dev: opts.dev, esm: true })
+    .target('dist/esm/client')
+}
+
+// Keep this client leaf module as ESM in both dist/client and dist/esm/client
+// so Webpack (which compiles dist/client as CJS) can tree-shake unused Flight
+// encoder exports (`encodeReply`) out of initial chunks.
+export async function client_flight_decoder(task, opts) {
+  await task
+    .source('src/client/flight-client-decoder.+(ts)')
+    .swc('client', { dev: opts.dev, esm: true })
+    .target('dist/client')
     .target('dist/esm/client')
 }
 
@@ -2930,6 +2963,7 @@ export default async function (task) {
   await task.watch('src/export', 'nextbuildstatic_esm', opts)
   await task.watch('src/client', 'client', opts)
   await task.watch('src/client', 'client_esm', opts)
+  await task.watch('src/client', 'client_flight_decoder', opts)
   await task.watch('src/diagnostics', 'diagnostics', opts)
   await task.watch('src/lib', 'lib', opts)
   await task.watch('src/lib', 'lib_esm', opts)
