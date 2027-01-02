@@ -1,0 +1,4 @@
+.box {
+  color: rgb(255, 0, 0);
+  --order-base: 1;
+}

@@ -149,7 +149,7 @@ const pluginState = getProxiedPluginState({
   injectedClientEntries: {} as Record<string, string>,
 })
 
-const POSSIBLE_SHARED_CONVENTIONS = ['template', 'layout']
+const POSSIBLE_SHARED_CONVENTIONS = ['layout', 'template']
 const STANDALONE_BUNDLE_CONVENTION = 'global-not-found'
 
 function deduplicateCSSImportsForEntry(mergedCSSimports: CssImports) {
@@ -165,7 +165,8 @@ function deduplicateCSSImportsForEntry(mergedCSSimports: CssImports) {
   // every connection, and deduplicate them in the order of layers from
   // top to bottom. The implementation can be generally described as:
   // - Sort by number of `/` in the request path (the more `/`, the deeper)
-  // - When in the same depth, sort by the filename (template < layout < page and others)
+  // - When in the same depth, sort by the filename (layout < template < page and others),
+  //   a template renders inside the layout of its segment
 
   // Sort the connections as described above.
   const sortedCSSImports = Object.entries(mergedCSSimports).sort((a, b) => {
@@ -889,7 +890,15 @@ export class FlightClientEntryPlugin {
     let shouldInvalidate = false
 
     const modules = Object.keys(clientImports)
-      .sort((a, b) => (regexCSS.test(b) ? 1 : a.localeCompare(b)))
+      .sort((a, b) => {
+        const isCssA = regexCSS.test(a)
+        const isCssB = regexCSS.test(b)
+        // Keep the import order between CSS files, it decides the cascade.
+        if (isCssA && isCssB) return 0
+        if (isCssA) return -1
+        if (isCssB) return 1
+        return a.localeCompare(b)
+      })
       .map((clientImportPath) => ({
         request: clientImportPath,
         ids: [...clientImports[clientImportPath]],
