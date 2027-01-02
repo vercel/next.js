@@ -130,7 +130,13 @@ export function restore(
 ): void {
   runNav(
     (nav) => nav.restore(url, historyState),
-    () => {}
+    () => {
+      if (url.href === window.location.href) {
+        window.location.reload()
+      } else {
+        window.location.replace(url.href)
+      }
+    }
   )
 }
 
