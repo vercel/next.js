@@ -29,6 +29,7 @@ mod globset;
 pub mod invalidation;
 mod invalidator_map;
 pub mod json;
+mod json_escape;
 mod mutex_map;
 mod null_fs;
 mod path;
@@ -52,7 +53,9 @@ use turbo_rcstr::RcStr;
 use turbo_tasks::{NonLocalValue, ResolvedVc, ValueToString, Vc, turbobail, turbofmt};
 
 pub use crate::{
-    cell_rope::{CellRope, CellRopeBuilder, CellRopeSegment, ComposedFile, SkippableRope},
+    cell_rope::{
+        CellRope, CellRopeBuilder, CellRopeSegment, ComposedFile, SkippableRope, escape_json_string,
+    },
     completion_with_timestamps::{
         CompletionWithTimestamps, GlobCompletionWithTimestamps, Mtime, may_have_changed_since,
         system_time_to_nanos,
