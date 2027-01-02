@@ -716,9 +716,7 @@ async function walkMetadataTree(
   }
 
   const optionalCatchAllParamName: string | null =
-    segmentParam?.paramType === 'optional-catchall' &&
-    (context.interpolatedParams[segmentParam.paramName] === null ||
-      context.interpolatedParams[segmentParam.paramName] === undefined)
+    segmentParam?.paramType === 'optional-catchall'
       ? segmentParam.paramName
       : state.parentOptionalCatchAllParamName
 
