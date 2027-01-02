@@ -564,4 +564,167 @@ describe('app-route-response-delivery', () => {
       body: { source: 'recomputed' },
     })
   })
+
+  it('settles detached-socket 204 upgrades and waits for finish on pipelined HTTP/1.1 requests through built App Routes', async () => {
+    const plain204 = await next.fetch('/api/detached-204')
+    expect(plain204.status).toBe(204)
+
+    if (isNextDev || isNextDeploy) {
+      return
+    }
+
+    const script = `
+      const http = require('node:http')
+      const net = require('node:net')
+      require('next/dist/build/adapter/setup-node-env.external')
+      const detachedRoute = require('./.next/server/app/api/detached-204/route.js')
+      const bufferedRoute = require('./.next/server/app/api/buffered-json/route.js')
+      const streamRoute = require('./.next/server/app/api/stream/route.js')
+
+      async function testDetached204() {
+        // Warm instrumentation + route module first so the upgrade hits the warm fast path.
+        const warmServer = http.createServer((req, res) => {
+          detachedRoute.handler(req, res, { waitUntil() {}, requestMeta: { minimalMode: true, relativeProjectDir: '.' } })
+        })
+        await new Promise((r) => warmServer.listen(0, '127.0.0.1', r))
+        await fetch('http://127.0.0.1:' + warmServer.address().port + '/api/detached-204')
+        warmServer.closeAllConnections()
+        await new Promise((r) => warmServer.close(r))
+
+        return await new Promise((resolve, reject) => {
+          const server = http.createServer()
+          server.on('upgrade', (req, socket) => {
+            const res = new http.ServerResponse(req)
+            res.assignSocket(socket)
+            globalThis.__takeSocket = () => {
+              res.detachSocket(socket)
+              socket.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n\\r\\n')
+            }
+            const timer = setTimeout(() => {
+              socket.destroy()
+              server.close(() => reject(new Error('built detached-204 route hung')))
+            }, 3000)
+            Promise.resolve(
+              detachedRoute.handler(req, res, {
+                waitUntil() {},
+                requestMeta: { minimalMode: true, relativeProjectDir: '.' },
+              })
+            ).then(
+              () => {
+                clearTimeout(timer)
+                globalThis.__takeSocket = undefined
+                socket.destroy()
+                server.close(() => resolve('settled'))
+              },
+              (err) => {
+                clearTimeout(timer)
+                globalThis.__takeSocket = undefined
+                socket.destroy()
+                server.close(() => reject(err))
+              }
+            )
+          })
+          server.listen(0, '127.0.0.1', () => {
+            const req = http.get({
+              hostname: '127.0.0.1',
+              port: server.address().port,
+              path: '/api/detached-204',
+              headers: { connection: 'Upgrade', upgrade: 'websocket' },
+            })
+            req.on('upgrade', (_r, s) => s.destroy())
+            req.on('error', () => {})
+          })
+        })
+      }
+
+      async function testPipelined(routeMod, secondPath) {
+        let releaseFirst
+        const firstGate = new Promise((r) => { releaseFirst = r })
+        let firstEnded = false
+        let secondSettledBeforeFirst = false
+        let secondWritableFinished = false
+        let resolveSecond
+        const secondDone = new Promise((r) => { resolveSecond = r })
+
+        const server = http.createServer(async (req, res) => {
+          if (req.url === '/first') {
+            await firstGate
+            res.writeHead(200, { 'content-length': '5' })
+            res.end('first')
+            firstEnded = true
+            return
+          }
+          const socketWasNull = res.socket === null
+          await routeMod.handler(req, res, {
+            waitUntil() {},
+            requestMeta: { minimalMode: true, relativeProjectDir: '.' },
+          })
+          secondSettledBeforeFirst = !firstEnded
+          secondWritableFinished = res.writableFinished
+          resolveSecond({ socketWasNull, secondSettledBeforeFirst, secondWritableFinished })
+        })
+
+        await new Promise((r) => server.listen(0, '127.0.0.1', r))
+        const { port } = server.address()
+        try {
+          await new Promise((resolve, reject) => {
+            const client = net.connect(port, '127.0.0.1', () => {
+              client.write(
+                'GET /first HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n' +
+                'GET ' + secondPath + ' HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n'
+              )
+              setTimeout(releaseFirst, 60)
+            })
+            client.resume()
+            client.on('end', resolve)
+            client.on('error', reject)
+          })
+          return await secondDone
+        } finally {
+          server.closeAllConnections()
+          await new Promise((r) => server.close(r))
+        }
+      }
+
+      async function main() {
+        const detached = await testDetached204()
+        const pipelinedBuffered = await testPipelined(bufferedRoute, '/api/buffered-json')
+        const pipelinedStream = await testPipelined(streamRoute, '/api/stream')
+        process.stdout.write(JSON.stringify({ detached, pipelinedBuffered, pipelinedStream }))
+      }
+      main().catch((err) => {
+        console.error(err)
+        process.exit(1)
+      })
+    `
+
+    const { stdout } = await execFileAsync(process.execPath, ['-e', script], {
+      cwd: next.testDir,
+      env: { ...process.env, NODE_ENV: 'production' },
+    })
+    const result = JSON.parse(stdout) as {
+      detached: string
+      pipelinedBuffered: {
+        socketWasNull: boolean
+        secondSettledBeforeFirst: boolean
+        secondWritableFinished: boolean
+      }
+      pipelinedStream: {
+        socketWasNull: boolean
+        secondSettledBeforeFirst: boolean
+        secondWritableFinished: boolean
+      }
+    }
+    expect(result.detached).toBe('settled')
+    expect(result.pipelinedBuffered).toEqual({
+      socketWasNull: true,
+      secondSettledBeforeFirst: false,
+      secondWritableFinished: true,
+    })
+    expect(result.pipelinedStream).toEqual({
+      socketWasNull: true,
+      secondSettledBeforeFirst: false,
+      secondWritableFinished: true,
+    })
+  })
 })

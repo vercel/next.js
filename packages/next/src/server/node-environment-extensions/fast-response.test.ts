@@ -623,19 +623,73 @@ describe('FastResponse', () => {
     )[FAST_SEND]()
     expect(fastPayload.headers).toBeUndefined()
 
-    // Accessing headers or supplying custom headers disables the shortcut.
+    // Accessing headers disables the shortcut.
     void plain.headers
     expect(
       (plain as unknown as Record<symbol, () => boolean>)[NO_MW_HEADERS]()
     ).toBe(false)
 
-    const withHeaders = Response.json(
+    // Plain-object and Headers instances without middleware headers preserve the
+    // shortcut and stay unmaterialized on fastSend.
+    const withPlainHeaders = Response.json(
       { ok: true },
       { headers: { 'x-custom': '1' } }
     )
     expect(
-      (withHeaders as unknown as Record<symbol, () => boolean>)[NO_MW_HEADERS]()
-    ).toBe(false)
+      (withPlainHeaders as unknown as Record<symbol, () => boolean>)[
+        NO_MW_HEADERS
+      ]()
+    ).toBe(true)
+    expect(
+      (
+        withPlainHeaders as unknown as Record<
+          symbol,
+          () => { headers?: Headers; headersInit?: Record<string, string> }
+        >
+      )[FAST_SEND]()
+    ).toMatchObject({ headers: undefined, headersInit: { 'x-custom': '1' } })
+
+    const inputHeaders = new Headers({ 'x-cors': '*' })
+    const withHeadersInstance = Response.json(
+      {
+        toJSON() {
+          inputHeaders.set('x-cors', 'mutated')
+          return { ok: true }
+        },
+      },
+      { headers: inputHeaders }
+    )
+    expect(
+      (withHeadersInstance as unknown as Record<symbol, () => boolean>)[
+        NO_MW_HEADERS
+      ]()
+    ).toBe(true)
+    expect(
+      (
+        withHeadersInstance as unknown as Record<
+          symbol,
+          () => { headers?: Headers; headersInit?: Record<string, string> }
+        >
+      )[FAST_SEND]()
+    ).toMatchObject({ headers: undefined, headersInit: { 'x-cors': '*' } })
+    expect(withHeadersInstance.headers.get('x-cors')).toBe('*')
+    expect(withHeadersInstance.headers.get('content-type')).toBe(
+      'application/json'
+    )
+
+    // Middleware headers in either plain-object or Headers init disable the
+    // shortcut so AppRouteRouteModule validation rejects them.
+    for (const mwHeaders of [
+      { 'X-Middleware-Next': '1' },
+      { 'x-middleware-rewrite': '/other' },
+      new Headers({ 'x-middleware-next': '1' }),
+      new Headers({ 'x-middleware-rewrite': '/other' }),
+    ] as HeadersInit[]) {
+      const mwRes = Response.json({ ok: true }, { headers: mwHeaders })
+      expect(
+        (mwRes as unknown as Record<symbol, () => boolean>)[NO_MW_HEADERS]?.()
+      ).toBeFalsy()
+    }
 
     const withOwnHeaders = Response.json({ ok: true })
     Object.defineProperty(withOwnHeaders, 'headers', {
@@ -646,5 +700,100 @@ describe('FastResponse', () => {
         NO_MW_HEADERS
       ]()
     ).toBe(false)
+  })
+
+  it('delivers FastResponse with plain-object or Headers init via single-writeHead and settles detached-socket 204 responses', async () => {
+    const http = require('node:http') as typeof import('node:http')
+    const { NodeNextRequest, NodeNextResponse } =
+      require('../base-http/node') as typeof import('../base-http/node')
+    const { sendResponseSyncOrAsync } =
+      require('../send-response') as typeof import('../send-response')
+
+    const seenHeaderCounts: Record<string, number> = {}
+    const server = http.createServer(async (req, res) => {
+      const url = req.url || '/'
+      const response =
+        url === '/plain'
+          ? Response.json({ ok: true }, { headers: { 'x-a': '1' } })
+          : Response.json(
+              { ok: true },
+              { headers: new Headers({ 'x-a': '1' }) }
+            )
+      await sendResponseSyncOrAsync(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        response
+      )
+      seenHeaderCounts[url] = res.getHeaderNames().length
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as import('node:net').AddressInfo
+
+    try {
+      for (const routePath of ['/plain', '/headers']) {
+        const res = await fetch(`http://127.0.0.1:${port}${routePath}`)
+        expect(res.status).toBe(200)
+        expect(res.headers.get('x-a')).toBe('1')
+        expect(res.headers.get('content-type')).toBe('application/json')
+        expect(await res.json()).toEqual({ ok: true })
+        expect(seenHeaderCounts[routePath]).toBe(0)
+      }
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+
+    // Detached-socket 204 response settles synchronously instead of hanging.
+    const upgradeServer = http.createServer()
+    let settledSync = false
+    upgradeServer.on('upgrade', (req, socket) => {
+      const netSocket = socket as import('node:net').Socket
+      const res = new http.ServerResponse(req)
+      res.assignSocket(netSocket)
+      res.detachSocket(netSocket)
+      netSocket.write(
+        'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'
+      )
+      const sent = sendResponseSyncOrAsync(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        new Response(null, { status: 204 })
+      )
+      settledSync = sent === undefined
+      Promise.resolve(sent).then(() => netSocket.destroy())
+    })
+    await new Promise<void>((resolve) =>
+      upgradeServer.listen(0, '127.0.0.1', resolve)
+    )
+    const upgradePort = (
+      upgradeServer.address() as import('node:net').AddressInfo
+    ).port
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error('FastResponse 204 detached-socket hung')),
+          2000
+        )
+        const req = http.get({
+          hostname: '127.0.0.1',
+          port: upgradePort,
+          path: '/ws',
+          headers: { connection: 'Upgrade', upgrade: 'websocket' },
+        })
+        req.on('upgrade', (_r, s) => {
+          clearTimeout(timer)
+          s.destroy()
+          resolve()
+        })
+        req.on('error', () => {
+          clearTimeout(timer)
+          resolve()
+        })
+      })
+      expect(settledSync).toBe(true)
+    } finally {
+      upgradeServer.closeAllConnections()
+      await new Promise<void>((resolve) => upgradeServer.close(() => resolve()))
+    }
   })
 })

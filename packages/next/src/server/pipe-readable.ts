@@ -8,12 +8,38 @@ import {
   createAbortController,
 } from './web/spec-extension/adapters/next-request'
 import { createPromiseWithResolvers } from '../shared/lib/promise-with-resolvers'
-import { getTracer } from './lib/trace/tracer'
+import { getTracer, NOOP_TRACE_FN } from './lib/trace/tracer'
 import { NextNodeServerSpan } from './lib/trace/constants'
 import type { ClientComponentLoadTracker } from './client-component-renderer-logger'
 
 export function isAbortError(e: any): e is Error & { name: 'AbortError' } {
   return e?.name === 'AbortError' || e?.name === ResponseAbortedName
+}
+
+/**
+ * Returns true when `res` is a `ServerResponse` whose socket is `null` and is
+ * not queued behind an earlier pipelined response on `res.req.socket` (for
+ * example after `res.detachSocket(socket)` during a WebSocket upgrade or on an
+ * unassigned `ServerResponse`). A pipelined HTTP/1.1 response keeps
+ * `res.socket === null` while an earlier response still owns
+ * `res.req.socket._httpMessage` and will emit `finish` once flushed.
+ */
+export function isDetachedSocketResponse(res: ServerResponse): boolean {
+  if (res.socket !== null) {
+    return false
+  }
+  try {
+    const reqSocket = res.req?.socket as
+      | (import('node:net').Socket & { _httpMessage?: unknown })
+      | null
+      | undefined
+    if (reqSocket && reqSocket._httpMessage != null) {
+      return false
+    }
+  } catch {
+    // Ignore throwing `req` getters on custom mocks.
+  }
+  return true
 }
 
 const HAS_CLIENT_COMPONENT_METRICS_ENABLED =
@@ -272,7 +298,11 @@ export function streamToNodeResponse(
           res.once('finish', onEnd)
           res.once('close', onEnd)
           res.end()
-          if (res.writableFinished || res.destroyed) {
+          if (
+            res.writableFinished ||
+            res.destroyed ||
+            isDetachedSocketResponse(res)
+          ) {
             onEnd()
           }
           return
@@ -285,7 +315,7 @@ export function streamToNodeResponse(
             tracer.trace(
               NextNodeServerSpan.startResponse,
               { spanName: 'start response' },
-              () => undefined
+              NOOP_TRACE_FN
             )
           }
         }
@@ -407,7 +437,7 @@ async function streamToNodeResponseFull(
       getTracer().trace(
         NextNodeServerSpan.startResponse,
         { spanName: 'start response' },
-        () => undefined
+        NOOP_TRACE_FN
       )
     }
 
@@ -470,17 +500,23 @@ async function streamToNodeResponseFull(
     res.setHeader('Content-Length', finalChunk?.byteLength ?? 0)
   }
 
+  let finishResolve: (() => void) | undefined
+  const onDone = () => {
+    res.off('finish', onDone)
+    res.off('close', onDone)
+    finishResolve?.()
+  }
   const finished = new Promise<void>((resolve) => {
-    const onDone = () => {
-      res.off('finish', onDone)
-      res.off('close', onDone)
-      resolve()
-    }
-    res.once('finish', onDone)
-    res.once('close', onDone)
+    finishResolve = resolve
   })
+  res.once('finish', onDone)
+  res.once('close', onDone)
   // `compression` wraps res.end(), so don't pass a callback.
   res.end(finalChunk)
+  if (res.writableFinished || res.destroyed || isDetachedSocketResponse(res)) {
+    onDone()
+    return
+  }
   await finished
 }
 

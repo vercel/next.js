@@ -1778,4 +1778,190 @@ describe('sendResponse', () => {
       await new Promise<void>((resolve) => testServer.close(() => resolve()))
     }
   })
+
+  it('settles immediately on detached-socket ServerResponse for 204 fast buffered responses', async () => {
+    const nodeHttp = require('node:http') as typeof import('node:http')
+    const upgradeServer = nodeHttp.createServer()
+    let outcome: string | undefined
+
+    upgradeServer.on('upgrade', (req, socket) => {
+      const netSocket = socket as import('node:net').Socket
+      const res = new nodeHttp.ServerResponse(req)
+      res.assignSocket(netSocket)
+      res.detachSocket(netSocket)
+      netSocket.write(
+        'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'
+      )
+
+      const response = new Response(null, { status: 204 }) as Response & {
+        [NEXT_RESPONSE_FAST_SEND]?: () => {
+          status: number
+          statusText: string
+          rawBody: null
+          defaultContentType: undefined
+          headers: undefined
+          headersInit: undefined
+          markUsed: () => void
+        }
+      }
+      response[NEXT_RESPONSE_FAST_SEND] = () => ({
+        status: 204,
+        statusText: '',
+        rawBody: null,
+        defaultContentType: undefined,
+        headers: undefined,
+        headersInit: undefined,
+        markUsed: () => {},
+      })
+      const sent = sendResponseSyncOrAsync(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        response
+      )
+      outcome = sent === undefined ? 'sync' : 'async'
+      Promise.resolve(sent).then(() => {
+        netSocket.destroy()
+      })
+    })
+
+    await new Promise<void>((resolve) =>
+      upgradeServer.listen(0, '127.0.0.1', resolve)
+    )
+    const { port } = upgradeServer.address() as import('node:net').AddressInfo
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error('204 detached-socket response hung')),
+          2000
+        )
+        const req = nodeHttp.get({
+          hostname: '127.0.0.1',
+          port,
+          path: '/ws',
+          headers: { connection: 'Upgrade', upgrade: 'websocket' },
+        })
+        req.on('upgrade', (_res, sock) => {
+          clearTimeout(timer)
+          sock.destroy()
+          resolve()
+        })
+        req.on('error', () => {
+          clearTimeout(timer)
+          resolve()
+        })
+      })
+      expect(outcome).toBe('sync')
+    } finally {
+      upgradeServer.closeAllConnections()
+      await new Promise<void>((resolve) => upgradeServer.close(() => resolve()))
+    }
+  })
+
+  it('uses the single-writeHead buffered fast path for NextResponse.json with plain-object or Headers init', async () => {
+    const nodeHttp = require('node:http') as typeof import('node:http')
+    const seenHeaderCounts: Record<string, number> = {}
+    const testServer = nodeHttp.createServer(async (req, res) => {
+      const url = req.url || '/'
+      const response =
+        url === '/next-plain'
+          ? NextResponse.json({ ok: true }, { headers: { 'x-a': '1' } })
+          : NextResponse.json(
+              { ok: true },
+              { headers: new Headers({ 'x-a': '1' }) }
+            )
+      await sendResponseSyncOrAsync(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        response
+      )
+      seenHeaderCounts[url] = res.getHeaderNames().length
+    })
+
+    await new Promise<void>((resolve) =>
+      testServer.listen(0, '127.0.0.1', resolve)
+    )
+    const { port } = testServer.address() as import('node:net').AddressInfo
+
+    try {
+      for (const routePath of ['/next-plain', '/next-headers']) {
+        const res = await fetch(`http://127.0.0.1:${port}${routePath}`)
+        expect(res.status).toBe(200)
+        expect(res.headers.get('x-a')).toBe('1')
+        expect(res.headers.get('content-type')).toBe('application/json')
+        expect(await res.json()).toEqual({ ok: true })
+        expect(seenHeaderCounts[routePath]).toBe(0)
+      }
+    } finally {
+      testServer.closeAllConnections()
+      await new Promise<void>((resolve) => testServer.close(() => resolve()))
+    }
+  })
+
+  it('waits for finish on queued pipelined HTTP/1.1 buffered responses where res.socket is initially null', async () => {
+    const net = require('node:net') as typeof import('node:net')
+    let releaseFirst!: () => void
+    const firstBlocking = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let firstEnded = false
+    let secondSettledBeforeFirstEnded = false
+    let secondWritableFinishedAtSettle = false
+    let secondDone!: () => void
+    const secondFinished = new Promise<void>((resolve) => {
+      secondDone = resolve
+    })
+
+    const pipelinedServer = http.createServer(async (req, res) => {
+      if (req.url === '/first') {
+        await firstBlocking
+        res.writeHead(200, { 'content-length': '5' })
+        res.end('first')
+        firstEnded = true
+        return
+      }
+      expect(res.socket).toBeNull()
+      await sendResponseSyncOrAsync(
+        new NodeNextRequest(req),
+        new NodeNextResponse(res),
+        NextResponse.json({ second: true })
+      )
+      secondSettledBeforeFirstEnded = !firstEnded
+      secondWritableFinishedAtSettle = res.writableFinished
+      secondDone()
+    })
+
+    await new Promise<void>((resolve) =>
+      pipelinedServer.listen(0, '127.0.0.1', resolve)
+    )
+    const { port } = pipelinedServer.address() as AddressInfo
+
+    try {
+      const chunks: Buffer[] = []
+      await new Promise<void>((resolve, reject) => {
+        const client = net.connect(port, '127.0.0.1', () => {
+          client.write(
+            'GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n' +
+              'GET /second HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'
+          )
+          // Release /first after /second has had time to run sendResponseSyncOrAsync.
+          setTimeout(releaseFirst, 50)
+        })
+        client.on('data', (c: Buffer) => chunks.push(c))
+        client.on('end', resolve)
+        client.on('error', reject)
+      })
+      await secondFinished
+      expect(secondSettledBeforeFirstEnded).toBe(false)
+      expect(secondWritableFinishedAtSettle).toBe(true)
+      const wire = Buffer.concat(chunks).toString('utf8')
+      expect(wire).toContain('first')
+      expect(wire).toContain('{"second":true}')
+    } finally {
+      pipelinedServer.closeAllConnections()
+      await new Promise<void>((resolve) =>
+        pipelinedServer.close(() => resolve())
+      )
+    }
+  })
 })

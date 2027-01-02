@@ -62,6 +62,20 @@ export function isValidFastHeaderValue(value: string): boolean {
   return true
 }
 
+function isExcludedFastHeaderName(lower: string): boolean {
+  return (
+    lower === '__proto__' ||
+    lower === 'set-cookie' ||
+    lower === 'content-encoding' ||
+    lower === 'content-length' ||
+    lower === 'transfer-encoding' ||
+    lower === 'x-middleware-set-cookie' ||
+    lower === 'x-middleware-rewrite' ||
+    lower === 'x-middleware-next' ||
+    lower === 'trailer'
+  )
+}
+
 export function isPlainFastHeadersRecord(
   headers: HeadersInit | undefined
 ): headers is Record<string, string> | undefined {
@@ -88,14 +102,7 @@ export function isPlainFastHeadersRecord(
       return false
     }
     const lower = key.toLowerCase()
-    if (
-      lower === 'set-cookie' ||
-      lower === 'content-encoding' ||
-      lower === 'content-length' ||
-      lower === 'transfer-encoding' ||
-      lower === 'x-middleware-set-cookie' ||
-      lower === 'trailer'
-    ) {
+    if (isExcludedFastHeaderName(lower)) {
       return false
     }
     if (firstLower === undefined) {
@@ -110,6 +117,76 @@ export function isPlainFastHeadersRecord(
     }
   }
   return true
+}
+
+/**
+ * Validates and snapshots a plain-object `HeadersInit` or built-in `Headers`
+ * instance into an owned `Record<string, string>` in a single pass.
+ *
+ * Returns:
+ * - `undefined` when no headers were supplied (or a `Headers` instance is empty)
+ * - a copied `Record<string, string>` when all headers are safe for the lazy
+ *   fast response path (no `set-cookie`, framing, or `x-middleware-*` headers)
+ * - `null` when the caller should fall back to native `Response`
+ */
+export function extractFastHeadersRecord(
+  headers: HeadersInit | undefined
+): Record<string, string> | undefined | null {
+  if (headers === undefined) return undefined
+  if (typeof headers !== 'object' || headers === null) {
+    return null
+  }
+  const proto = Object.getPrototypeOf(headers)
+  if (proto === Object.prototype) {
+    if (
+      Symbol.iterator in headers ||
+      Object.getOwnPropertySymbols(headers).length > 0
+    ) {
+      return null
+    }
+    let copied: Record<string, string> | undefined
+    const record = headers as Record<string, unknown>
+    for (const key in record) {
+      const desc = Object.getOwnPropertyDescriptor(record, key)
+      if (!desc || !('value' in desc) || typeof desc.value !== 'string') {
+        return null
+      }
+      if (!VALID_HEADER_NAME.test(key) || !isValidFastHeaderValue(desc.value)) {
+        return null
+      }
+      const lower = key.toLowerCase()
+      if (isExcludedFastHeaderName(lower)) {
+        return null
+      }
+      if (copied === undefined) {
+        copied = { [lower]: desc.value }
+      } else if (Object.prototype.hasOwnProperty.call(copied, lower)) {
+        return null
+      } else {
+        copied[lower] = desc.value
+      }
+    }
+    return copied
+  }
+  if (
+    typeof Headers === 'function' &&
+    proto === Headers.prototype &&
+    Object.getOwnPropertySymbols(headers).length === 0
+  ) {
+    let copied: Record<string, string> | undefined
+    try {
+      for (const [key, value] of headers as Headers) {
+        if (isExcludedFastHeaderName(key)) {
+          return null
+        }
+        ;(copied ??= {})[key] = value
+      }
+    } catch {
+      return null
+    }
+    return copied
+  }
+  return null
 }
 
 export function syncHeadersTo(source: Headers, target: Headers): void {

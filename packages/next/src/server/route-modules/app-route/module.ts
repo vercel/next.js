@@ -1201,7 +1201,7 @@ export class AppRouteRouteModule extends RouteModule<
             },
           },
           () =>
-            this.renderToResponse(
+            this.renderToResponseSyncOrAsync(
               handler,
               actionStore,
               workStore,

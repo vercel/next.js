@@ -269,3 +269,71 @@ it('supports direct Response.prototype methods and getters on fast NextResponse 
   const parsed = await Response.prototype.formData.call(formRes)
   expect(parsed.get('a')).toBe('b')
 })
+
+it('keeps NextResponse.json with Headers init on the lazy fast path while preserving snapshot, cookies, and middleware header checks', async () => {
+  const NO_MW_HEADERS = Symbol.for('next.response.noMiddlewareHeaders')
+  const FAST_SEND = Symbol.for('next.response.fastSend')
+
+  const input = new Headers({
+    'access-control-allow-origin': '*',
+    'x-custom': 'before',
+  })
+  const res = NextResponse.json(
+    {
+      toJSON() {
+        input.set('x-custom', 'after')
+        return { ok: true }
+      },
+    },
+    { status: 201, headers: input }
+  )
+
+  expect(
+    (res as unknown as Record<symbol, () => boolean>)[NO_MW_HEADERS]()
+  ).toBe(true)
+  expect(
+    (
+      res as unknown as Record<
+        symbol,
+        () => {
+          status: number
+          headers?: Headers
+          headersInit?: Record<string, string>
+        }
+      >
+    )[FAST_SEND]()
+  ).toMatchObject({
+    status: 201,
+    headers: undefined,
+    headersInit: {
+      'access-control-allow-origin': '*',
+      'x-custom': 'before',
+    },
+  })
+  expect(res.headers.get('x-custom')).toBe('before')
+  expect(res.headers.get('content-type')).toBe('application/json')
+  expect(await res.json()).toEqual({ ok: true })
+
+  // Custom content-type in Headers init is preserved.
+  const customCt = NextResponse.json(
+    { ok: true },
+    { headers: new Headers({ 'content-type': 'application/vnd.api+json' }) }
+  )
+  expect(customCt.headers.get('content-type')).toBe('application/vnd.api+json')
+
+  // Set-Cookie in Headers init falls back to preserve initialCookies jar.
+  const withCookie = NextResponse.json(
+    { ok: true },
+    { headers: new Headers({ 'set-cookie': 'a=1; Path=/' }) }
+  )
+  expect(withCookie.cookies.get('a')?.value).toBe('1')
+
+  // Middleware headers in Headers or plain-object init disable the shortcut.
+  const withMwHeaders = NextResponse.json(
+    { ok: true },
+    { headers: new Headers({ 'x-middleware-next': '1' }) }
+  )
+  expect(
+    (withMwHeaders as unknown as Record<symbol, () => boolean>)[NO_MW_HEADERS]()
+  ).toBe(false)
+})
