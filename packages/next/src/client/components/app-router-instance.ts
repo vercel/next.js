@@ -315,7 +315,7 @@ function gesturePush(href: string, options?: NavigateOptions): void {
 
 function prefetch(href: string, options?: PrefetchOptions): void {
   const sync = getLoadedNavigationRuntime()
-  if (sync !== null) {
+  if (sync !== null && sync.initialStaticCacheReady === null) {
     sync.prefetchRoute(href, options)
     return
   }
@@ -334,8 +334,13 @@ function prefetch(href: string, options?: PrefetchOptions): void {
       `Cannot prefetch '${href}' because it cannot be converted to a URL.`
     )
   }
-  loadNavigationRuntime().then(
-    (nav) => nav.prefetchRoute(href, options),
+  ;(sync === null ? loadNavigationRuntime() : Promise.resolve(sync)).then(
+    async (nav) => {
+      if (nav.initialStaticCacheReady !== null) {
+        await nav.initialStaticCacheReady
+      }
+      nav.prefetchRoute(href, options)
+    },
     () => {}
   )
 }

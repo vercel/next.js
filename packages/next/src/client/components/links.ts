@@ -215,6 +215,7 @@ export function mountFormInstance(
 export function unmountPrefetchableInstance(element: Element) {
   const instance = prefetchable.get(element)
   if (instance !== undefined) {
+    instance.isVisible = false
     prefetchable.delete(element)
     prefetchableAndVisible.delete(instance)
     if (instance.prefetchTask !== null) {
@@ -288,27 +289,28 @@ function rescheduleLinkPrefetch(
 ) {
   // Ensures that app-router-instance is not compiled in the server bundle
   if (typeof window !== 'undefined') {
-    const nav = getLoadedNavigationRuntime()
-    if (nav === null) {
-      if (instance.isVisible) {
-        loadNavigationRuntime().then(
-          () => {
-            if (instance.isVisible) {
-              rescheduleLinkPrefetch(instance, priority)
-            }
-          },
-          () => {}
-        )
-      }
-      return
-    }
-
     const existingPrefetchTask = instance.prefetchTask
 
     if (!instance.isVisible) {
       if (existingPrefetchTask !== null) {
-        nav.cancelPrefetchTask(existingPrefetchTask)
+        getLoadedNavigationRuntime()?.cancelPrefetchTask(existingPrefetchTask)
       }
+      return
+    }
+
+    const nav = getLoadedNavigationRuntime()
+    if (nav === null || nav.initialStaticCacheReady !== null) {
+      ;(nav === null ? loadNavigationRuntime() : Promise.resolve(nav)).then(
+        async (mod) => {
+          if (mod.initialStaticCacheReady !== null) {
+            await mod.initialStaticCacheReady
+          }
+          if (instance.isVisible) {
+            rescheduleLinkPrefetch(instance, priority)
+          }
+        },
+        () => {}
+      )
       return
     }
 

@@ -1,7 +1,8 @@
-import type {
-  ReadonlyReducerState,
-  ReducerActions,
-  ReducerState,
+import {
+  ACTION_SERVER_ACTION,
+  type ReadonlyReducerState,
+  type ReducerActions,
+  type ReducerState,
 } from './router-reducer/router-reducer-types'
 
 export type ClientNavigationRuntime =
@@ -40,10 +41,7 @@ export function loadNavigationRuntime(): Promise<ClientNavigationRuntime> {
   if (process.env.NODE_ENV === 'production' && typeof window !== 'undefined') {
     if (runtimePromise === null) {
       runtimePromise = import('./client-navigation-runtime').then(
-        async (mod) => {
-          if (mod.initialHydrationReady !== null) {
-            await mod.initialHydrationReady
-          }
+        (mod) => {
           cachedRuntime = mod
           return mod
         },
@@ -86,5 +84,14 @@ export function lazyReducer(
   if (sync !== null) {
     return sync.reducer(state, action)
   }
-  return loadNavigationRuntime().then((mod) => mod.reducer(state, action))
+  return loadNavigationRuntime().then(
+    (mod) => mod.reducer(state, action),
+    (err) => {
+      if (action.type === ACTION_SERVER_ACTION) {
+        action.reject(err)
+        return state
+      }
+      throw err
+    }
+  )
 }
