@@ -60,8 +60,8 @@ describe('createOpaqueFallbackRouteParams', () => {
     it('get method works correctly', () => {
       const result = createOpaqueFallbackRouteParams(fallbackParams)!
 
-      expect(result.get('slug')).toMatch(/^%%drp:slug:[a-f0-9]+%%$/)
-      expect(result.get('modal')).toMatch(/^%%drp:modal:[a-f0-9]+%%$/)
+      expect(result.get('slug')).toBe('%%drp:slug%%')
+      expect(result.get('modal')).toBe('%%drp:modal%%')
       expect(result.get('nonexistent')).toBeUndefined()
       expect(result.get('')).toBeUndefined()
     })
@@ -74,7 +74,7 @@ describe('createOpaqueFallbackRouteParams', () => {
 
       const [name, value] = entries[0]
       expect(name).toBe('slug')
-      expect(value).toMatch(/^%%drp:slug:[a-f0-9]+%%$/)
+      expect(value).toBe('%%drp:slug%%')
     })
   })
 })
@@ -137,7 +137,7 @@ describe('getFallbackRouteParams', () => {
 
       expect(result).not.toBeNull()
       expect(result!.has('slug')).toBe(true)
-      expect(result!.get('slug')).toMatch(/^%%drp:slug:[a-f0-9]+%%$/)
+      expect(result!.get('slug')).toBe('%%drp:slug%%')
     })
 
     it('should extract multiple nested dynamic segments', () => {
@@ -154,8 +154,8 @@ describe('getFallbackRouteParams', () => {
       expect(result!.size).toBe(2)
       expect(result!.has('category')).toBe(true)
       expect(result!.has('slug')).toBe(true)
-      expect(result!.get('category')).toMatch(/^%%drp:category:[a-f0-9]+%%$/)
-      expect(result!.get('slug')).toMatch(/^%%drp:slug:[a-f0-9]+%%$/)
+      expect(result!.get('category')).toBe('%%drp:category%%')
+      expect(result!.get('slug')).toBe('%%drp:slug%%')
     })
 
     it('should extract catchall segment', () => {
@@ -167,7 +167,7 @@ describe('getFallbackRouteParams', () => {
       expect(result).not.toBeNull()
       expect(result!.size).toBe(1)
       expect(result!.has('slug')).toBe(true)
-      expect(result!.get('slug')).toMatch(/^%%drp:slug:[a-f0-9]+%%$/)
+      expect(result!.get('slug')).toBe('%%drp:slug%%')
     })
 
     it('should extract optional catchall segment', () => {
@@ -183,7 +183,7 @@ describe('getFallbackRouteParams', () => {
       expect(result).not.toBeNull()
       expect(result!.size).toBe(1)
       expect(result!.has('slug')).toBe(true)
-      expect(result!.get('slug')).toMatch(/^%%drp:slug:[a-f0-9]+%%$/)
+      expect(result!.get('slug')).toBe('%%drp:slug%%')
     })
 
     it('should extract mixed static and dynamic segments', () => {
@@ -408,7 +408,7 @@ describe('getFallbackRouteParams', () => {
       expect(result).not.toBeNull()
       expect(result!.size).toBe(1)
       expect(result!.has('photoId')).toBe(true)
-      expect(result!.get('photoId')).toMatch(/^%%drp:photoId:[a-f0-9]+%%$/)
+      expect(result!.get('photoId')).toBe('%%drp:photoId%%')
     })
   })
 
@@ -642,7 +642,7 @@ describe('getFallbackRouteParams', () => {
       expect(result).not.toBeNull()
       expect(result!.size).toBe(1)
       expect(result!.has('slug')).toBe(true)
-      expect(result!.get('slug')).toMatch(/^%%drp:slug:[a-f0-9]+%%$/)
+      expect(result!.get('slug')).toBe('%%drp:slug%%')
     })
 
     it('should handle optional catchall in parallel route', () => {
@@ -656,7 +656,7 @@ describe('getFallbackRouteParams', () => {
       expect(result).not.toBeNull()
       expect(result!.size).toBe(1)
       expect(result!.has('optional')).toBe(true)
-      expect(result!.get('optional')).toMatch(/^%%drp:optional:[a-f0-9]+%%$/)
+      expect(result!.get('optional')).toBe('%%drp:optional%%')
 
       result = getFallbackRouteParams('/sidebar/is/real', routeModule)
       expect(result).toBeNull()
