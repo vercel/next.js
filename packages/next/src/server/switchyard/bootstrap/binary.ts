@@ -1,6 +1,6 @@
 import path from 'path'
-import targets from '../switchyard/targets.json'
-import { SWITCHYARD_BINARY_ENV } from './switchyard-env'
+import targets from '../targets.json'
+import { SWITCHYARD_BINARY_ENV } from './env'
 
 /**
  * Where `next start --experimental-new-server` gets the Switchyard executable.
@@ -100,7 +100,7 @@ export function findSwitchyardBinary(
         }
   }
 
-  const bundled = path.join(__dirname, '..', 'switchyard', binaryName)
+  const bundled = path.join(__dirname, '..', binaryName)
   if (input.exists(bundled)) {
     return { source: 'bundled', path: bundled }
   }

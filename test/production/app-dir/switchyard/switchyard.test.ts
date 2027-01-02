@@ -6,7 +6,7 @@ import { once } from 'events'
 import WebSocket from 'ws'
 import { nextTestSetup } from 'e2e-utils'
 import { findPort, retry } from 'next-test-utils'
-import { SWITCHYARD_ENV } from 'next/dist/server/lib/switchyard-env'
+import { SWITCHYARD_ENV } from 'next/dist/server/switchyard/bootstrap/env'
 import { getHeader, rawRequest } from './raw-http'
 
 // What `next start` does with requests that a proxy in front of it could

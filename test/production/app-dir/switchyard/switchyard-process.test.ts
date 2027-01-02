@@ -11,7 +11,7 @@ import { rawRequest } from './raw-http'
 import {
   SWITCHYARD_BINARY_ENV,
   SWITCHYARD_ENV,
-} from 'next/dist/server/lib/switchyard-env'
+} from 'next/dist/server/switchyard/bootstrap/env'
 
 const execFileAsync = promisify(execFile)
 const FLAG = SWITCHYARD_ENV

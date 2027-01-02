@@ -1,6 +1,6 @@
 /**
  * Environment variables of the experimental Switchyard
- * (src/server/lib/switchyard.ts). The CI workflows and taskfile.js, which
+ * (src/server/switchyard/bootstrap/start.ts). The CI workflows and taskfile.js, which
  * can't import this, spell them out.
  */
 

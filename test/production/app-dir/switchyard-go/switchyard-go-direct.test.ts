@@ -1,7 +1,7 @@
 import { request, type IncomingHttpHeaders } from 'http'
 import { gunzipSync, inflateSync } from 'zlib'
 import { nextTestSetup } from 'e2e-utils'
-import { SWITCHYARD_ENV } from 'next/dist/server/lib/switchyard-env'
+import { SWITCHYARD_ENV } from 'next/dist/server/switchyard/bootstrap/env'
 
 /**
  * Sends a GET, or a POST when there is a body, and returns the status, headers

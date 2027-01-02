@@ -1,6 +1,6 @@
 import { gunzipSync, inflateSync } from 'zlib'
 import { nextTestSetup } from 'e2e-utils'
-import { SWITCHYARD_ENV } from 'next/dist/server/lib/switchyard-env'
+import { SWITCHYARD_ENV } from 'next/dist/server/switchyard/bootstrap/env'
 import { getHeader, rawRequest, type RawResponse } from '../switchyard/raw-http'
 
 // What a route.go handler receives, and what its client gets back, under

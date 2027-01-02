@@ -57,7 +57,7 @@ import { isCI } from '../ci-info'
 import {
   restoreSwitchyardConnection,
   SWITCHYARD_HEADER_OVERHEAD,
-} from './switchyard-connection'
+} from '../switchyard/services/node/connection'
 
 const debug = setupDebug('next:start-server')
 let startServerSpan: Span | undefined
@@ -151,8 +151,8 @@ export interface StartServerOptions {
   serverFastRefresh?: boolean
   /**
    * Set when another process owns the public port and forwards to this
-   * server (see `switchyard.ts`). Runs once this server listens, before the
-   * URLs print, and returns the public address.
+   * server (see `switchyard/bootstrap/start.ts`). Runs once this server
+   * listens, before the URLs print, and returns the public address.
    */
   beforeStartLog?: (privateServer: PrivateServer) => Promise<PublicServer>
   /**
@@ -184,7 +184,7 @@ export type PublicServer = {
    * app. Until then Switchyard sends every request to this Node server.
    */
   setRouteTable?: (
-    table: import('./switchyard-route-table').SwitchyardRouteTable
+    table: import('../switchyard/router/table').SwitchyardRouteTable
   ) => void
 }
 

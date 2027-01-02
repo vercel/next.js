@@ -8,7 +8,7 @@ import {
   type SwitchyardConfig,
   type SwitchyardFsChecker,
   type SwitchyardRouteTableInput,
-} from 'next/dist/server/lib/switchyard-route-table'
+} from 'next/dist/server/switchyard/router/table'
 import { RouteKind } from 'next/dist/server/route-kind'
 import { getMiddlewareRouteMatcher } from 'next/dist/shared/lib/router/utils/middleware-route-matcher'
 

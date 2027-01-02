@@ -4,7 +4,7 @@
 // to their Go workers instead (services/goworker, and the router package
 // for the decision).
 //
-// Contract with Node (packages/next/src/server/lib/switchyard.ts):
+// Contract with Node (packages/next/src/server/switchyard/bootstrap/start.ts):
 //
 //		switchyard --listen :3000 --upstream 127.0.0.1:51234 \
 //		  --idle-timeout-ms 5000 --header-timeout-ms 60000 \
