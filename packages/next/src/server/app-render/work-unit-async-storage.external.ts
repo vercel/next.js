@@ -82,6 +82,15 @@ export interface RequestStore extends CommonWorkUnitStore {
   asyncApiPromises?: AsyncApiPromises
 
   /**
+   * Tracks whether the request render accessed any runtime-prefetchable data
+   * (cookies, headers, draftMode, searchParams, private/short-lived caches,
+   * cache misses, or prefetch/navigation stage APIs) beyond the static shell.
+   * Initialized to `false` on partial-prefetching HTML renders so the server
+   * can skip a redundant runtime prerender when the static shell suffices.
+   */
+  accessedRuntimePrefetchData?: boolean
+
+  /**
    * DEV-only.
    * Certain APIs have different behavior in static and runtime prerenders.
    * - if `false`, they will follow static semantics

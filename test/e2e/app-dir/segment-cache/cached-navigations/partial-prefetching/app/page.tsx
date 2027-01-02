@@ -27,6 +27,25 @@ export default function Home() {
           </Link>
         </li>
       </ul>
+
+      <h2>Initial load runtime prefetch</h2>
+      <ul>
+        <li>
+          <Link href="/search-params-only?q=hello" prefetch={false}>
+            /search-params-only?q=hello
+          </Link>
+        </li>
+        <li>
+          <Link href="/shell-reuse" prefetch={false}>
+            /shell-reuse
+          </Link>
+        </li>
+        <li>
+          <Link href="/uncached-fetch" prefetch={false}>
+            /uncached-fetch
+          </Link>
+        </li>
+      </ul>
     </main>
   )
 }

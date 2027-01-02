@@ -200,6 +200,12 @@ export interface RenderOptsPartial {
      * standalone browser runtime asset, instead of as inline `<script>` tags.
      */
     externalBrowserRuntime: boolean
+
+    /**
+     * Whether SSR should read Server Component values directly from the Flight
+     * server via React's in-process Flight tee (`createTee` / `createFromTee`).
+     */
+    flightTee: boolean
   }
   postponed?: string
 

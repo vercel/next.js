@@ -360,6 +360,49 @@ function runBasicTests({ next, isNextDeploy }: MetadataFixture) {
         'https://example.com/case/metadata-base/url-string'
       )
     })
+
+    it('should render when generateMetadata returns null with parent openGraph and root favicon', async () => {
+      const res = await next.fetch('/parent-isolation/nested/null-return')
+      expect(res.status).toBe(200)
+
+      const $ = await next.render$('/parent-isolation/nested/null-return')
+      expect($('#null-return').text()).toBe('null return')
+      expect($('meta[name="keywords"]').attr('content')).toBe('root-keyword')
+      expect($('meta[property="og:title"]').attr('content')).toBe(
+        'Parent OG Title'
+      )
+      expect($('meta[name="twitter:title"]').attr('content')).toBe(
+        'Parent OG Title'
+      )
+      expect($('link[rel="icon"]').attr('href')).toMatch(FAVICON_REGEX)
+    })
+
+    it('should isolate module-owned static parent metadata across requests', async () => {
+      const first$ = await next.render$(
+        '/parent-isolation/nested/mutate-parent'
+      )
+      expect(first$('#mutate-parent').text()).toBe('mutate parent')
+      expect(first$('meta[name="description"]').attr('content')).toBe(
+        'parent-mutation-check'
+      )
+      expect(first$('meta[name="keywords"]').attr('content')).toBe(
+        'root-keyword'
+      )
+
+      const second$ = await next.render$(
+        '/parent-isolation/nested/mutate-parent'
+      )
+      expect(second$('meta[name="keywords"]').attr('content')).toBe(
+        'root-keyword'
+      )
+
+      const sibling$ = await next.render$(
+        '/parent-isolation/nested/null-return'
+      )
+      expect(sibling$('meta[name="keywords"]').attr('content')).toBe(
+        'root-keyword'
+      )
+    })
   })
 }
 

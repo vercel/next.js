@@ -1,8 +1,14 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import type { WorkUnitStore } from '../app-render/work-unit-async-storage.external'
+import type {
+  RequestStore,
+  WorkUnitStore,
+} from '../app-render/work-unit-async-storage.external'
+import { workUnitAsyncStorage as globalWorkUnitAsyncStorage } from '../app-render/work-unit-async-storage.external'
 import type { WorkStore } from '../app-render/work-async-storage.external'
-import type { IncrementalCache } from './incremental-cache'
+import { workAsyncStorage as globalWorkAsyncStorage } from '../app-render/work-async-storage.external'
+import { IncrementalCache } from './incremental-cache'
 import { CachedRouteKind } from '../response-cache'
+import { createPrerenderResumeDataCache } from '../resume-data-cache/resume-data-cache'
 import { createPatchedFetcher } from './patch-fetch'
 import { registerLocalSpanRecorder } from './trace/local-span-recorder'
 import {
@@ -440,6 +446,187 @@ describe('createPatchedFetcher', () => {
           expect(response.body).toBeNull()
         }
       })
+    )
+  })
+
+  it('marks accessedRuntimePrefetchData synchronously for uncached fetches and RDC misses in production request renders', async () => {
+    delete process.env.__NEXT_DEV_SERVER
+
+    const mockFetch: jest.MockedFunction<typeof fetch> = jest.fn()
+    mockFetch.mockImplementation(
+      async (input) =>
+        new Response('ok', {
+          status:
+            typeof input === 'string' && input.includes('status=500')
+              ? 500
+              : 200,
+        })
+    )
+
+    const incrementalCache = new IncrementalCache({
+      dev: false,
+      requestHeaders: {},
+      previewProps: {
+        previewModeId: 'id',
+        previewModeSigningKey: 'key',
+        previewModeEncryptionKey: 'enc',
+      },
+      prerenderManifest: {
+        version: 4,
+        routes: {},
+        dynamicRoutes: {},
+        notFoundRoutes: [],
+      },
+    })
+
+    const patchedFetch = createPatchedFetcher(mockFetch, {
+      workAsyncStorage: globalWorkAsyncStorage,
+      workUnitAsyncStorage: globalWorkUnitAsyncStorage,
+    })
+
+    const runWithRequestStore = async (
+      fn: (requestStore: RequestStore) => Promise<void>,
+      options?: {
+        populateRdcKey?: string
+        pendingRevalidatedTags?: Array<{ tag: string; revalidatedAt: number }>
+      }
+    ) => {
+      const resumeDataCache = createPrerenderResumeDataCache()
+      if (options?.populateRdcKey) {
+        resumeDataCache.fetch.set(options.populateRdcKey, {
+          kind: CachedRouteKind.FETCH,
+          data: {
+            body: Buffer.from('from-rdc').toString('base64'),
+            headers: {},
+            status: 200,
+            url: 'https://example.com/cached',
+          },
+          revalidate: 60,
+        })
+      }
+
+      const workStore: Partial<WorkStore> = {
+        page: '/',
+        route: '/',
+        incrementalCache,
+        pendingRevalidatedTags: options?.pendingRevalidatedTags,
+      }
+
+      const requestStore = {
+        type: 'request',
+        phase: 'render',
+        implicitTags: { tags: [], expirationsByCacheKind: new Map() },
+        resumeDataCache,
+        accessedRuntimePrefetchData: false,
+      } as unknown as RequestStore
+
+      await globalWorkAsyncStorage.run(workStore as WorkStore, () =>
+        globalWorkUnitAsyncStorage.run(requestStore, () => fn(requestStore))
+      )
+    }
+
+    const uncachedVariants: Array<[string, () => Promise<Response>]> = [
+      [
+        'default fetch',
+        () => patchedFetch('https://example.com/default', undefined),
+      ],
+      [
+        'cache: no-store',
+        () =>
+          patchedFetch('https://example.com/no-store', { cache: 'no-store' }),
+      ],
+      [
+        'cache: no-cache',
+        () =>
+          patchedFetch('https://example.com/no-cache', { cache: 'no-cache' }),
+      ],
+      [
+        'next.revalidate: 0',
+        () =>
+          patchedFetch('https://example.com/revalidate-0', {
+            next: { revalidate: 0 },
+          }),
+      ],
+      [
+        'Request with cache: no-store',
+        () =>
+          patchedFetch(
+            new Request('https://example.com/req-no-store', {
+              cache: 'no-store',
+            }),
+            undefined
+          ),
+      ],
+      [
+        'Request with init cache: no-store',
+        () =>
+          patchedFetch(new Request('https://example.com/req-init-no-store'), {
+            cache: 'no-store',
+          }),
+      ],
+    ]
+
+    for (const [, invoke] of uncachedVariants) {
+      await runWithRequestStore(async (requestStore) => {
+        await invoke()
+        expect(requestStore.accessedRuntimePrefetchData).toBe(true)
+      })
+    }
+
+    // RDC hit keeps accessedRuntimePrefetchData === false.
+    const cachedKey = await incrementalCache.generateCacheKey(
+      'https://example.com/cached',
+      { cache: 'force-cache' }
+    )
+    await runWithRequestStore(
+      async (requestStore) => {
+        const res = await patchedFetch('https://example.com/cached', {
+          cache: 'force-cache',
+        })
+        expect(await res.text()).toBe('from-rdc')
+        expect(requestStore.accessedRuntimePrefetchData).toBe(false)
+      },
+      { populateRdcKey: cachedKey }
+    )
+
+    // RDC miss returning 200 sets accessedRuntimePrefetchData === true
+    // immediately before createCachedDynamicResponse writes back to the RDC.
+    await runWithRequestStore(async (requestStore) => {
+      const res = await patchedFetch('https://example.com/cold-200', {
+        cache: 'force-cache',
+      })
+      expect(res.status).toBe(200)
+      expect(requestStore.accessedRuntimePrefetchData).toBe(true)
+    })
+
+    // RDC miss returning 500 (never calls incrementalCache.set) still marks
+    // accessedRuntimePrefetchData === true.
+    await runWithRequestStore(async (requestStore) => {
+      const res = await patchedFetch('https://example.com/cold?status=500', {
+        cache: 'force-cache',
+      })
+      expect(res.status).toBe(500)
+      expect(requestStore.accessedRuntimePrefetchData).toBe(true)
+    })
+
+    // RDC entry whose tag was invalidated via updateTag marks
+    // accessedRuntimePrefetchData === true.
+    const taggedKey = await incrementalCache.generateCacheKey(
+      'https://example.com/cached',
+      { cache: 'force-cache', next: { tags: ['my-tag'] } }
+    )
+    await runWithRequestStore(
+      async (requestStore) => {
+        await patchedFetch('https://example.com/cached', {
+          cache: 'force-cache',
+          next: { tags: ['my-tag'] },
+        })
+        expect(requestStore.accessedRuntimePrefetchData).toBe(true)
+      },
+      {
+        populateRdcKey: taggedKey,
+        pendingRevalidatedTags: [{ tag: 'my-tag', revalidatedAt: Date.now() }],
+      }
     )
   })
 })

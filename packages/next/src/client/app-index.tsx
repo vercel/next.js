@@ -72,12 +72,20 @@ let initialServerDataChunks: Array<Uint8Array> | null =
 let initialServerDataChunksForHydration = initialServerDataChunks
 
 let initialFormStateData: null | any = null
+let initialRuntimePrefetchStream: ReadableStream<Uint8Array> | undefined =
+  undefined
+let initialRuntimePrefetchWriter:
+  | ReadableStreamDefaultController<Uint8Array>
+  | undefined = undefined
 
 type FlightSegment =
   | [isBootStrap: 0]
   | [isNotBootstrap: 1, responsePartial: string]
   | [isFormState: 2, formState: any]
   | [isBinary: 3, responseBase64Partial: string]
+  | [isRuntimePrefetch: 4]
+  | [isRuntimePrefetch: 4, kind: 0 | 2]
+  | [isRuntimePrefetch: 4, kind: 1 | 3, chunk: string]
 
 type NextFlight = Omit<Array<FlightSegment>, 'push'> & {
   push: (seg: FlightSegment) => void
@@ -130,6 +138,50 @@ function nextServerDataCallback(seg: FlightSegment): void {
       initialServerDataWriter.enqueue(decodedChunk)
     } else {
       initialServerDataBuffer.push(decodedChunk)
+    }
+  }
+  if (
+    process.env.__NEXT_CACHE_COMPONENTS &&
+    !instantTestStaticFetch &&
+    // @ts-expect-error
+    !window.__NEXT_CLIENT_RESUME &&
+    seg[0] === 4
+  ) {
+    if (seg.length === 1) {
+      initialRuntimePrefetchStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          initialRuntimePrefetchWriter = controller
+        },
+        cancel() {
+          initialRuntimePrefetchWriter = undefined
+        },
+      })
+    } else if (seg[1] === 0) {
+      if (initialRuntimePrefetchWriter) {
+        initialRuntimePrefetchWriter.close()
+        initialRuntimePrefetchWriter = undefined
+      }
+    } else if (seg[1] === 2) {
+      if (initialRuntimePrefetchWriter) {
+        // '=' sentinel signals bufferAndWriteNavigationResponse to reuse the
+        // main Flight response's static shell prefix at stageByteLengths[0].
+        initialRuntimePrefetchWriter.enqueue(new Uint8Array([0x3d]))
+        initialRuntimePrefetchWriter.close()
+        initialRuntimePrefetchWriter = undefined
+      }
+    } else if (seg[1] === 1) {
+      if (initialRuntimePrefetchWriter) {
+        initialRuntimePrefetchWriter.enqueue(encoder.encode(seg[2]))
+      }
+    } else if (seg[1] === 3) {
+      if (initialRuntimePrefetchWriter) {
+        const binaryString = atob(seg[2])
+        const decodedChunk = new Uint8Array(binaryString.length)
+        for (let j = 0; j < binaryString.length; j++) {
+          decodedChunk[j] = binaryString.charCodeAt(j)
+        }
+        initialRuntimePrefetchWriter.enqueue(decodedChunk)
+      }
     }
   }
 }
@@ -194,6 +246,10 @@ const DOMContentLoaded = function () {
     initialServerDataFlushed = true
     initialServerDataBuffer = undefined
     initialServerDataChunks = null
+  }
+  if (process.env.__NEXT_CACHE_COMPONENTS && initialRuntimePrefetchWriter) {
+    initialRuntimePrefetchWriter.close()
+    initialRuntimePrefetchWriter = undefined
   }
   initialServerDataLoaded = true
 }
@@ -467,13 +523,26 @@ export async function hydrate(
   const initialTimestamp = Date.now()
   const initialRSCPayloadChunks = initialServerDataChunksForHydration
   initialServerDataChunksForHydration = null
+  const initialRouterStateParams: Parameters<
+    typeof createInitialRouterState
+  >[0] = {
+    navigatedAt: initialTimestamp,
+    initialRSCPayload,
+    initialRSCPayloadChunks,
+    location: window.location,
+  }
+  if (
+    process.env.__NEXT_CACHE_COMPONENTS &&
+    !instantTestStaticFetch &&
+    // @ts-expect-error
+    !window.__NEXT_CLIENT_RESUME
+  ) {
+    initialRouterStateParams.initialRuntimePrefetchStream =
+      initialRuntimePrefetchStream
+    initialRuntimePrefetchStream = undefined
+  }
   const actionQueue: AppRouterActionQueue = createMutableActionQueue(
-    createInitialRouterState({
-      navigatedAt: initialTimestamp,
-      initialRSCPayload,
-      initialRSCPayloadChunks,
-      location: window.location,
-    })
+    createInitialRouterState(initialRouterStateParams)
   )
 
   const reactEl = (

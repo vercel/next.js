@@ -106,6 +106,9 @@ export function cookies(): Promise<ReadonlyRequestCookies> {
           return makeUntrackedCookies(workUnitStore.cookies)
         case 'request':
           trackDynamicDataInDynamicRender(workUnitStore)
+          if (workUnitStore.accessedRuntimePrefetchData === false) {
+            workUnitStore.accessedRuntimePrefetchData = true
+          }
 
           let underlyingCookies: ReadonlyRequestCookies
 

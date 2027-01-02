@@ -258,9 +258,21 @@ export async function mergeMetadata(
     cloneResolvedMetadata?: boolean
   }
 ): Promise<ResolvedMetadata> {
+  if (
+    !cloneResolvedMetadata &&
+    metadata == null &&
+    staticFilesMetadata === null
+  ) {
+    return resolvedMetadata
+  }
+
   const newResolvedMetadata = cloneResolvedMetadata
     ? structuredClone(resolvedMetadata)
     : resolvedMetadata
+
+  if (metadata == null && staticFilesMetadata === null) {
+    return newResolvedMetadata
+  }
 
   const metadataBase = normalizeMetadataBase(
     metadata?.metadataBase !== undefined
@@ -477,6 +489,17 @@ export async function mergeMetadata(
 /**
  * Merges the given viewport with the resolved viewport. Returns a new object.
  */
+export function cloneViewport(
+  resolvedViewport: ResolvedViewport
+): ResolvedViewport {
+  return {
+    ...resolvedViewport,
+    themeColor: resolvedViewport.themeColor
+      ? resolvedViewport.themeColor.map((item) => ({ ...item }))
+      : null,
+  }
+}
+
 export function mergeViewport({
   resolvedViewport,
   viewport,
@@ -486,39 +509,41 @@ export function mergeViewport({
   viewport: Viewport | null
   cloneResolvedViewport?: boolean
 }): ResolvedViewport {
-  const newResolvedViewport = cloneResolvedViewport
-    ? structuredClone(resolvedViewport)
+  if (!viewport) {
+    return cloneResolvedViewport
+      ? cloneViewport(resolvedViewport)
+      : resolvedViewport
+  }
+
+  const newResolvedViewport: ResolvedViewport = cloneResolvedViewport
+    ? cloneViewport(resolvedViewport)
     : resolvedViewport
 
-  if (viewport) {
-    for (const key_ in viewport) {
-      const key = key_ as keyof Viewport
+  for (const key_ in viewport) {
+    const key = key_ as keyof Viewport
 
-      switch (key) {
-        case 'themeColor': {
-          newResolvedViewport.themeColor = resolveThemeColor(
-            viewport.themeColor
-          )
-          break
-        }
-        case 'colorScheme':
-          newResolvedViewport.colorScheme = viewport.colorScheme || null
-          break
-        case 'width':
-        case 'height':
-        case 'initialScale':
-        case 'minimumScale':
-        case 'maximumScale':
-        case 'userScalable':
-        case 'viewportFit':
-        case 'interactiveWidget':
-          // always override the target with the source
-          // @ts-ignore viewport properties
-          newResolvedViewport[key] = viewport[key]
-          break
-        default:
-          key satisfies never
+    switch (key) {
+      case 'themeColor': {
+        newResolvedViewport.themeColor = resolveThemeColor(viewport.themeColor)
+        break
       }
+      case 'colorScheme':
+        newResolvedViewport.colorScheme = viewport.colorScheme || null
+        break
+      case 'width':
+      case 'height':
+      case 'initialScale':
+      case 'minimumScale':
+      case 'maximumScale':
+      case 'userScalable':
+      case 'viewportFit':
+      case 'interactiveWidget':
+        // always override the target with the source
+        // @ts-ignore viewport properties
+        newResolvedViewport[key] = viewport[key]
+        break
+      default:
+        key satisfies never
     }
   }
 

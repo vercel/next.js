@@ -39,6 +39,7 @@ import {
   type SelectedMetadata,
   type TitleTemplates,
   type ViewportItems,
+  cloneViewport,
   createSelectedMetadata,
   getDefinedMetadata,
   getDefinedViewport,
@@ -524,7 +525,9 @@ export async function accumulateMetadata(
       // was a resolver
       pendingMetadata = resolversAndResults[resultIndex++] as Result<Metadata>
 
-      resolveParentMetadata(freezeInDev(resolvedMetadata))
+      // Clone before exposing/freezing so neither the mutable accumulator nor
+      // module-exported arrays from static layers alias into userland `parent`.
+      resolveParentMetadata(freezeInDev(structuredClone(resolvedMetadata)))
     }
     // Otherwise the item was either null or a static export
 
@@ -543,6 +546,7 @@ export async function accumulateMetadata(
       titleTemplates,
       buildState,
       leafSegmentStaticIcons,
+      cloneResolvedMetadata: false,
     })
 
     // If the layout is the same layer with page, skip the leaf layout and leaf page
@@ -608,7 +612,7 @@ export async function accumulateViewport(
       // was a resolver
       pendingViewport = resolversAndResults[i++] as Result<Viewport>
 
-      resolveParentViewport(freezeInDev(resolvedViewport))
+      resolveParentViewport(freezeInDev(cloneViewport(resolvedViewport)))
     }
     // Otherwise the item was either null or a static export
 
@@ -619,7 +623,11 @@ export async function accumulateViewport(
       viewport = pendingViewport
     }
 
-    resolvedViewport = mergeViewport({ resolvedViewport, viewport })
+    resolvedViewport = mergeViewport({
+      resolvedViewport,
+      viewport,
+      cloneResolvedViewport: false,
+    })
   }
 
   return resolvedViewport

@@ -100,6 +100,9 @@ export function prefetch(): Promise<void> {
       }
     }
     case 'request': {
+      if (workUnitStore.accessedRuntimePrefetchData === false) {
+        workUnitStore.accessedRuntimePrefetchData = true
+      }
       const { stagedRendering } = workUnitStore
       if (stagedRendering) {
         // We can either recover a static shell or a runtime shell, but not both.
@@ -254,6 +257,9 @@ export function navigation(): Promise<void> {
       }
     }
     case 'request': {
+      if (workUnitStore.accessedRuntimePrefetchData === false) {
+        workUnitStore.accessedRuntimePrefetchData = true
+      }
       const { stagedRendering } = workUnitStore
       if (stagedRendering) {
         // We can either recover a static shell or a runtime shell, but not both.

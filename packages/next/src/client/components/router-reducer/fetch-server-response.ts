@@ -560,8 +560,13 @@ function decodeNavigationResponse<T>(
  * and `isPartial` is determined by whether Cache Components is enabled.
  */
 export async function stripIsPartialByte(
+  stream: ReadableStream<Uint8Array>,
+  allowShellReuse?: boolean
+): Promise<{
   stream: ReadableStream<Uint8Array>
-): Promise<{ stream: ReadableStream<Uint8Array>; isPartial: boolean }> {
+  isPartial: boolean
+  reuseMainShell?: boolean
+}> {
   // When there is no recognized marker byte, the fallback depends on whether
   // Cache Components is enabled. When enabled, dynamic navigation responses
   // don't have a marker but may contain dynamic holes, so they are treated as
@@ -579,6 +584,20 @@ export async function stripIsPartialByte(
   }
 
   const firstByte = value[0]
+  if (
+    process.env.__NEXT_CACHE_COMPONENTS &&
+    allowShellReuse &&
+    firstByte === 0x3d
+  ) {
+    // '=' sentinel from inline `[4, 2]`: the runtime prefetch equals the main
+    // response's static shell prefix (no separate runtime prefetch bytes sent).
+    reader.releaseLock()
+    return {
+      stream: new ReadableStream({ start: (c) => c.close() }),
+      isPartial: true,
+      reuseMainShell: true,
+    }
+  }
   const hasMarker = firstByte === 0x23 || firstByte === 0x7e
   const isPartial = hasMarker ? firstByte === 0x7e : defaultIsPartial
 

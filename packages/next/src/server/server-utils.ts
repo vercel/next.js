@@ -396,9 +396,33 @@ export function getServerUtils({
 
     // Here we deep clone the parsedUrl to avoid mutating the original. We also
     // cast this to a mutable type so we can mutate it within this scope.
-    const rewrittenParsedUrl = structuredClone(
-      parsedUrl
-    ) as NextUrlWithParsedQuery
+    const sourceQuery = parsedUrl.query
+    const clonedQuery: ParsedUrlQuery =
+      sourceQuery != null && Object.getPrototypeOf(sourceQuery) === null
+        ? Object.create(null)
+        : {}
+    if (sourceQuery != null) {
+      for (const key of Object.keys(sourceQuery)) {
+        const value = sourceQuery[key]
+        const clonedValue = Array.isArray(value)
+          ? value.slice()
+          : (value as string | undefined)
+        if (key === '__proto__') {
+          Object.defineProperty(clonedQuery, key, {
+            value: clonedValue,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          })
+        } else {
+          clonedQuery[key] = clonedValue
+        }
+      }
+    }
+    const rewrittenParsedUrl = {
+      ...parsedUrl,
+      query: clonedQuery,
+    } as NextUrlWithParsedQuery
     const rewriteParams: Record<string, string> = {}
     let fsPathname = rewrittenParsedUrl.pathname
 

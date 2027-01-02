@@ -1,6 +1,14 @@
 import type { BinaryStreamOf } from './app-render'
 import type { Readable } from 'node:stream'
 
+// Defined structurally here rather than imported from
+// `react-server-dom-webpack/client` so published `.d.ts` files do not leak an
+// internal module specifier that user applications do not resolve.
+export type FlightTee = {
+  readonly _version: string
+  readonly _rowsByValue?: number
+}
+
 import {
   htmlEscapeAttributeString,
   htmlEscapeJsonString,
@@ -15,9 +23,10 @@ const INLINE_FLIGHT_PAYLOAD_BOOTSTRAP = 0
 const INLINE_FLIGHT_PAYLOAD_DATA = 1
 const INLINE_FLIGHT_PAYLOAD_FORM_STATE = 2
 const INLINE_FLIGHT_PAYLOAD_BINARY = 3
+const INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH = 4
 
 const flightResponses = new WeakMap<
-  Readable | BinaryStreamOf<any>,
+  Readable | BinaryStreamOf<any> | FlightTee,
   Promise<any>
 >()
 const encoder = new TextEncoder()
@@ -27,6 +36,128 @@ const findSourceMapURL =
     ? (require('../lib/source-maps') as typeof import('../lib/source-maps'))
         .findSourceMapURLDEV
     : undefined
+
+function cacheFlightResponse<T>(
+  key: Readable | BinaryStreamOf<any> | FlightTee,
+  newResponse: Promise<T>
+): Promise<T> {
+  // Edge pages are never prerendered so they necessarily cannot have a workUnitStore type
+  // that requires the nextTick behavior. This is why it is safe to access a node only API here
+  if (process.env.NEXT_RUNTIME !== 'edge') {
+    const workUnitStore = workUnitAsyncStorage.getStore()
+
+    if (!workUnitStore) {
+      throw new InvariantError('Expected workUnitAsyncStorage to have a store.')
+    }
+
+    switch (workUnitStore.type) {
+      case 'prerender-client':
+      case 'validation-client':
+        const responseOnNextTick = new Promise<T>((resolve) => {
+          process.nextTick(() => {
+            resolve(newResponse)
+          })
+        })
+        flightResponses.set(key, responseOnNextTick)
+        return responseOnNextTick
+      case 'prerender':
+      case 'prerender-runtime':
+      case 'prerender-legacy':
+      case 'request':
+      case 'cache':
+      case 'private-cache':
+      case 'unstable-cache':
+      case 'build-time-generator':
+        break
+      default:
+        workUnitStore satisfies never
+    }
+  }
+
+  flightResponses.set(key, newResponse)
+
+  return newResponse
+}
+
+/**
+ * Creates an in-process Flight tee so SSR can consume rendered values directly
+ * from the Flight server without parsing the serialized Flight stream.
+ * Returns `undefined` outside experimental Turbopack Node.js builds.
+ */
+export function createFlightTee(
+  nonce: string | undefined,
+  debugEndTime?: number
+): FlightTee | undefined {
+  if (
+    process.env.NEXT_RUNTIME === 'edge' ||
+    !process.env.__NEXT_EXPERIMENTAL_REACT ||
+    !process.env.TURBOPACK
+  ) {
+    return undefined
+  } else {
+    // react-server-dom-webpack/client must not be hoisted for require cache clearing to work correctly
+    const { createTee } =
+      // oxlint-disable-next-line import-js/no-extraneous-dependencies
+      require('react-server-dom-webpack/client') as typeof import('react-server-dom-webpack/client')
+
+    if (typeof createTee !== 'function') {
+      return undefined
+    }
+
+    const { moduleLoading, ssrModuleMapping } = getClientReferenceManifest()
+
+    return createTee(
+      {
+        moduleLoading,
+        moduleMap: ssrModuleMapping,
+        serverModuleMap: null,
+      },
+      {
+        findSourceMapURL,
+        nonce,
+        endTime: debugEndTime,
+      }
+    )
+  }
+}
+
+/**
+ * Reads an in-process Flight tee created by `createFlightTee` inside an SSR
+ * render so hints and module preinits are dispatched to Fizz's ambient context.
+ */
+export function getFlightTeeResponse<T>(flightTee: FlightTee): Promise<T> {
+  const response = flightResponses.get(flightTee)
+
+  if (response) {
+    return response
+  }
+
+  let newResponse: Promise<T>
+  if (
+    process.env.NEXT_RUNTIME === 'edge' ||
+    !process.env.__NEXT_EXPERIMENTAL_REACT ||
+    !process.env.TURBOPACK
+  ) {
+    throw new InvariantError(
+      'getFlightTeeResponse is only supported on experimental Turbopack Node.js builds'
+    )
+  } else {
+    // react-server-dom-webpack/client must not be hoisted for require cache clearing to work correctly
+    const { createFromTee } =
+      // oxlint-disable-next-line import-js/no-extraneous-dependencies
+      require('react-server-dom-webpack/client') as typeof import('react-server-dom-webpack/client')
+
+    if (typeof createFromTee !== 'function') {
+      throw new InvariantError(
+        'createFromTee is not available in the active React Flight client'
+      )
+    }
+
+    newResponse = createFromTee<T>(flightTee)
+  }
+
+  return cacheFlightResponse(flightTee, newResponse)
+}
 
 /**
  * Render Flight stream.
@@ -114,42 +245,7 @@ export function getFlightStream<T>(
     }
   }
 
-  // Edge pages are never prerendered so they necessarily cannot have a workUnitStore type
-  // that requires the nextTick behavior. This is why it is safe to access a node only API here
-  if (process.env.NEXT_RUNTIME !== 'edge') {
-    const workUnitStore = workUnitAsyncStorage.getStore()
-
-    if (!workUnitStore) {
-      throw new InvariantError('Expected workUnitAsyncStorage to have a store.')
-    }
-
-    switch (workUnitStore.type) {
-      case 'prerender-client':
-      case 'validation-client':
-        const responseOnNextTick = new Promise<T>((resolve) => {
-          process.nextTick(() => {
-            resolve(newResponse)
-          })
-        })
-        flightResponses.set(flightStream, responseOnNextTick)
-        return responseOnNextTick
-      case 'prerender':
-      case 'prerender-runtime':
-      case 'prerender-legacy':
-      case 'request':
-      case 'cache':
-      case 'private-cache':
-      case 'unstable-cache':
-      case 'build-time-generator':
-        break
-      default:
-        workUnitStore satisfies never
-    }
-  }
-
-  flightResponses.set(flightStream, newResponse)
-
-  return newResponse
+  return cacheFlightResponse(flightStream, newResponse)
 }
 
 /**
@@ -237,7 +333,7 @@ function writeFlightDataInstruction(
 export const FLIGHT_DATA_ATTRIBUTE = 'data-next-flight'
 
 export type FlightMarkup = {
-  initial: (formState: unknown | null) => string
+  initial: (formState: unknown | null, hasRuntimePrefetch?: boolean) => string
   data: (chunk: string | Uint8Array) => string
 }
 
@@ -277,10 +373,13 @@ export function createFlightMarkup(
       )}"></template>`
 
     return {
-      initial(formState) {
+      initial(formState, hasRuntimePrefetch) {
         let html = template([INLINE_FLIGHT_PAYLOAD_BOOTSTRAP])
         if (formState != null) {
           html += template([INLINE_FLIGHT_PAYLOAD_FORM_STATE, formState])
+        }
+        if (hasRuntimePrefetch) {
+          html += template([INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH])
         }
         return html
       },
@@ -293,7 +392,7 @@ export function createFlightMarkup(
   }
 
   return {
-    initial(formState) {
+    initial(formState, hasRuntimePrefetch) {
       let scriptContents = `(self.__next_f=self.__next_f||[]).push(${htmlEscapeJsonString(
         JSON.stringify([INLINE_FLIGHT_PAYLOAD_BOOTSTRAP])
       )})`
@@ -301,6 +400,12 @@ export function createFlightMarkup(
       if (formState != null) {
         scriptContents += `;self.__next_f.push(${htmlEscapeJsonString(
           JSON.stringify([INLINE_FLIGHT_PAYLOAD_FORM_STATE, formState])
+        )})`
+      }
+
+      if (hasRuntimePrefetch) {
+        scriptContents += `;self.__next_f.push(${htmlEscapeJsonString(
+          JSON.stringify([INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH])
         )})`
       }
 

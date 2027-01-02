@@ -50,6 +50,34 @@ const isEdgeRuntime = process.env.NEXT_RUNTIME === 'edge'
  * of which outer work unit created them. Development staged renders additionally
  * coordinate dynamic fetches with the dynamic render stage.
  */
+function markAccessedRuntimePrefetchData(
+  workUnitStore: WorkUnitStore | undefined
+): void {
+  if (!workUnitStore) {
+    return
+  }
+
+  switch (workUnitStore.type) {
+    case 'request':
+      if (workUnitStore.accessedRuntimePrefetchData === false) {
+        workUnitStore.accessedRuntimePrefetchData = true
+      }
+      break
+    case 'prerender':
+    case 'prerender-client':
+    case 'prerender-runtime':
+    case 'prerender-legacy':
+    case 'validation-client':
+    case 'cache':
+    case 'private-cache':
+    case 'unstable-cache':
+    case 'build-time-generator':
+      break
+    default:
+      workUnitStore satisfies never
+  }
+}
+
 function shouldProcessFetchConfigForWorkUnit(
   workUnitStore: WorkUnitStore | undefined
 ): boolean {
@@ -440,6 +468,7 @@ export function createPatchedFetcher(
         // We should also fallback to the original fetch implementation if we
         // are in draft mode, it does not constitute a static generation.
         if (workStore.isDraftMode) {
+          markAccessedRuntimePrefetchData(workUnitStore)
           return originFetch(input, init)
         }
 
@@ -698,6 +727,9 @@ export function createPatchedFetcher(
             case 'validation-client':
               break
             case 'request':
+              if (workUnitStore.accessedRuntimePrefetchData === false) {
+                workUnitStore.accessedRuntimePrefetchData = true
+              }
               if (
                 process.env.NODE_ENV === 'development' &&
                 workUnitStore.stagedRendering
@@ -872,6 +904,10 @@ export function createPatchedFetcher(
         const isCacheableRevalidate =
           typeof finalRevalidate === 'number' && finalRevalidate > 0
 
+        if (!isCacheableRevalidate) {
+          markAccessedRuntimePrefetchData(workUnitStore)
+        }
+
         let cacheKey: string | undefined
         const { incrementalCache } = workStore
         let isHmrRefresh = false
@@ -921,6 +957,10 @@ export function createPatchedFetcher(
           isStale?: boolean,
           cacheReasonOverride?: string
         ) => {
+          if (!isStale) {
+            markAccessedRuntimePrefetchData(workUnitStore)
+          }
+
           const requestInputFields = [
             'cache',
             'credentials',

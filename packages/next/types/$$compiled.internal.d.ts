@@ -66,6 +66,16 @@ declare module 'react-server-dom-webpack/client' {
     options?: Options
   ): Promise<T>
 
+  export type FlightTee = {
+    readonly _version: string
+    readonly _rowsByValue?: number
+  }
+
+  export type TeeOptions = Omit<
+    Options,
+    'serverConsumerManifest' | 'debugChannel'
+  >
+
   export function createFromNodeStream<T>(
     stream: import('node:stream').Readable,
     serverConsumerManifest: Options['serverConsumerManifest'],
@@ -74,6 +84,16 @@ declare module 'react-server-dom-webpack/client' {
       debugChannel?: import('node:stream').Readable
     }
   ): Promise<T>
+
+  // Exported only by react-server-dom-turbopack/client.node (enabled in experimental builds).
+  export const createTee:
+    | ((
+        serverConsumerManifest: Options['serverConsumerManifest'],
+        options?: TeeOptions
+      ) => FlightTee)
+    | undefined
+
+  export const createFromTee: (<T>(tee: FlightTee) => Promise<T>) | undefined
 
   export function createServerReference(
     id: string,
@@ -245,6 +265,7 @@ declare module 'react-server-dom-webpack/server.node' {
       // This differs from the web API which expects { readable?, writable? }.
       debugChannel?: import('node:stream').Writable
       startTime?: number
+      tee?: import('react-server-dom-webpack/client').FlightTee
     }
   ): {
     pipe<Writable extends NodeJS.WritableStream>(

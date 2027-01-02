@@ -82,44 +82,134 @@ type UseCacheCacheStoreValue =
  */
 export type UseCacheCacheStore = CacheStore<UseCacheCacheStoreValue>
 
+export type ParsedUseCacheEntry = {
+  key: string
+  bytes: Uint8Array
+  tags: ReadonlyArray<string>
+  stale: number
+  timestamp: number
+  expire: number
+  revalidate: number
+  hasExplicitRevalidate: boolean | undefined
+  hasExplicitExpire: boolean | undefined
+  readRootParamNames: ReadonlyArray<string> | undefined
+}
+
+const uint8ArrayFromBase64 = (
+  Uint8Array as Uint8ArrayConstructor & {
+    fromBase64?: (string: string) => Uint8Array<ArrayBuffer>
+  }
+).fromBase64
+
+const NON_STRICT_BASE64_RE = /[^A-Za-z0-9+/]/
+
+function isStrictCanonicalBase64(value: string): boolean {
+  const len = value.length
+  if ((len & 3) !== 0) {
+    return false
+  }
+  if (len === 0) {
+    return true
+  }
+  let bodyEnd = len
+  if (value.charCodeAt(len - 1) === 61) {
+    bodyEnd = len - 1
+    if (value.charCodeAt(len - 2) === 61) {
+      bodyEnd = len - 2
+    }
+  }
+  return !NON_STRICT_BASE64_RE.test(
+    bodyEnd === len ? value : value.slice(0, bodyEnd)
+  )
+}
+
 /**
- * Parses serialized cache entries into a UseCacheCacheStore
- * @param entries - The serialized entries to parse
- * @returns A new UseCacheCacheStore containing the parsed entries
+ * Decodes serialized cache entries into reusable parsed entries backed by
+ * immutable byte buffers.
  */
-export function parseUseCacheCacheStore(
+export function parseUseCacheCacheStoreEntries(
   entries: Iterable<[string, UseCacheCacheStoreSerialized]>
-): UseCacheCacheStore {
-  const store = new Map<string, Promise<CollectedCacheResult>>()
+): { parsedEntries: ParsedUseCacheEntry[]; decodedBytesSize: number } {
+  const parsedEntries: ParsedUseCacheEntry[] = []
+  let decodedBytesSize = 0
 
   for (const [
     key,
     { entry, hasExplicitRevalidate, hasExplicitExpire, readRootParamNames },
   ] of entries) {
-    store.set(
+    // Use native base64 decoding to avoid JS char-by-char string copying on
+    // every PPR resume while preserving strict validation matching `atob()`.
+    // When decoding via Node's `Buffer.from`, copy into an exact-sized
+    // standalone Uint8Array if Node allocated from its shared slab pool so
+    // small cached RDC entries do not pin full pool slabs in the LRU.
+    let bytes: Uint8Array
+    if (uint8ArrayFromBase64 !== undefined) {
+      bytes = uint8ArrayFromBase64(entry.value)
+    } else if (
+      process.env.NEXT_RUNTIME === 'edge' ||
+      !isStrictCanonicalBase64(entry.value)
+    ) {
+      bytes = stringToUint8Array(atob(entry.value))
+    } else {
+      const decoded = Buffer.from(entry.value, 'base64')
+      bytes =
+        decoded.byteOffset === 0 &&
+        decoded.buffer.byteLength === decoded.byteLength
+          ? new Uint8Array(decoded.buffer)
+          : new Uint8Array(decoded)
+    }
+    decodedBytesSize += bytes.byteLength + key.length
+    parsedEntries.push({
       key,
+      bytes,
+      tags: entry.tags,
+      stale: entry.stale,
+      timestamp: entry.timestamp,
+      expire: entry.expire,
+      revalidate: entry.revalidate,
+      hasExplicitRevalidate,
+      hasExplicitExpire,
+      readRootParamNames,
+    })
+  }
+
+  return { parsedEntries, decodedBytesSize }
+}
+
+/**
+ * Instantiates a fresh UseCacheCacheStore with independent ReadableStreams and
+ * mutable metadata copies over parsed entries.
+ */
+export function instantiateUseCacheCacheStore(
+  parsedEntries: ReadonlyArray<ParsedUseCacheEntry>
+): UseCacheCacheStore {
+  const store = new Map<string, Promise<CollectedCacheResult>>()
+
+  for (let i = 0; i < parsedEntries.length; i++) {
+    const item = parsedEntries[i]
+    const bytes = item.bytes
+    store.set(
+      item.key,
       Promise.resolve({
         entry: {
-          // Create a ReadableStream from the Uint8Array
           value: new ReadableStream<Uint8Array>({
             start(controller) {
-              // Enqueue the Uint8Array to the stream
-              controller.enqueue(stringToUint8Array(atob(entry.value)))
-
-              // Close the stream
+              // Copy per instantiation so Flight binary decoders that expose
+              // views into stream chunks cannot mutate bytes cached in the LRU.
+              controller.enqueue(new Uint8Array(bytes))
               controller.close()
             },
           }),
-          tags: entry.tags,
-          stale: entry.stale,
-          timestamp: entry.timestamp,
-          expire: entry.expire,
-          revalidate: entry.revalidate,
+          tags: item.tags.slice(),
+          stale: item.stale,
+          timestamp: item.timestamp,
+          expire: item.expire,
+          revalidate: item.revalidate,
         },
-        hasExplicitRevalidate,
-        hasExplicitExpire,
-        readRootParamNames: readRootParamNames
-          ? new Set(readRootParamNames)
+        hasExplicitRevalidate: item.hasExplicitRevalidate,
+        hasExplicitExpire: item.hasExplicitExpire,
+        readRootParamNames: item.readRootParamNames
+          ? new Set(item.readRootParamNames)
           : undefined,
         // Serialized RDC entries are non-dynamic by construction (the
         // serializer drops dynamic entries), so this is never produced from the
@@ -131,6 +221,19 @@ export function parseUseCacheCacheStore(
   }
 
   return store
+}
+
+/**
+ * Parses serialized cache entries into a UseCacheCacheStore
+ * @param entries - The serialized entries to parse
+ * @returns A new UseCacheCacheStore containing the parsed entries
+ */
+export function parseUseCacheCacheStore(
+  entries: Iterable<[string, UseCacheCacheStoreSerialized]>
+): UseCacheCacheStore {
+  return instantiateUseCacheCacheStore(
+    parseUseCacheCacheStoreEntries(entries).parsedEntries
+  )
 }
 
 /**
@@ -174,13 +277,21 @@ export async function serializeUseCacheCacheStore(
             const [left, right] = entry.value.tee()
             entry.value = right
 
-            let binaryString: string = ''
-
             // We want to encode the value as a string, but we aren't sure if the
-            // value is a a stream of UTF-8 bytes or not, so let's just encode it
-            // as a string using base64.
-            for await (const chunk of left) {
-              binaryString += arrayBufferToString(chunk)
+            // value is a stream of UTF-8 bytes or not, so encode it as base64.
+            let encodedValue: string
+            if (process.env.NEXT_RUNTIME === 'edge') {
+              let binaryString: string = ''
+              for await (const chunk of left) {
+                binaryString += arrayBufferToString(chunk)
+              }
+              encodedValue = btoa(binaryString)
+            } else {
+              const chunks: Array<Uint8Array> = []
+              for await (const chunk of left) {
+                chunks.push(chunk)
+              }
+              encodedValue = Buffer.concat(chunks).toString('base64')
             }
 
             return [
@@ -188,7 +299,7 @@ export async function serializeUseCacheCacheStore(
               {
                 entry: {
                   // Encode the value as a base64 string.
-                  value: btoa(binaryString),
+                  value: encodedValue,
                   tags: entry.tags,
                   stale: entry.stale,
                   timestamp: entry.timestamp,

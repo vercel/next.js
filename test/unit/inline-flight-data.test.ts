@@ -3,10 +3,12 @@ import { PassThrough, Readable } from 'node:stream'
 import { runInNewContext } from 'node:vm'
 import { load } from 'cheerio'
 import {
+  chainStreams,
   continueDynamicHTMLResumeNode,
   continueFizzStream,
   createNodeInlinedDataStream,
 } from 'next/dist/server/app-render/stream-ops.node'
+import { ReactServerResult } from 'next/dist/server/app-render/app-render-prerender-utils'
 import {
   htmlEscapeAttributeString,
   htmlEscapeJsonString,
@@ -170,6 +172,274 @@ describe('Node inline Flight data', () => {
         expect(
           decodePayloads(Buffer.concat(output), externalBrowserRuntime)
         ).toEqual([[0], [3, '8J8='], [3, 'mIA=']])
+      })
+
+      it('inlines runtime prefetch stream chunks and close marker separately from main Flight data', async () => {
+        const source = new PassThrough({ objectMode: true })
+        source.write('main-flight-chunk')
+        source.end()
+
+        const runtimeChunks = [
+          Buffer.from('~0:["hello","</script><template>&"]'),
+          new Uint8Array([0xff, 0x00, 0xfe, 0x80]),
+          Buffer.from('trailing-utf8-😀'),
+        ]
+        const runtimePrefetchStream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const chunk of runtimeChunks) {
+              controller.enqueue(chunk)
+            }
+            controller.close()
+          },
+        })
+
+        const html = await collect(
+          createNodeInlinedDataStream(
+            source,
+            'a"é',
+            null,
+            externalBrowserRuntime,
+            runtimePrefetchStream
+          ) as Readable
+        )
+
+        const payloads = decodePayloads(html, externalBrowserRuntime) as Array<
+          [number, ...any[]]
+        >
+        expect(payloads[0]).toEqual([0])
+        expect(payloads[1]).toEqual([4])
+        expect(payloads[2]).toEqual([1, 'main-flight-chunk'])
+        expect(payloads[payloads.length - 1]).toEqual([4, 0])
+
+        const runtimePayloads = payloads.slice(3, -1)
+        const received = Buffer.concat(
+          runtimePayloads.map(([, kind, value]) =>
+            Buffer.from(value, kind === 1 ? 'utf8' : 'base64')
+          )
+        )
+        expect(received).toEqual(Buffer.concat(runtimeChunks))
+      })
+
+      it('closes runtime prefetch stream gracefully if the runtime prefetch errors', async () => {
+        const source = new PassThrough({ objectMode: true })
+        source.write('main-flight-chunk')
+        source.end()
+
+        const runtimePrefetchStream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(Buffer.from('~partial'))
+            controller.error(new Error('runtime prefetch failed'))
+          },
+        })
+
+        const html = await collect(
+          createNodeInlinedDataStream(
+            source,
+            undefined,
+            null,
+            externalBrowserRuntime,
+            runtimePrefetchStream
+          ) as Readable
+        )
+
+        const payloads = decodePayloads(html, externalBrowserRuntime) as Array<
+          [number, ...any[]]
+        >
+        expect(payloads[0]).toEqual([0])
+        expect(payloads[1]).toEqual([4])
+        expect(payloads[2]).toEqual([1, 'main-flight-chunk'])
+        expect(payloads[payloads.length - 1]).toEqual([4, 0])
+      })
+
+      it('coalesces Promise<Uint8Array[]> runtime prefetch chunks into one payload and supports shell reuse', async () => {
+        const source1 = new PassThrough({ objectMode: true })
+        source1.write('main-1')
+        source1.end()
+
+        const html1 = await collect(
+          createNodeInlinedDataStream(
+            source1,
+            undefined,
+            null,
+            externalBrowserRuntime,
+            Promise.resolve([
+              Buffer.from('~0:["part1",'),
+              Buffer.from('"part2"]'),
+            ])
+          ) as Readable
+        )
+        const payloads1 = decodePayloads(
+          html1,
+          externalBrowserRuntime
+        ) as Array<[number, ...any[]]>
+        expect(payloads1).toEqual([
+          [0],
+          [4],
+          [1, 'main-1'],
+          [4, 1, '~0:["part1","part2"]'],
+          [4, 0],
+        ])
+
+        const source2 = new PassThrough({ objectMode: true })
+        source2.write('main-2')
+        source2.end()
+
+        const html2 = await collect(
+          createNodeInlinedDataStream(
+            source2,
+            undefined,
+            null,
+            externalBrowserRuntime,
+            Promise.resolve('shell' as const)
+          ) as Readable
+        )
+        const payloads2 = decodePayloads(
+          html2,
+          externalBrowserRuntime
+        ) as Array<[number, ...any[]]>
+        expect(payloads2).toEqual([[0], [4], [1, 'main-2'], [4, 2]])
+      })
+
+      it('isolates binary chunks when coalescing mixed UTF-8 and binary Promise<Uint8Array[]> runtime prefetch chunks', async () => {
+        const source = new PassThrough({ objectMode: true })
+        source.write('main-mixed')
+        source.end()
+
+        const binary = new Uint8Array([0xff, 0x00, 0xfe, 0x80])
+        const html = await collect(
+          createNodeInlinedDataStream(
+            source,
+            undefined,
+            null,
+            externalBrowserRuntime,
+            Promise.resolve([
+              Buffer.from('~0:["prefix",'),
+              Buffer.from('"utf8-run"]\n'),
+              binary,
+              Buffer.from('1:["suffix"]\n'),
+            ])
+          ) as Readable
+        )
+
+        const payloads = decodePayloads(html, externalBrowserRuntime) as Array<
+          [number, ...any[]]
+        >
+        expect(payloads).toEqual([
+          [0],
+          [4],
+          [1, 'main-mixed'],
+          [4, 1, '~0:["prefix","utf8-run"]\n'],
+          [4, 3, Buffer.from(binary).toString('base64')],
+          [4, 1, '1:["suffix"]\n'],
+          [4, 0],
+        ])
+      })
+
+      it('cancels deferred runtime prefetch if the output stream is destroyed early', async () => {
+        const source = new PassThrough({ objectMode: true })
+        let cancelled = false
+        let resolvePrefetch!: (value: null) => void
+        const prefetchPromise = new Promise<null>((resolve) => {
+          resolvePrefetch = resolve
+        })
+
+        const out = createNodeInlinedDataStream(
+          source,
+          undefined,
+          null,
+          externalBrowserRuntime,
+          {
+            promise: prefetchPromise,
+            cancel: () => {
+              cancelled = true
+              resolvePrefetch(null)
+            },
+          }
+        ) as Readable
+
+        source.write('partial')
+        out.destroy()
+        source.end()
+
+        await new Promise((resolve) => setImmediate(resolve))
+        expect(cancelled).toBe(true)
+      })
+
+      it('does not trigger unhandledRejection when a Promise runtime prefetch rejects before main Flight EOF', async () => {
+        const source = new PassThrough({ objectMode: true })
+        const unhandled: unknown[] = []
+        const onUnhandled = (reason: unknown) => {
+          unhandled.push(reason)
+        }
+        process.on('unhandledRejection', onUnhandled)
+
+        try {
+          const out = createNodeInlinedDataStream(
+            source,
+            undefined,
+            null,
+            externalBrowserRuntime,
+            Promise.reject(new Error('early runtime prefetch rejection'))
+          ) as Readable
+
+          // Keep main stream open across a timer turn so any unhandled
+          // rejection would surface before main EOF.
+          source.write('main-before-eof')
+          await new Promise((resolve) => setTimeout(resolve, 10))
+          source.end()
+
+          const html = await collect(out)
+          const payloads = decodePayloads(
+            html,
+            externalBrowserRuntime
+          ) as Array<[number, ...any[]]>
+          expect(unhandled).toEqual([])
+          expect(payloads[0]).toEqual([0])
+          expect(payloads[1]).toEqual([4])
+          expect(payloads).toContainEqual([1, 'main-before-eof'])
+          expect(payloads).toContainEqual([4, 0])
+        } finally {
+          process.removeListener('unhandledRejection', onUnhandled)
+        }
+      })
+
+      it('flushes resolved runtime prefetch while the main Flight stream is still open', async () => {
+        const source = new PassThrough({ objectMode: true })
+        const out = createNodeInlinedDataStream(
+          source,
+          undefined,
+          null,
+          externalBrowserRuntime,
+          Promise.resolve([Buffer.from('~0:["prefetch-early"]')])
+        ) as Readable
+
+        const receivedChunks: Buffer[] = []
+        out.on('data', (chunk: Buffer) => {
+          receivedChunks.push(chunk)
+        })
+
+        source.write('main-shell')
+        // Wait for the runtime prefetch to flush while `source` remains open.
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        const earlyPayloads = decodePayloads(
+          Buffer.concat(receivedChunks),
+          externalBrowserRuntime
+        ) as Array<[number, ...any[]]>
+        expect(earlyPayloads).toContainEqual([4, 1, '~0:["prefetch-early"]'])
+        expect(earlyPayloads).toContainEqual([4, 0])
+
+        source.write('main-late-dynamic')
+        source.end()
+        await new Promise<void>((resolve, reject) => {
+          out.once('end', resolve)
+          out.once('error', reject)
+        })
+
+        const finalPayloads = decodePayloads(
+          Buffer.concat(receivedChunks),
+          externalBrowserRuntime
+        ) as Array<[number, ...any[]]>
+        expect(finalPayloads).toContainEqual([1, 'main-late-dynamic'])
       })
     }
   )
@@ -546,5 +816,177 @@ describe('Node HTML streaming pipelines', () => {
     })
 
     await expect(collect(out)).rejects.toThrow(/Premature close/)
+  })
+
+  it('propagates early-disconnect cancellation of inline runtime prefetch through chainStreams, continueFizzStream, and continueDynamicHTMLResumeNode', async () => {
+    const makeTrackedInlinedStream = () => {
+      let cancelled = false
+      const flightSource = new PassThrough({ objectMode: true })
+      const inlined = createNodeInlinedDataStream(
+        flightSource,
+        undefined,
+        null,
+        false,
+        {
+          promise: new Promise<null>(() => {}),
+          cancel: () => {
+            cancelled = true
+          },
+        }
+      ) as Readable
+      return {
+        flightSource,
+        inlined,
+        isCancelled: () => cancelled,
+      }
+    }
+
+    // 1. chainStreams (including when destroyed before the second stream starts piping).
+    {
+      const bootstrap = new PassThrough()
+      const { flightSource, inlined, isCancelled } = makeTrackedInlinedStream()
+      const chained = chainStreams(bootstrap, inlined) as Readable
+      chained.destroy()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(isCancelled()).toBe(true)
+      bootstrap.destroy()
+      flightSource.destroy()
+    }
+
+    // 2. continueFizzStream fused path (validateRootLayout: false).
+    {
+      const renderStream = new PassThrough()
+      const { flightSource, inlined, isCancelled } = makeTrackedInlinedStream()
+      const wrapped = chainStreams(
+        Readable.from([Buffer.from('<script>/*boot*/</script>')]),
+        inlined
+      )
+      const out = await continueFizzStream(renderStream, {
+        inlinedDataStream: wrapped,
+        waitForAllReady: false,
+        deploymentId: undefined,
+        getServerInsertedHTML: async () => '',
+        getServerInsertedMetadata: async () => '',
+        validateRootLayout: false,
+      })
+      out.destroy()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(isCancelled()).toBe(true)
+      renderStream.destroy()
+      flightSource.destroy()
+    }
+
+    // 3. continueFizzStream fallback path (validateRootLayout: true).
+    {
+      const renderStream = new PassThrough()
+      const { flightSource, inlined, isCancelled } = makeTrackedInlinedStream()
+      const out = await continueFizzStream(renderStream, {
+        inlinedDataStream: inlined,
+        waitForAllReady: false,
+        deploymentId: undefined,
+        getServerInsertedHTML: async () => '',
+        getServerInsertedMetadata: async () => '',
+        validateRootLayout: true,
+      })
+      out.destroy()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(isCancelled()).toBe(true)
+      renderStream.destroy()
+      flightSource.destroy()
+    }
+
+    // 4. continueDynamicHTMLResumeNode (both delayDataUntilFirstHtmlChunk modes).
+    for (const delayDataUntilFirstHtmlChunk of [true, false]) {
+      const renderStream = new PassThrough()
+      const { flightSource, inlined, isCancelled } = makeTrackedInlinedStream()
+      const wrapped = chainStreams(
+        Readable.from([Buffer.from('<script>/*boot*/</script>')]),
+        inlined
+      )
+      const out = (await continueDynamicHTMLResumeNode(renderStream, {
+        delayDataUntilFirstHtmlChunk,
+        inlinedDataStream: wrapped,
+        deploymentId: undefined,
+        getServerInsertedHTML: async () => '',
+        getServerInsertedMetadata: async () => '',
+      })) as Readable
+      out.destroy()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(isCancelled()).toBe(true)
+      renderStream.destroy()
+      flightSource.destroy()
+    }
+  })
+
+  it('destroys the Flight input stream and releases ReplayableNodeStream subscribers when inline output is cancelled', async () => {
+    // 1. Direct cancellation on createNodeInlinedDataStream without runtimePrefetch.
+    {
+      const flightOrigin = new PassThrough()
+      const reactServerResult = new ReactServerResult(flightOrigin)
+      const consumed = reactServerResult.consume() as Readable
+      const inlined = createNodeInlinedDataStream(
+        consumed,
+        undefined,
+        null,
+        false
+      ) as Readable
+
+      flightOrigin.write(Buffer.alloc(1024, 0x61))
+      await new Promise((resolve) => setImmediate(resolve))
+
+      inlined.destroy()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(consumed.destroyed).toBe(true)
+
+      // Subsequent chunks pushed by the Flight producer must not be retained
+      // in the cancelled replay subscriber.
+      for (let i = 0; i < 20; i++) {
+        flightOrigin.write(Buffer.alloc(64 * 1024, 0x62))
+      }
+      flightOrigin.end()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(consumed.readableLength).toBe(0)
+    }
+
+    // 2. Cancellation propagated through continueFizzStream + chainStreams.
+    {
+      const flightOrigin = new PassThrough()
+      const reactServerResult = new ReactServerResult(flightOrigin)
+      const consumed = reactServerResult.consume() as Readable
+      const inlined = createNodeInlinedDataStream(
+        consumed,
+        undefined,
+        null,
+        false
+      ) as Readable
+      const wrapped = chainStreams(
+        Readable.from([Buffer.from('<script>/*boot*/</script>')]),
+        inlined
+      )
+      const renderStream = new PassThrough()
+      const out = await continueFizzStream(renderStream, {
+        inlinedDataStream: wrapped,
+        waitForAllReady: false,
+        deploymentId: undefined,
+        getServerInsertedHTML: async () => '',
+        getServerInsertedMetadata: async () => '',
+        validateRootLayout: false,
+      })
+
+      flightOrigin.write(Buffer.alloc(1024, 0x61))
+      await new Promise((resolve) => setImmediate(resolve))
+
+      out.destroy()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(consumed.destroyed).toBe(true)
+
+      for (let i = 0; i < 20; i++) {
+        flightOrigin.write(Buffer.alloc(64 * 1024, 0x62))
+      }
+      flightOrigin.end()
+      renderStream.destroy()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(consumed.readableLength).toBe(0)
+    }
   })
 })

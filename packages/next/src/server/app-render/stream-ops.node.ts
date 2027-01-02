@@ -241,8 +241,9 @@ function createFlightDataInjectionTransform(
     if (delayDataUntilFirstHtmlChunk && typeof dataStream.on === 'function') {
       // Buffer the inlined data stream until we've left the current Task so
       // it's inserted after flushing the shell.
-      return atLeastOneTask().then(() =>
-        drainNodeReadable(
+      return atLeastOneTask().then(() => {
+        if (target.destroyed) return
+        return drainNodeReadable(
           dataStream,
           target,
           (stream, chunk) => {
@@ -252,19 +253,22 @@ function createFlightDataInjectionTransform(
             donePulling = true
           }
         )
-      )
+      })
     }
 
     return (async () => {
       if (delayDataUntilFirstHtmlChunk) {
         await atLeastOneTask()
       }
+      if (target.destroyed) {
+        return
+      }
 
       try {
         const iterator = dataStream[Symbol.asyncIterator]()
         while (true) {
           const { done, value } = await iterator.next()
-          if (done) {
+          if (done || target.destroyed) {
             donePulling = true
             return
           }
@@ -274,10 +278,15 @@ function createFlightDataInjectionTransform(
           if (!delayDataUntilFirstHtmlChunk && !htmlStreamFinished) {
             await atLeastOneTask()
           }
+          if (target.destroyed) {
+            return
+          }
           target.push(value)
         }
       } catch (err) {
-        target.destroy(err as Error)
+        if (!target.destroyed) {
+          target.destroy(err as Error)
+        }
       }
     })()
   }
@@ -301,6 +310,16 @@ function createFlightDataInjectionTransform(
         (err) => callback(err as Error)
       )
     },
+  })
+
+  nodeTransform.once('close', () => {
+    if (
+      !nodeTransform.writableEnded &&
+      !dataStream.destroyed &&
+      !dataStream.readableEnded
+    ) {
+      dataStream.destroy()
+    }
   })
 
   if (!delayDataUntilFirstHtmlChunk) {
@@ -956,8 +975,9 @@ export async function continueFizzStream(
       if (mergePromise || !flightSource || stream.destroyed) {
         return mergePromise
       }
-      mergePromise = atLeastOneTask().then(() =>
-        typeof flightSource.on === 'function'
+      mergePromise = atLeastOneTask().then(() => {
+        if (stream.destroyed) return
+        return typeof flightSource.on === 'function'
           ? drainNodeReadable(
               flightSource,
               stream,
@@ -971,17 +991,19 @@ export async function continueFizzStream(
                 const iterator = flightSource[Symbol.asyncIterator]()
                 while (true) {
                   const { done, value } = await iterator.next()
-                  if (done) {
+                  if (done || stream.destroyed) {
                     flightEnded = true
                     return
                   }
                   pushDeferredBodyClose(stream, value)
                 }
               } catch (err) {
-                stream.destroy(err as Error)
+                if (!stream.destroyed) {
+                  stream.destroy(err as Error)
+                }
               }
             })()
-      )
+      })
       return mergePromise
     }
 
@@ -1149,6 +1171,20 @@ export async function continueFizzStream(
     const headInsertion = createHeadInsertionTransform(getServerInsertedHTML)
     fused.on('error', (err) => headInsertion.destroy(err))
     fused.pipe(headInsertion)
+    headInsertion.once('close', () => {
+      if (!headInsertion.writableEnded) {
+        if (!fused.destroyed) {
+          fused.destroy()
+        }
+        if (
+          flightSource &&
+          !flightSource.destroyed &&
+          !flightSource.readableEnded
+        ) {
+          flightSource.destroy()
+        }
+      }
+    })
     return headInsertion
   }
 
@@ -1178,8 +1214,9 @@ export async function continueFizzStream(
   }
 
   // Flight data injection – interleaves RSC data chunks with the HTML stream
+  let flightInjection: Transform | null = null
   if (inlinedDataStream) {
-    const flightInjection = createFlightDataInjectionTransform(
+    flightInjection = createFlightDataInjectionTransform(
       webToReadable(inlinedDataStream),
       true
     )
@@ -1202,6 +1239,15 @@ export async function continueFizzStream(
   const headInsertion = createHeadInsertionTransform(getServerInsertedHTML)
   source.pipe(headInsertion)
   source = headInsertion
+
+  if (flightInjection) {
+    const injection = flightInjection
+    headInsertion.once('close', () => {
+      if (!headInsertion.writableEnded && !injection.destroyed) {
+        injection.destroy()
+      }
+    })
+  }
 
   return source
 }
@@ -1371,32 +1417,46 @@ export async function continueDynamicHTMLResumeNode(
       return mergePromise
     }
     if (delayDataUntilFirstHtmlChunk && typeof flightSource.on === 'function') {
-      mergePromise = atLeastOneTask().then(() =>
-        drainNodeReadable(flightSource, stream, pushDeferredBodyClose, () => {
-          flightEnded = true
-        })
-      )
+      mergePromise = atLeastOneTask().then(() => {
+        if (stream.destroyed) return
+        return drainNodeReadable(
+          flightSource,
+          stream,
+          pushDeferredBodyClose,
+          () => {
+            flightEnded = true
+          }
+        )
+      })
       return mergePromise
     }
     mergePromise = (async () => {
       if (delayDataUntilFirstHtmlChunk) {
         await atLeastOneTask()
       }
+      if (stream.destroyed) {
+        return
+      }
       try {
         const iterator = flightSource[Symbol.asyncIterator]()
         while (true) {
           const { done, value } = await iterator.next()
-          if (done) {
+          if (done || stream.destroyed) {
             flightEnded = true
             return
           }
           if (!delayDataUntilFirstHtmlChunk && !htmlStreamFinished) {
             await atLeastOneTask()
           }
+          if (stream.destroyed) {
+            return
+          }
           pushDeferredBodyClose(stream, value)
         }
       } catch (err) {
-        stream.destroy(err as Error)
+        if (!stream.destroyed) {
+          stream.destroy(err as Error)
+        }
       }
     })()
     return mergePromise
@@ -1499,6 +1559,15 @@ export async function continueDynamicHTMLResumeNode(
   if (!delayDataUntilFirstHtmlChunk) {
     startFlightMerge(stage3)
   }
+  stage3.once('close', () => {
+    if (
+      !stage3.writableEnded &&
+      !flightSource.destroyed &&
+      !flightSource.readableEnded
+    ) {
+      flightSource.destroy()
+    }
+  })
   headInsertion.on('error', (err) => stage3.destroy(err))
   headInsertion.pipe(stage3)
   return stage3
@@ -1537,17 +1606,47 @@ export function chainStreams(...streams: AnyStream[]): AnyStream {
 
   const out = new PassThrough()
   let i = 0
+  let current: Readable | null = null
 
   function pipeNext() {
+    if (out.destroyed) {
+      return
+    }
     if (i >= streams.length) {
+      current = null
       out.end()
       return
     }
-    const current = webToReadable(streams[i++])
-    current.pipe(out, { end: false })
-    current.on('end', pipeNext)
-    current.on('error', (err) => out.destroy(err))
+    const next = webToReadable(streams[i++])
+    current = next
+    next.pipe(out, { end: false })
+    next.once('end', pipeNext)
+    next.once('error', (err) => out.destroy(err))
   }
+
+  out.once('close', () => {
+    if (out.writableEnded) {
+      return
+    }
+    if (current) {
+      current.removeListener('end', pipeNext)
+      current.unpipe(out)
+      if (!current.destroyed && !current.readableEnded) {
+        current.destroy()
+      }
+      current = null
+    }
+    while (i < streams.length) {
+      const remaining = streams[i++]
+      if (remaining instanceof Readable) {
+        if (!remaining.destroyed && !remaining.readableEnded) {
+          remaining.destroy()
+        }
+      } else {
+        void remaining.cancel().catch(() => {})
+      }
+    }
+  })
 
   pipeNext()
   return out
@@ -1577,26 +1676,38 @@ export function createWebInlinedDataStream(
   return webToReadable(webResult)
 }
 
+export type InlineRuntimePrefetchResult = Array<Uint8Array> | 'shell' | null
+
+export type InlineRuntimePrefetch =
+  | ReadableStream<Uint8Array>
+  | Promise<InlineRuntimePrefetchResult>
+  | {
+      promise: Promise<InlineRuntimePrefetchResult>
+      cancel: () => void
+    }
+
 export function createNodeInlinedDataStream(
   source: AnyStream,
   nonce: string | undefined,
   formState: unknown | null,
-  externalBrowserRuntime: boolean = false
+  externalBrowserRuntime: boolean = false,
+  runtimePrefetch?: InlineRuntimePrefetch
 ): AnyStream {
   const markup = createFlightMarkup(nonce, externalBrowserRuntime)
 
   const dataStream = webToReadable(source)
   const pt = new PassThrough()
 
-  pt.push(Buffer.from(markup.initial(formState)))
+  pt.push(Buffer.from(markup.initial(formState, runtimePrefetch !== undefined)))
 
-  pullFlightData(dataStream, pt, nonce, externalBrowserRuntime)
+  pullFlightData(dataStream, pt, nonce, externalBrowserRuntime, runtimePrefetch)
 
   return pt
 }
 
 const INLINE_FLIGHT_PAYLOAD_DATA = 1
 const INLINE_FLIGHT_PAYLOAD_BINARY = 3
+const INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH = 4
 const INLINE_FLIGHT_DATA_SCRIPT_END = Buffer.from('"])</script>')
 const INLINE_FLIGHT_DATA_TEMPLATE_END = Buffer.from('&quot;]"></template>')
 
@@ -2169,7 +2280,8 @@ async function pullFlightData(
   dataStream: Readable,
   output: PassThrough,
   nonce: string | undefined,
-  externalBrowserRuntime: boolean
+  externalBrowserRuntime: boolean,
+  runtimePrefetch?: InlineRuntimePrefetch
 ): Promise<void> {
   const start = externalBrowserRuntime
     ? `<template ${FLIGHT_DATA_ATTRIBUTE}="[`
@@ -2182,14 +2294,21 @@ async function pullFlightData(
   let binaryStart: Buffer | undefined
 
   function waitForReadableOrEnd(): Promise<void> {
-    if (dataStream.readableLength > 0 || dataStream.readableEnded) {
+    if (
+      output.destroyed ||
+      dataStream.destroyed ||
+      dataStream.readableLength > 0 ||
+      dataStream.readableEnded
+    ) {
       return Promise.resolve()
     }
     return new Promise<void>((resolve, reject) => {
       function cleanup() {
         dataStream.removeListener('readable', onDone)
         dataStream.removeListener('end', onDone)
+        dataStream.removeListener('close', onDone)
         dataStream.removeListener('error', onError)
+        output.removeListener('close', onDone)
       }
       function onDone() {
         cleanup()
@@ -2201,12 +2320,76 @@ async function pullFlightData(
       }
       dataStream.on('readable', onDone)
       dataStream.on('end', onDone)
+      dataStream.on('close', onDone)
       dataStream.on('error', onError)
+      output.once('close', onDone)
     })
   }
 
+  // Normalize Promise-based runtimePrefetch immediately so an early rejection
+  // while `dataStream` is still open never triggers an unhandledRejection.
+  let normalizedRuntimePrefetch: InlineRuntimePrefetch | undefined =
+    runtimePrefetch
+  let cancelDeferredRuntimePrefetch: (() => void) | undefined
+  if (
+    runtimePrefetch !== undefined &&
+    !(runtimePrefetch instanceof ReadableStream)
+  ) {
+    if (runtimePrefetch instanceof Promise) {
+      normalizedRuntimePrefetch = runtimePrefetch.catch(() => null)
+    } else {
+      cancelDeferredRuntimePrefetch = runtimePrefetch.cancel
+      normalizedRuntimePrefetch = {
+        promise: runtimePrefetch.promise.catch(() => null),
+        cancel: runtimePrefetch.cancel,
+      }
+    }
+  }
+
+  let runtimePrefetchTask: Promise<void> | undefined
+  const ensureRuntimePrefetchStarted = () => {
+    if (
+      normalizedRuntimePrefetch !== undefined &&
+      runtimePrefetchTask === undefined
+    ) {
+      runtimePrefetchTask = pullRuntimePrefetchData(
+        normalizedRuntimePrefetch,
+        output,
+        start,
+        quote,
+        end,
+        externalBrowserRuntime
+      )
+    }
+  }
+
+  const cancelRuntimePrefetchIfNeeded = () => {
+    if (cancelDeferredRuntimePrefetch) {
+      cancelDeferredRuntimePrefetch()
+    } else if (
+      normalizedRuntimePrefetch instanceof ReadableStream &&
+      runtimePrefetchTask === undefined
+    ) {
+      void normalizedRuntimePrefetch.cancel().catch(() => {})
+    }
+  }
+
+  const destroyDataStreamIfNeeded = () => {
+    if (!dataStream.destroyed && !dataStream.readableEnded) {
+      dataStream.destroy()
+    }
+  }
+
+  const onOutputClose = () => {
+    if (!output.writableEnded) {
+      destroyDataStreamIfNeeded()
+      cancelRuntimePrefetchIfNeeded()
+    }
+  }
+  output.once('close', onOutputClose)
+
   try {
-    while (true) {
+    while (!output.destroyed) {
       const first: string | Uint8Array | null = dataStream.read()
       if (first !== null) {
         if (
@@ -2331,14 +2514,255 @@ async function pullFlightData(
       }
 
       if (dataStream.readableEnded) {
-        output.end()
-        return
+        break
+      }
+      if (dataStream.errored) {
+        throw dataStream.errored
+      }
+      if (dataStream.destroyed) {
+        if (!output.destroyed) {
+          const err: NodeJS.ErrnoException = new Error('Premature close')
+          err.code = 'ERR_STREAM_PREMATURE_CLOSE'
+          throw err
+        }
+        break
       }
 
+      // Main stream is idle waiting for async chunks: start pumping runtime
+      // prefetch concurrently so it can flush without waiting for main EOF.
+      ensureRuntimePrefetchStarted()
       await waitForReadableOrEnd()
     }
+
+    if (output.destroyed) {
+      if (!output.writableEnded) {
+        destroyDataStreamIfNeeded()
+        cancelRuntimePrefetchIfNeeded()
+      }
+    } else {
+      ensureRuntimePrefetchStarted()
+      if (runtimePrefetchTask !== undefined) {
+        await runtimePrefetchTask
+      }
+      if (!output.destroyed) {
+        output.end()
+      } else if (!output.writableEnded) {
+        destroyDataStreamIfNeeded()
+        cancelRuntimePrefetchIfNeeded()
+      }
+    }
   } catch (err) {
+    destroyDataStreamIfNeeded()
+    cancelRuntimePrefetchIfNeeded()
     output.destroy(err as Error)
+  } finally {
+    output.removeListener('close', onOutputClose)
+  }
+}
+
+function pushInlineRuntimePrefetchBytes(
+  bytes: Buffer,
+  output: PassThrough,
+  start: string,
+  quote: string,
+  end: Buffer,
+  externalBrowserRuntime: boolean,
+  starts: { text?: Buffer; binary?: Buffer }
+): void {
+  if (bytes.byteLength === 0) {
+    return
+  }
+  if (isUtf8(bytes)) {
+    let fragment = htmlEscapeJsonString(
+      JSON.stringify(bytes.toString('utf8')).slice(1, -1)
+    )
+    if (externalBrowserRuntime) {
+      fragment = htmlEscapeAttributeString(fragment)
+    }
+    starts.text ??= Buffer.from(
+      `${start}${INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH},${INLINE_FLIGHT_PAYLOAD_DATA},${quote}`
+    )
+    output.push(encodeInlineFlightData([fragment], starts.text, end))
+  } else {
+    const base64 = bytes.toString('base64')
+    starts.binary ??= Buffer.from(
+      `${start}${INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH},${INLINE_FLIGHT_PAYLOAD_BINARY},${quote}`
+    )
+    output.push(encodeInlineFlightData([base64], starts.binary, end))
+  }
+}
+
+async function pullRuntimePrefetchData(
+  runtimePrefetch: InlineRuntimePrefetch,
+  output: PassThrough,
+  start: string,
+  quote: string,
+  end: Buffer,
+  externalBrowserRuntime: boolean
+): Promise<void> {
+  const closeSuffix = externalBrowserRuntime ? ']"></template>' : '])</script>'
+
+  if (!(runtimePrefetch instanceof ReadableStream)) {
+    const runtimePrefetchPromise =
+      runtimePrefetch instanceof Promise
+        ? runtimePrefetch
+        : runtimePrefetch.promise
+    if (output.destroyed) {
+      return
+    }
+    let result: InlineRuntimePrefetchResult = null
+    try {
+      result = await runtimePrefetchPromise
+    } catch {
+      // Runtime prefetch failures are non-fatal for initial HTML hydration.
+    }
+    if (output.destroyed) {
+      return
+    }
+    if (result === 'shell') {
+      output.push(
+        Buffer.from(
+          `${start}${INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH},2${closeSuffix}`
+        )
+      )
+      return
+    }
+    if (result !== null && result.length > 0) {
+      const starts: { text?: Buffer; binary?: Buffer } = {}
+      if (result.length === 1) {
+        pushInlineRuntimePrefetchBytes(
+          Buffer.from(
+            result[0].buffer,
+            result[0].byteOffset,
+            result[0].byteLength
+          ),
+          output,
+          start,
+          quote,
+          end,
+          externalBrowserRuntime,
+          starts
+        )
+      } else {
+        const combined = Buffer.concat(result)
+        if (isUtf8(combined)) {
+          pushInlineRuntimePrefetchBytes(
+            combined,
+            output,
+            start,
+            quote,
+            end,
+            externalBrowserRuntime,
+            starts
+          )
+        } else {
+          // Mixed UTF-8 and binary chunks: coalesce adjacent UTF-8 runs while
+          // keeping binary chunks isolated so a small binary row doesn't force
+          // base64 encoding across the entire payload.
+          let utf8Run: Array<Buffer> = []
+          const flushUtf8Run = () => {
+            if (utf8Run.length === 0) return
+            const merged =
+              utf8Run.length === 1 ? utf8Run[0] : Buffer.concat(utf8Run)
+            utf8Run = []
+            pushInlineRuntimePrefetchBytes(
+              merged,
+              output,
+              start,
+              quote,
+              end,
+              externalBrowserRuntime,
+              starts
+            )
+          }
+          for (let i = 0; i < result.length; i++) {
+            const chunk = result[i]
+            if (chunk.byteLength === 0) continue
+            const buf = Buffer.from(
+              chunk.buffer,
+              chunk.byteOffset,
+              chunk.byteLength
+            )
+            if (isUtf8(buf)) {
+              utf8Run.push(buf)
+            } else {
+              flushUtf8Run()
+              pushInlineRuntimePrefetchBytes(
+                buf,
+                output,
+                start,
+                quote,
+                end,
+                externalBrowserRuntime,
+                starts
+              )
+            }
+          }
+          flushUtf8Run()
+        }
+      }
+    }
+    output.push(
+      Buffer.from(
+        `${start}${INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH},0${closeSuffix}`
+      )
+    )
+    return
+  }
+
+  if (output.destroyed) {
+    void runtimePrefetch.cancel().catch(() => {})
+    return
+  }
+
+  const starts: { text?: Buffer; binary?: Buffer } = {}
+  const reader = runtimePrefetch.getReader()
+  const onOutputClose = () => {
+    void reader.cancel().catch(() => {})
+  }
+  output.once('close', onOutputClose)
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) {
+        break
+      }
+      if (output.destroyed) {
+        void reader.cancel().catch(() => {})
+        return
+      }
+      if (value.byteLength === 0) {
+        continue
+      }
+      const bytes = Buffer.from(
+        value.buffer,
+        value.byteOffset,
+        value.byteLength
+      )
+      pushInlineRuntimePrefetchBytes(
+        bytes,
+        output,
+        start,
+        quote,
+        end,
+        externalBrowserRuntime,
+        starts
+      )
+    }
+  } catch {
+    // Runtime prefetch failures are non-fatal for initial HTML hydration:
+    // close the client runtime prefetch stream so the page still completes.
+  } finally {
+    output.removeListener('close', onOutputClose)
+    reader.releaseLock()
+  }
+
+  if (!output.destroyed) {
+    output.push(
+      Buffer.from(
+        `${start}${INLINE_FLIGHT_PAYLOAD_RUNTIME_PREFETCH},0${closeSuffix}`
+      )
+    )
   }
 }
 

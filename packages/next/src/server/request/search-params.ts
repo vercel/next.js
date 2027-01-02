@@ -30,6 +30,7 @@ import {
   makeDevtoolsIOAwarePromise,
   makeURLDataHangingPromise,
   makePromiseFromTrigger,
+  trackPromiseUsed,
   trackURLDataAccessed,
   RENDER_STAGES_BY_DATA_KIND,
 } from '../dynamic-rendering-utils'
@@ -294,7 +295,8 @@ function createRenderSearchParams(
       workStore,
       asyncApiPromises,
       underlyingSearchParams,
-      userspaceSearchParams
+      userspaceSearchParams,
+      requestStore
     )
   }
 
@@ -324,7 +326,8 @@ function createStagedRenderSearchParams(
   workStore: WorkStore,
   asyncApiPromises: NonNullable<RequestStore['asyncApiPromises']>,
   underlyingSearchParams: SearchParams,
-  userspaceSearchParams: SearchParams
+  userspaceSearchParams: SearchParams,
+  requestStore: RequestStore
 ): Promise<SearchParams> {
   const trigger = asyncApiPromises.sharedSearchParamsParent
 
@@ -342,10 +345,21 @@ function createStagedRenderSearchParams(
     return instrumentSearchParamsPromiseWithDevWarnings(
       underlyingSearchParams,
       promise,
-      workStore
+      workStore,
+      requestStore.accessedRuntimePrefetchData === false
+        ? () => {
+            requestStore.accessedRuntimePrefetchData = true
+          }
+        : undefined
     )
   } else {
-    return makePromiseFromTrigger(trigger, userspaceSearchParams)
+    const promise = makePromiseFromTrigger(trigger, userspaceSearchParams)
+    if (requestStore.accessedRuntimePrefetchData === false) {
+      return trackPromiseUsed(promise, () => {
+        requestStore.accessedRuntimePrefetchData = true
+      })
+    }
+    return promise
   }
 }
 
@@ -679,7 +693,8 @@ function instrumentSearchParamsObjectWithDevWarnings(
 function instrumentSearchParamsPromiseWithDevWarnings(
   underlyingSearchParams: SearchParams,
   promise: Promise<SearchParams>,
-  workStore: WorkStore
+  workStore: WorkStore,
+  onUse?: () => void
 ) {
   // Track which properties we should warn for.
   const proxiedProperties = new Set<string>()
@@ -695,6 +710,15 @@ function instrumentSearchParamsPromiseWithDevWarnings(
 
   return new Proxy(promise, {
     get(target, prop, receiver) {
+      if (
+        onUse &&
+        (prop === 'then' ||
+          prop === 'catch' ||
+          prop === 'finally' ||
+          prop === 'status')
+      ) {
+        onUse()
+      }
       if (prop === 'then' && workStore.dynamicShouldError) {
         const expression = '`searchParams.then`'
         throwWithStaticGenerationBailoutErrorWithDynamicError(
