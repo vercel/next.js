@@ -145,7 +145,10 @@ use crate::{
         member::MemberReplacement,
         node::PackageJsonReference,
         raw::{DirAssetReference, FileSourceReference},
-        require_context::{RequireContextAssetReference, RequireContextMap},
+        require_context::{
+            RequireContextAssetReference, RequireContextAssetReferenceCodeGen, RequireContextMap,
+            modifier as require_context_key,
+        },
         typescript::{
             TsConfigReference, TsReferencePathAssetReference, TsReferenceTypeAssetReference,
         },
@@ -271,6 +274,9 @@ struct AnalyzeEcmascriptModuleResultBuilder {
     // Import references that aren't written as an import statement, e.g. for free variables
     // provided by a module or `import.meta.glob()` calls, keyed so that repeated uses share one.
     esm_references_synthetic: FxIndexMap<RcStr, ResolvedVc<EsmAssetReference>>,
+    // `require.context()` references, keyed by their arguments so that repeated calls share one
+    // synthetic module.
+    require_context_references: FxIndexMap<RcStr, ResolvedVc<RequireContextAssetReference>>,
     // Ad-hoc created import references that are resolved `import * as x from ...; x.foo` accesses
     // This caches repeated access because EsmAssetReference::new is not a turbo task function.
     esm_references_rewritten: FxHashMap<usize, FxIndexMap<RcStr, ResolvedVc<EsmAssetReference>>>,
@@ -308,6 +314,7 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             esm_reexport_references: Default::default(),
             esm_references_rewritten: Default::default(),
             esm_references_synthetic: Default::default(),
+            require_context_references: Default::default(),
             esm_bindings: Default::default(),
             code_gens: Default::default(),
             ast_paths: Default::default(),
@@ -524,6 +531,19 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             Entry::Occupied(e) => *e.get(),
             Entry::Vacant(e) => *e.insert(on_insert().await?),
         })
+    }
+
+    pub async fn add_require_context_reference(
+        &mut self,
+        key: RcStr,
+        on_insert: impl AsyncFnOnce() -> Result<ResolvedVc<RequireContextAssetReference>>,
+    ) -> Result<ResolvedVc<RequireContextAssetReference>> {
+        let reference = match self.require_context_references.entry(key) {
+            Entry::Occupied(e) => *e.get(),
+            Entry::Vacant(e) => *e.insert(on_insert().await?),
+        };
+        self.add_reference(reference);
+        Ok(reference)
     }
 
     /// Moves the collected code gens (including the ESM bindings) into a [`CodeGens`] cell, to be
@@ -3095,18 +3115,25 @@ where
                 return Ok(());
             }
 
-            analysis.add_reference_code_gen(
-                RequireContextAssetReference::new(
-                    origin,
-                    options.dir,
-                    options.include_subdirs,
-                    options.filter.cell(),
-                    Some(issue_source(source, span)),
-                )
-                .await?,
-                analysis.intern_path(ast_path),
-                link_context,
-            );
+            let key = require_context_key(&options.dir, options.include_subdirs, &options.filter);
+            let reference = analysis
+                .add_require_context_reference(key, async move || {
+                    RequireContextAssetReference::new(
+                        origin,
+                        options.dir,
+                        options.include_subdirs,
+                        options.filter.cell(),
+                        Some(issue_source(source, span)),
+                    )
+                    .await
+                })
+                .await?;
+            if matches!(link_context, ValueLinkContext::Default) {
+                analysis.add_code_gen(RequireContextAssetReferenceCodeGen::new(
+                    reference,
+                    analysis.intern_path(ast_path),
+                ));
+            }
         }
 
         WellKnownFunctionKind::FsReadMethod(name)
