@@ -77,6 +77,7 @@ function expectOptionalCatchallParams(html: string) {
         expect(warmResponse.status).toBe(200)
         await warmResponse.text()
 
+        const outputBeforeBot = next.cliOutput.length
         const response = await next.fetch(pathname, {
           headers: { 'user-agent': 'Discordbot' },
         })
@@ -86,11 +87,189 @@ function expectOptionalCatchallParams(html: string) {
         expect($('head title').text()).toBe(title)
         expect($('body title').length).toBe(0)
 
+        if (!isNextDeploy) {
+          if (pathname === '/fully-static') {
+            expect(response.headers.get('x-nextjs-cache')).toBe('HIT')
+            expect(response.headers.get('cache-control')).toContain(
+              's-maxage=31536000'
+            )
+            expect(response.headers.get('cache-control')).not.toContain(
+              'no-store'
+            )
+            expect(response.headers.get('x-nextjs-postponed')).toBeNull()
+          } else {
+            expect(response.headers.get('x-nextjs-postponed')).toBe('1')
+            expect(next.cliOutput.slice(outputBeforeBot)).not.toContain(
+              "Couldn't find all resumable slots"
+            )
+          }
+        }
+
         if (await gate((conditions) => conditions.vercel)) {
           expect(response.headers.get('x-vercel-cache')).toBe(
             supportsHtmlLimitedBotPrerenders() ? 'HIT' : 'BYPASS'
           )
         }
+      })
+
+      it('serves the same cached static output to preview bots and browsers', async () => {
+        const pathname = '/fully-static-cached'
+        const warmResponse = await next.fetch(pathname, {
+          headers: { 'user-agent': 'Mozilla/5.0' },
+        })
+        expect(warmResponse.status).toBe(200)
+        const warmToken = cheerio
+          .load(await warmResponse.text())('#token')
+          .text()
+        expect(warmToken).not.toBe('')
+
+        for (const userAgent of [
+          'facebookexternalhit/1.1',
+          'Twitterbot/1.0',
+          'Slackbot',
+          'Discordbot',
+        ]) {
+          const response = await next.fetch(pathname, {
+            headers: { 'user-agent': userAgent },
+          })
+          expect(response.status).toBe(200)
+          expect(response.headers.get('x-next-prelude-metadata')).toBeNull()
+          const $ = cheerio.load(await response.text())
+          expect($('head title').text()).toBe('fully static cached')
+          expect($('body title')).toHaveLength(0)
+
+          if (!isNextDeploy) {
+            expect($('#token').text()).toBe(warmToken)
+            expect(response.headers.get('x-nextjs-cache')).toBe('HIT')
+            expect(response.headers.get('cache-control')).toContain(
+              's-maxage=31536000'
+            )
+            expect(response.headers.get('cache-control')).not.toContain(
+              'no-store'
+            )
+          }
+
+          if (await gate((conditions) => conditions.vercel)) {
+            expect(response.headers.get('x-vercel-cache')).toBe(
+              supportsHtmlLimitedBotPrerenders() ? 'HIT' : 'BYPASS'
+            )
+          }
+        }
+      })
+
+      it('preserves ISR stale-while-revalidate semantics for preview bots on static pages', async () => {
+        const pathname = '/static-isr'
+        if (isNextDeploy) {
+          const response = await next.fetch(pathname, {
+            headers: { 'user-agent': 'facebookexternalhit/1.1' },
+          })
+          expect(response.status).toBe(200)
+          const $ = cheerio.load(await response.text())
+          expect($('head title').text()).toBe('static isr')
+          expect($('body title')).toHaveLength(0)
+          return
+        }
+
+        // Verify fresh HIT parity between a browser and a preview bot.
+        // Wrap in retry() in case the entry crosses its 3s revalidate boundary
+        // between the two requests.
+        let initialToken = ''
+        await retry(
+          async () => {
+            const humanResponse = await next.fetch(pathname, {
+              headers: { 'user-agent': 'Mozilla/5.0' },
+            })
+            expect(humanResponse.status).toBe(200)
+            expect(humanResponse.headers.get('x-nextjs-cache')).toBe('HIT')
+            const humanToken = cheerio
+              .load(await humanResponse.text())('#token')
+              .text()
+            expect(humanToken).not.toBe('')
+
+            const freshBotResponse = await next.fetch(pathname, {
+              headers: { 'user-agent': 'facebookexternalhit/1.1' },
+            })
+            expect(freshBotResponse.status).toBe(200)
+            expect(freshBotResponse.headers.get('x-nextjs-cache')).toBe('HIT')
+            expect(freshBotResponse.headers.get('cache-control')).toContain(
+              's-maxage=3'
+            )
+            const $freshBot = cheerio.load(await freshBotResponse.text())
+            expect($freshBot('head title').text()).toBe('static isr')
+            expect($freshBot('body title')).toHaveLength(0)
+            expect($freshBot('#token').text()).toBe(humanToken)
+            initialToken = humanToken
+          },
+          10000,
+          200
+        )
+
+        // Poll with a preview bot until the 3s revalidate window elapses and
+        // the bot hits the stale-while-revalidate path.
+        await retry(
+          async () => {
+            const staleBotResponse = await next.fetch(pathname, {
+              headers: { 'user-agent': 'Twitterbot/1.0' },
+            })
+            expect(staleBotResponse.status).toBe(200)
+            expect(staleBotResponse.headers.get('x-nextjs-cache')).toBe('STALE')
+            expect(staleBotResponse.headers.get('cache-control')).toContain(
+              's-maxage=3'
+            )
+            const $staleBot = cheerio.load(await staleBotResponse.text())
+            expect($staleBot('head title').text()).toBe('static isr')
+            expect($staleBot('body title')).toHaveLength(0)
+            expect($staleBot('#token').text()).toBe(initialToken)
+          },
+          10000,
+          200
+        )
+
+        // Background revalidation triggered by the stale bot hit refreshes
+        // the shared entry for both browsers and subsequent bots.
+        await retry(
+          async () => {
+            const humanAfter = await next.fetch(pathname, {
+              headers: { 'user-agent': 'Mozilla/5.0' },
+            })
+            expect(humanAfter.status).toBe(200)
+            expect(humanAfter.headers.get('x-nextjs-cache')).toBe('HIT')
+            const refreshedToken = cheerio
+              .load(await humanAfter.text())('#token')
+              .text()
+            expect(refreshedToken).not.toBe('')
+            expect(refreshedToken).not.toBe(initialToken)
+
+            const botAfter = await next.fetch(pathname, {
+              headers: { 'user-agent': 'Slackbot' },
+            })
+            expect(botAfter.status).toBe(200)
+            expect(botAfter.headers.get('x-nextjs-cache')).toBe('HIT')
+            expect(
+              cheerio
+                .load(await botAfter.text())('#token')
+                .text()
+            ).toBe(refreshedToken)
+          },
+          10000,
+          200
+        )
+      })
+
+      it('hydrates a resumed partial shell with static metadata for bots without errors', async () => {
+        const browser = await next.browser('/dynamic-page/partial', {
+          extraHTTPHeaders: { 'user-agent': 'Discordbot' },
+          pushErrorAsConsoleLog: true,
+        })
+        expect(
+          await browser
+            .waitForElementByCss('head title', { state: 'attached' })
+            .text()
+        ).toBe('dynamic-page - partial')
+        expect(await browser.elementByCss('.container').text()).toContain(
+          'nested suspended component'
+        )
+        await assertNoConsoleErrors(browser)
       })
 
       it('bypasses a recovery shell whose metadata is absent from the head', async () => {
@@ -114,6 +293,10 @@ function expectOptionalCatchallParams(html: string) {
             'metadata from the recovery boundary'
           )
           expect($('body title')).toHaveLength(0)
+          if (!isNextDeploy) {
+            expect(response.headers.get('x-nextjs-cache')).toBeNull()
+            expect(response.headers.get('cache-control')).toContain('no-store')
+          }
           if (await gate((conditions) => conditions.vercel)) {
             expect(response.headers.get('x-vercel-cache')).toBe('BYPASS')
           }
@@ -137,6 +320,10 @@ function expectOptionalCatchallParams(html: string) {
           const $ = cheerio.load(await response.text())
           expect($('head title').text()).toBe('dynamic-metadata - partial')
           expect($('body title').length).toBe(0)
+          if (!isNextDeploy) {
+            expect(response.headers.get('x-nextjs-cache')).toBeNull()
+            expect(response.headers.get('cache-control')).toContain('no-store')
+          }
           if (await gate((conditions) => conditions.vercel)) {
             expect(response.headers.get('x-vercel-cache')).toBe('BYPASS')
           }
@@ -152,6 +339,58 @@ function expectOptionalCatchallParams(html: string) {
         expect($('body title').text()).toBe('dynamic-metadata - partial')
         if (await gate((conditions) => conditions.vercel)) {
           expect(response.headers.get('x-vercel-cache')).toBe('HIT')
+        }
+      })
+
+      it('preserves blocking bot metadata after cache expiration', async () => {
+        const pathname = '/dynamic-metadata/expired'
+        const warmResponse = await next.fetch(pathname, {
+          headers: { 'user-agent': 'Mozilla/5.0' },
+        })
+        expect(warmResponse.status).toBe(200)
+        expect(warmResponse.headers.get('x-next-prelude-metadata')).toBe('0')
+        const initialToken = cheerio
+          .load(await warmResponse.text())('#token')
+          .text()
+        expect(initialToken).not.toBe('')
+
+        const revalidateResponse = await next.fetch(
+          '/api/revalidate-dynamic-metadata',
+          { method: 'POST' }
+        )
+        expect(revalidateResponse.status).toBe(200)
+
+        const botResponse = await next.fetch(pathname, {
+          headers: { 'user-agent': 'Discordbot' },
+        })
+        expect(botResponse.status).toBe(200)
+        expect(botResponse.headers.get('x-next-prelude-metadata')).toBeNull()
+        const $bot = cheerio.load(await botResponse.text())
+        expect($bot('head title').text()).toBe('dynamic-metadata - expired')
+        expect($bot('body title')).toHaveLength(0)
+        expect($bot('#dynamic-content').text()).toBe('dynamic content')
+        const botToken = $bot('#token').text()
+        expect(botToken).not.toBe('')
+
+        if (!isNextDeploy) {
+          expect(botToken).not.toBe(initialToken)
+          expect(botResponse.headers.get('x-nextjs-cache')).toBeNull()
+          expect(botResponse.headers.get('cache-control')).toContain('no-store')
+        }
+        if (await gate((conditions) => conditions.vercel)) {
+          expect(botResponse.headers.get('x-vercel-cache')).toBe('BYPASS')
+        }
+
+        const browserResponse = await next.fetch(pathname, {
+          headers: { 'user-agent': 'Mozilla/5.0' },
+        })
+        expect(browserResponse.status).toBe(200)
+        expect(browserResponse.headers.get('x-next-prelude-metadata')).toBe('0')
+        const $browser = cheerio.load(await browserResponse.text())
+        expect($browser('head title')).toHaveLength(0)
+        expect($browser('body title').text()).toBe('dynamic-metadata - expired')
+        if (!isNextDeploy) {
+          expect($browser('#token').text()).toBe(botToken)
         }
       })
     })

@@ -68,6 +68,10 @@ import { gate } from 'next-test-utils'
         if (!isLegacyVercelDeploy) {
           expect(response.headers['x-next-prelude-metadata']).toBeUndefined()
         }
+        if (!isNextDeploy) {
+          expect(response.headers['x-nextjs-postponed']).toBe('2')
+          expect(response.headers['x-nextjs-cache']).toBe('HIT')
+        }
         if (isVercel) {
           expect(response.headers['x-nextjs-postponed']).toBe('2')
           // The CDN reports seeded prerenders as PRERENDER.
@@ -77,17 +81,14 @@ import { gate } from 'next-test-utils'
         }
       }
 
-      await act(
-        async () => {
-          await browser
-            .elementByCss('a[href="/dynamic-metadata/partial"]')
-            .click()
-          expect(await browser.elementByCss('h2').text()).toBe(
-            'Suspenseful Layout'
-          )
-        },
-        isVercel ? undefined : 'no-requests'
-      )
+      await act(async () => {
+        await browser
+          .elementByCss('a[href="/dynamic-metadata/partial"]')
+          .click()
+        expect(await browser.elementByCss('h2').text()).toBe(
+          'Suspenseful Layout'
+        )
+      })
       expect(await browser.elementByCss('h2').text()).toBe('Suspenseful Layout')
       expect(await browser.elementByCss('.container').text()).toContain(
         'suspended component'
