@@ -13,7 +13,7 @@ use next_core::{
     app_structure::find_app_dir,
     client_emitted_files_location, emit_assets, get_edge_chunking_context,
     get_edge_chunking_context_with_client_assets, get_edge_compile_time_info,
-    get_edge_resolve_options_context,
+    get_edge_resolve_options_context, get_next_package,
     instrumentation::instrumentation_files,
     middleware::middleware_files,
     mode::NextMode,
@@ -53,8 +53,8 @@ use turbo_frozenmap::FrozenSet;
 use turbo_rcstr::{RcStr, rcstr};
 use turbo_tasks::{
     FixintU64, FxIndexMap, InvalidationReason, NonLocalValue, OperationValue, OperationVc,
-    OrderedAutoMap, ReadRef, ResolvedVc, State, TransientInstance, TryFlatJoinIterExt,
-    TryJoinIterExt, Vc,
+    OrderedAutoMap, ReadRef, ResolvedVc, State, TransientInstance, TransientState,
+    TryFlatJoinIterExt, TryJoinIterExt, Vc,
     debug::ValueDebugFormat,
     fxindexmap,
     graph::{AdjacencyMap, GraphTraversal},
@@ -481,8 +481,10 @@ pub struct ProjectContainer {
     options_state: State<Option<ProjectOptions>>,
     file_systems_state: State<Option<ProjectFileSystemState>>,
     additional_roots_state: State<Vec<(RcStr, AdditionalDiskFileSystem)>>,
-    /// What the server runtimes have loaded, for server HMR.
-    server_hmr_loaded_state: State<ServerHmrLoadedState>,
+    /// What the server runtimes have loaded, for server HMR. Not persisted, because the runtimes
+    /// don't outlive the session.
+    #[bincode(skip)]
+    server_hmr_loaded_state: TransientState<ServerHmrLoadedState>,
     #[turbo_tasks(debug_ignore, unsafe_ignore)]
     #[bincode(skip)]
     fs_map_init_lock: tokio::sync::Mutex<()>,
@@ -507,7 +509,7 @@ impl ProjectContainer {
             options_state: State::new(None),
             file_systems_state: State::new(None),
             additional_roots_state: State::new(Vec::new()),
-            server_hmr_loaded_state: State::new(ServerHmrLoadedState::default()),
+            server_hmr_loaded_state: TransientState::default(),
             fs_map_init_lock: tokio::sync::Mutex::new(()),
         }
         .cell())
@@ -517,7 +519,7 @@ impl ProjectContainer {
 impl ProjectContainer {
     /// What the server runtimes have loaded, for server HMR. It must be cleared whenever all
     /// server modules are re-evaluated.
-    pub fn server_hmr_loaded_state(&self) -> &State<ServerHmrLoadedState> {
+    pub fn server_hmr_loaded_state(&self) -> &TransientState<ServerHmrLoadedState> {
         &self.server_hmr_loaded_state
     }
 
@@ -2007,6 +2009,9 @@ impl Project {
                 .turbo_nested_async_chunking(self.next_mode(), true),
             shared_runtime: self.next_config().turbo_shared_runtime(self.next_mode()),
             external_browser_runtime: self.next_config().enable_external_browser_runtime(),
+            support_module_federation: self
+                .next_config()
+                .turbopack_module_federation_has_remotes(self.project_path().owned().await?),
             per_page_module_graph: self.per_page_module_graph(),
             lazy_dynamic_imports: self
                 .next_config()
@@ -2239,6 +2244,15 @@ impl Project {
             (rcstr!("next/image"), "/next/image.js"),
             (rcstr!("next/image"), "/next/dist/api/image.js"),
             (rcstr!("next/image"), "/next/dist/esm/api/image.js"),
+            (rcstr!("next/image"), "/next/dist/cjs-compat/api/image.js"),
+            (
+                rcstr!("next/image"),
+                "/next/dist/esm/shared/lib/image-external.js",
+            ),
+            (
+                rcstr!("next/image"),
+                "/next/dist/cjs-compat/shared/lib/image-external.js",
+            ),
             // next/dist/api/image.js re-exports this module. When Turbopack can prove that
             // the re-export has no side effects, it may flatten the re-export
             // chain and leave this as the feature module in the graph.
@@ -2257,8 +2271,49 @@ impl Project {
             ),
             (rcstr!("next/future/image"), "/next/future/image.js"),
             (rcstr!("next/legacy/image"), "/next/legacy/image.js"),
+            (
+                rcstr!("next/legacy/image"),
+                "/next/dist/esm/client/legacy/image.js",
+            ),
+            (
+                rcstr!("next/legacy/image"),
+                "/next/dist/cjs-compat/client/legacy/image.js",
+            ),
             (rcstr!("next/script"), "/next/script.js"),
+            (rcstr!("next/script"), "/next/dist/esm/api/script.js"),
+            (rcstr!("next/script"), "/next/dist/cjs-compat/api/script.js"),
+            (rcstr!("next/script"), "/next/dist/esm/client/script.js"),
+            (
+                rcstr!("next/script"),
+                "/next/dist/cjs-compat/client/script.js",
+            ),
             (rcstr!("next/dynamic"), "/next/dynamic.js"),
+            (rcstr!("next/dynamic"), "/next/dist/esm/api/dynamic.js"),
+            (
+                rcstr!("next/dynamic"),
+                "/next/dist/cjs-compat/api/dynamic.js",
+            ),
+            (rcstr!("next/dynamic"), "/next/dist/esm/api/app-dynamic.js"),
+            (
+                rcstr!("next/dynamic"),
+                "/next/dist/cjs-compat/api/app-dynamic.js",
+            ),
+            (
+                rcstr!("next/dynamic"),
+                "/next/dist/esm/shared/lib/dynamic.js",
+            ),
+            (
+                rcstr!("next/dynamic"),
+                "/next/dist/cjs-compat/shared/lib/dynamic.js",
+            ),
+            (
+                rcstr!("next/dynamic"),
+                "/next/dist/esm/shared/lib/app-dynamic.js",
+            ),
+            (
+                rcstr!("next/dynamic"),
+                "/next/dist/cjs-compat/shared/lib/app-dynamic.js",
+            ),
             (rcstr!("next/font/google"), "/next/font/google/target.css"),
             (rcstr!("next/font/local"), "/next/font/local/target.css"),
             (rcstr!("@next/font/google"), "/@next/font/google/target.css"),
@@ -2367,6 +2422,8 @@ impl Project {
             Ok(())
         })?;
 
+        let next_package = get_next_package(self.project_path().owned().await?).await?;
+
         // Dedupe parents by their source location (path + query + fragment), ignoring
         // `ident().layer` and other modifiers. In Turbopack the same user file often appears as
         // separate modules per layer (e.g. SSR, client, edge), but webpack counts one "importer"
@@ -2375,14 +2432,21 @@ impl Project {
             .into_iter()
             .map(async |(feature, parent)| {
                 let ident = module_graph.module_ident(parent)?.await?;
+                // Exclude Next.js's own internal imports (e.g. `client/index.js` and
+                // `shared/lib/router/router.js` importing `client/script.js` for
+                // `initScriptLoader`/`handleClientScriptLoad`), which are not user
+                // invocations of public `next/*` feature entry points.
+                if ident.path.is_inside_ref(&next_package) {
+                    return Ok(None);
+                }
                 let key = (
                     ident.path.path.clone(),
                     ident.query.clone(),
                     ident.fragment.clone(),
                 );
-                Ok((feature, key))
+                Ok(Some((feature, key)))
             })
-            .try_join()
+            .try_flat_join()
             .await?;
 
         let mut importers: FxHashMap<&'static RcStr, FxHashSet<(RcStr, RcStr, RcStr)>> =

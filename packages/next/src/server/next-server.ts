@@ -1,4 +1,5 @@
 import './node-environment'
+import { canDeferServerResponseHeaders } from './node-environment-baseline'
 import type { NativeRouteManager } from './lib/native-route.external'
 import './require-hook'
 import './node-polyfill-crypto'
@@ -78,7 +79,10 @@ import { denormalizePagePath } from '../shared/lib/page-path/denormalize-page-pa
 import { normalizePagePath } from '../shared/lib/page-path/normalize-page-path'
 import { selectAppPageEntry } from '../shared/lib/router/utils/app-paths'
 import { loadComponents } from './load-components'
-import type { LoadComponentsReturnType } from './load-components'
+import type {
+  GenericComponentMod,
+  LoadComponentsReturnType,
+} from './load-components'
 import isError, { getProperError } from '../lib/is-error'
 import { splitCookiesString, toNodeOutgoingHttpHeaders } from './web/utils'
 import { getMiddlewareRouteMatcher } from '../shared/lib/router/utils/middleware-route-matcher'
@@ -123,7 +127,7 @@ import type { ServerOnInstrumentationRequestError } from './app-render/types'
 import type { PrefetchHints } from '../shared/lib/app-router-types'
 import { RouteKind } from './route-kind'
 import { InvariantError } from '../shared/lib/invariant-error'
-import { AwaiterOnce } from './after/awaiter'
+import { createDeferredCloseAwaiter } from './after/awaiter'
 import { AsyncCallbackSet } from './lib/async-callback-set'
 import {
   initializeCacheHandlers,
@@ -142,6 +146,7 @@ import {
   RouterServerContextSymbol,
   routerServerGlobal,
 } from './lib/router-utils/router-server-context'
+import { getServerRequestOrigin } from './lib/router-utils/request-origin'
 import { installGlobalBehaviors } from './node-environment-extensions/global-behaviors'
 import { installProcessErrorHandlers } from './node-environment-extensions/process-error-handlers'
 import type { DeepReadonly } from '../shared/lib/deep-readonly'
@@ -581,6 +586,88 @@ export default class NextNodeServer extends BaseServer<
     })
   }
 
+  private readonly routeModules = new Map<string, GenericComponentMod>()
+
+  /** @internal Invoke the selected Node entrypoint with this server's request lifecycle. */
+  public invokeRouteModule(
+    filename: string,
+    req: IncomingMessage,
+    res: ServerResponse,
+    requestMeta: RequestMeta
+  ): Promise<void | null> {
+    const entry = this.routeModules.get(filename)
+    if (!entry) {
+      return this.invokeRouteModuleCold(filename, req, res, requestMeta)
+    }
+    try {
+      // App Routes invoked here skip renderToResponseWithComponents. Compute
+      // the same Vary and Next-URL policy without mutating `res` eagerly so
+      // buffered responses can pass `Vary` directly to `writeHead()`. Keep
+      // eager header mutation for custom servers and whenever native
+      // ServerResponse identity or absence of header-observing instrumentation
+      // (including --require / --import preloads and diagnostics_channel
+      // subscribers) cannot be established.
+      if (
+        requestMeta.match?.definition.kind === RouteKind.APP_ROUTE &&
+        requestMeta.invokePath
+      ) {
+        if (
+          !this.serverOptions.customServer &&
+          canDeferServerResponseHeaders(res)
+        ) {
+          requestMeta.defaultVaryHeader = this.resolveAppRouteVaryHeader(
+            req,
+            requestMeta.invokePath
+          )
+        } else {
+          this.setVaryHeader(req, res, true, requestMeta.invokePath)
+        }
+      }
+      return entry.handler(req, res, {
+        requestMeta,
+        waitUntil: this.getWaitUntil(),
+      })
+    } catch (err) {
+      const applyCompression = requestMeta.applyCompression
+      if (applyCompression !== undefined) {
+        requestMeta.applyCompression = undefined
+        applyCompression(req, res)
+      }
+      const vary = requestMeta.defaultVaryHeader
+      if (vary !== undefined) {
+        requestMeta.defaultVaryHeader = undefined
+        if (!res.headersSent) {
+          res.appendHeader('vary', vary)
+        }
+      }
+      return Promise.reject(err)
+    }
+  }
+
+  private async invokeRouteModuleCold(
+    filename: string,
+    req: IncomingMessage,
+    res: ServerResponse,
+    requestMeta: RequestMeta
+  ): Promise<void | null> {
+    if (
+      requestMeta.match?.definition.kind === RouteKind.APP_ROUTE &&
+      requestMeta.invokePath
+    ) {
+      this.setVaryHeader(req, res, true, requestMeta.invokePath)
+    }
+    const entry = await new NodeModuleLoader().load<GenericComponentMod>(
+      filename
+    )
+    if (!this.isDev && !this.minimalMode) {
+      this.routeModules.set(filename, entry)
+    }
+    return entry.handler(req, res, {
+      requestMeta,
+      waitUntil: this.getWaitUntil(),
+    })
+  }
+
   protected async runApi(
     req: NodeNextRequest,
     res: NodeNextResponse,
@@ -610,7 +697,6 @@ export default class NextNodeServer extends BaseServer<
     const parsedInitUrl = parseUrl(getRequestMeta(req, 'initURL') || req.url)
     req.url = `${parsedInitUrl.pathname}${parsedInitUrl.search || ''}`
 
-    const loader = new NodeModuleLoader()
     // Dev definitions retain source filenames for watcher bookkeeping. API
     // execution still needs to load the compiled server bundle.
     const modulePath = this.isDev
@@ -620,30 +706,22 @@ export default class NextNodeServer extends BaseServer<
           `${match.definition.bundlePath}.js`
         )
       : match.definition.filename
-    const module = (await loader.load(modulePath)) as {
-      handler: (
-        req: IncomingMessage,
-        res: ServerResponse,
-        ctx: {
-          waitUntil: ReturnType<BaseServer['getWaitUntil']>
-          requestMeta?: RequestMeta
-        }
-      ) => Promise<void>
-    }
     addRequestMeta(
       req.originalRequest,
       'relativeProjectDir',
       relative(process.cwd(), this.dir)
     )
     addRequestMeta(req.originalRequest, 'distDir', this.distDir)
-    await module.handler(req.originalRequest, res.originalResponse, {
-      waitUntil: this.getWaitUntil(),
-      requestMeta: {
+    await this.invokeRouteModule(
+      modulePath,
+      req.originalRequest,
+      res.originalResponse,
+      {
         ...getRequestMeta(req.originalRequest),
         query,
         params: match.params,
-      },
-    })
+      }
+    )
     return true
   }
 
@@ -2140,17 +2218,11 @@ export default class NextNodeServer extends BaseServer<
     isUpgradeReq?: boolean
   ) {
     // Injected in base-server.ts
-    const protocol = req.headers['x-forwarded-proto']?.includes('https')
-      ? 'https'
-      : 'http'
-
-    // When there are hostname and port we build an absolute URL
-    const initUrl =
-      this.fetchHostname && this.port
-        ? `${protocol}://${this.fetchHostname}:${this.port}${req.url}`
-        : this.nextConfig.experimental.trustHostHeader
-          ? `https://${req.headers.host || 'localhost'}${req.url}`
-          : req.url
+    const { initProtocol: protocol, initURL: initUrl } = getServerRequestOrigin(
+      req,
+      this,
+      this.nextConfig.experimental.trustHostHeader
+    )
 
     addRequestMeta(req, 'initURL', initUrl)
     addRequestMeta(req, 'initQuery', { ...parsedUrl.query })
@@ -2339,7 +2411,7 @@ export default class NextNodeServer extends BaseServer<
     }
   }
 
-  protected onServerClose(listener: () => Promise<void>) {
+  public onServerClose(listener: () => Promise<void>) {
     this.cleanupListeners.add(listener)
   }
 
@@ -2371,11 +2443,13 @@ export default class NextNodeServer extends BaseServer<
       )
     }
 
-    const awaiter = new AwaiterOnce({ onError: console.error })
+    const { waitUntil, awaiting } = createDeferredCloseAwaiter({
+      onError: console.error,
+    })
 
     // TODO(after): warn if the process exits before these are awaited
-    this.onServerClose(() => awaiter.awaiting())
+    this.onServerClose(awaiting)
 
-    return awaiter.waitUntil
+    return waitUntil
   }
 }

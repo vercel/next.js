@@ -55,13 +55,91 @@ function filterInternalQuery(
   }
 }
 
+const SIMPLE_CDN_PATHNAME_RE = /^\/[A-Za-z0-9\-._~:@!$&'()*+,;=[\]/]*$/
+// Characters emitted unescaped by `URLSearchParams.prototype.toString()`
+// (RFC 3986 / application/x-www-form-urlencoded safe set). Any kept query part
+// outside this set (e.g. `[id]`, spaces, `%`, `+`, or valueless `key` without `=`)
+// falls back to `parseReqUrl` + `formatUrl` so escaping matches identically.
+const SIMPLE_CDN_QUERY_PART_RE = /^[A-Za-z0-9\-_.*]+=[A-Za-z0-9\-_.*]*$/
+
 export function normalizeCdnUrl(
   req: BaseNextRequest | IncomingMessage,
   paramKeys: string[]
 ) {
+  const url = req.url
+  if (!url) return url
+  const qIdx = url.indexOf('?')
+  if (qIdx === -1) {
+    if (
+      SIMPLE_CDN_PATHNAME_RE.test(url) &&
+      !url.includes('//') &&
+      !url.includes('/.')
+    ) {
+      return
+    }
+  } else {
+    const pathname = url.slice(0, qIdx)
+    // Fast path for clean relative URLs with unescaped ASCII query strings
+    // (avoids node:url parse + formatUrl on every dynamic route `?nxtP...` strip).
+    if (
+      SIMPLE_CDN_PATHNAME_RE.test(pathname) &&
+      !pathname.includes('//') &&
+      !pathname.includes('/.')
+    ) {
+      const queryStr = url.slice(qIdx + 1)
+      if (!queryStr) {
+        req.url = pathname
+        return
+      }
+      if (!queryStr.includes('#')) {
+        const parts = queryStr.split('&')
+        let kept: string[] | undefined
+        let modified = false
+        let canUseFastPath = true
+        for (let i = 0; i < parts.length; i++) {
+          const part = parts[i]
+          const eqIdx = part.indexOf('=')
+          const rawKey = eqIdx === -1 ? part : part.slice(0, eqIdx)
+          // Fall back to full parse if the key itself is percent-encoded.
+          if (rawKey.includes('%') || rawKey.includes('+')) {
+            canUseFastPath = false
+            break
+          }
+          const shouldDrop =
+            rawKey === 'nextInternalLocale' ||
+            (rawKey.length > NEXT_QUERY_PARAM_PREFIX.length &&
+              rawKey.startsWith(NEXT_QUERY_PARAM_PREFIX)) ||
+            (rawKey.length > NEXT_INTERCEPTION_MARKER_PREFIX.length &&
+              rawKey.startsWith(NEXT_INTERCEPTION_MARKER_PREFIX)) ||
+            (paramKeys.length > 0 && paramKeys.includes(rawKey))
+          if (shouldDrop) {
+            if (!modified) {
+              modified = true
+              kept = parts.slice(0, i)
+            }
+          } else {
+            if (!SIMPLE_CDN_QUERY_PART_RE.test(part)) {
+              canUseFastPath = false
+              break
+            }
+            if (modified) {
+              kept!.push(part)
+            }
+          }
+        }
+        if (canUseFastPath) {
+          if (!modified) return
+          req.url =
+            kept!.length === 0 ? pathname : `${pathname}?${kept!.join('&')}`
+          return
+        }
+      }
+    }
+  }
+
   // make sure to normalize req.url from CDNs to strip dynamic and rewrite
   // params from the query which are added during routing
-  const _parsedUrl = parseReqUrl(req.url!)
+  const _parsedUrl = parseReqUrl(url)
 
   // we can't normalize if we can't parse
   if (!_parsedUrl) {
@@ -75,20 +153,84 @@ export function normalizeCdnUrl(
   req.url = formatUrl(_parsedUrl)
 }
 
+type PrecomputedGroupMeta = {
+  key: string
+  optional: boolean
+  repeat: boolean
+  builtParam: string
+  defaultValue: string | string[] | undefined
+}
+
+function buildPrecomputedGroupMeta(
+  defaultRouteRegex: ReturnType<typeof getNamedRouteRegex>,
+  defaultRouteMatches: ParsedUrlQuery | undefined
+): PrecomputedGroupMeta[] {
+  const keys = Object.keys(defaultRouteRegex.groups)
+  const result: PrecomputedGroupMeta[] = new Array(keys.length)
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]
+    const { optional, repeat } = defaultRouteRegex.groups[key]
+    let builtParam = `[${repeat ? '...' : ''}${key}]`
+    if (optional) builtParam = `[${builtParam}]`
+    result[i] = {
+      key,
+      optional,
+      repeat,
+      builtParam,
+      defaultValue: defaultRouteMatches?.[key],
+    }
+  }
+  return result
+}
+
+function isDefaultValueMatch(
+  candidateValue: string | undefined,
+  defaultValue: string
+): boolean {
+  if (!candidateValue) {
+    return false
+  }
+  // Fast path: plain non-RSC, non-percent-encoded value (99.9% of dynamic params).
+  if (
+    !candidateValue.includes('%') &&
+    !candidateValue.includes('.rsc') &&
+    !candidateValue.includes('+')
+  ) {
+    return candidateValue === defaultValue
+  }
+
+  let normalizedCandidateValue = normalizeRscURL(candidateValue)
+  for (let i = 0; i < 3; i++) {
+    if (normalizedCandidateValue === defaultValue) {
+      return true
+    }
+
+    const decodedCandidateValue = decodeQueryPathParameter(
+      normalizedCandidateValue
+    )
+
+    if (decodedCandidateValue === normalizedCandidateValue) {
+      break
+    }
+
+    normalizedCandidateValue = decodedCandidateValue
+  }
+
+  return false
+}
+
 export function interpolateDynamicPath(
   pathname: string,
   params: ParsedUrlQuery,
-  defaultRouteRegex?: ReturnType<typeof getNamedRouteRegex> | undefined
+  defaultRouteRegex?: ReturnType<typeof getNamedRouteRegex> | undefined,
+  groupMeta?: PrecomputedGroupMeta[]
 ) {
   if (!defaultRouteRegex) return pathname
 
-  for (const param of Object.keys(defaultRouteRegex.groups)) {
-    const { optional, repeat } = defaultRouteRegex.groups[param]
-    let builtParam = `[${repeat ? '...' : ''}${param}]`
-
-    if (optional) {
-      builtParam = `[${builtParam}]`
-    }
+  const metas =
+    groupMeta ?? buildPrecomputedGroupMeta(defaultRouteRegex, undefined)
+  for (let i = 0; i < metas.length; i++) {
+    const { key: param, optional, builtParam } = metas[i]
 
     let paramValue: string
     const value = params[param]
@@ -113,60 +255,32 @@ export function normalizeDynamicRouteParams(
   query: ParsedUrlQuery,
   defaultRouteRegex: ReturnType<typeof getNamedRouteRegex>,
   defaultRouteMatches: ParsedUrlQuery,
-  ignoreMissingOptional: boolean
+  ignoreMissingOptional: boolean,
+  groupMeta?: PrecomputedGroupMeta[]
 ) {
-  const isDefaultValueMatch = (
-    candidateValue: string | undefined,
-    defaultValue: string
-  ) => {
-    if (!candidateValue) {
-      return false
-    }
+  const metas =
+    groupMeta ??
+    buildPrecomputedGroupMeta(defaultRouteRegex, defaultRouteMatches)
+  const params: ParsedUrlQuery = {}
 
-    let normalizedCandidateValue = normalizeRscURL(candidateValue)
-    for (let i = 0; i < 3; i++) {
-      if (normalizedCandidateValue === defaultValue) {
-        return true
-      }
-
-      const decodedCandidateValue = decodeQueryPathParameter(
-        normalizedCandidateValue
-      )
-
-      if (decodedCandidateValue === normalizedCandidateValue) {
-        break
-      }
-
-      normalizedCandidateValue = decodedCandidateValue
-    }
-
-    return false
-  }
-
-  let hasValidParams = true
-  let params: ParsedUrlQuery = {}
-
-  for (const key of Object.keys(defaultRouteRegex.groups)) {
+  for (let i = 0; i < metas.length; i++) {
+    const { key, optional: isOptional, repeat, defaultValue } = metas[i]
     let value: string | string[] | undefined = query[key]
 
     if (typeof value === 'string') {
-      value = normalizeRscURL(value)
+      if (value.includes('.rsc')) {
+        value = normalizeRscURL(value)
+      }
     } else if (Array.isArray(value)) {
       value = value.map(normalizeRscURL)
     }
 
-    // if the value matches the default value we can't rely
-    // on the parsed params, this is used to signal if we need
-    // to parse x-now-route-matches or not
-    const defaultValue = defaultRouteMatches![key]
-    const isOptional = defaultRouteRegex!.groups[key].optional
-
     const isDefaultValue = Array.isArray(defaultValue)
-      ? defaultValue.some((defaultVal) => {
-          return Array.isArray(value)
+      ? defaultValue.some((defaultVal) =>
+          Array.isArray(value)
             ? value.some((val) => isDefaultValueMatch(val, defaultVal))
             : isDefaultValueMatch(value, defaultVal)
-        })
+        )
       : Array.isArray(value)
         ? value.some((val) => isDefaultValueMatch(val, defaultValue as string))
         : isDefaultValueMatch(value, defaultValue as string)
@@ -178,15 +292,11 @@ export function normalizeDynamicRouteParams(
       return { params: {}, hasValidParams: false }
     }
 
-    // non-provided optional values should be undefined so normalize
-    // them to undefined
     if (
       isOptional &&
       (!value ||
         (Array.isArray(value) &&
           value.length === 1 &&
-          // fallback optional catch-all SSG pages have
-          // [[...paramName]] for the root path on Vercel
           (value[0] === 'index' || value[0] === `[[...${key}]]`)) ||
         value === 'index' ||
         value === `[[...${key}]]`)
@@ -195,13 +305,7 @@ export function normalizeDynamicRouteParams(
       delete query[key]
     }
 
-    // query values from the proxy aren't already split into arrays
-    // so make sure to normalize catch-all values
-    if (
-      value &&
-      typeof value === 'string' &&
-      defaultRouteRegex!.groups[key].repeat
-    ) {
+    if (value && typeof value === 'string' && repeat) {
       value = value.split('/')
     }
 
@@ -212,7 +316,7 @@ export function normalizeDynamicRouteParams(
 
   return {
     params,
-    hasValidParams,
+    hasValidParams: true,
   }
 }
 
@@ -240,6 +344,7 @@ export function getServerUtils({
   let defaultRouteRegex: ReturnType<typeof getNamedRouteRegex> | undefined
   let dynamicRouteMatcher: RouteMatchFn | undefined
   let defaultRouteMatches: ParsedUrlQuery | undefined
+  let precomputedGroupMeta: PrecomputedGroupMeta[] | undefined
 
   if (pageIsDynamic) {
     defaultRouteRegex = getNamedRouteRegex(page, {
@@ -247,12 +352,48 @@ export function getServerUtils({
     })
     dynamicRouteMatcher = getRouteMatcher(defaultRouteRegex)
     defaultRouteMatches = dynamicRouteMatcher(page) as ParsedUrlQuery
+    precomputedGroupMeta = buildPrecomputedGroupMeta(
+      defaultRouteRegex,
+      defaultRouteMatches
+    )
+  }
+
+  const hasRewrites = Boolean(
+    rewrites.beforeFiles?.length ||
+    rewrites.afterFiles?.length ||
+    rewrites.fallback?.length
+  )
+  const rewriteMatchers = hasRewrites
+    ? new Map<DeepReadonly<Rewrite>, ReturnType<typeof getPathMatch>>()
+    : undefined
+
+  function getRewriteMatcher(rewrite: DeepReadonly<Rewrite>) {
+    let matcher = rewriteMatchers!.get(rewrite)
+    if (!matcher) {
+      matcher = getPathMatch(rewrite.source + (trailingSlash ? '(/)?' : ''), {
+        removeUnnamedParams: true,
+        strict: true,
+        sensitive: !!caseSensitive,
+      })
+      rewriteMatchers!.set(rewrite, matcher)
+    }
+    return matcher
   }
 
   function handleRewrites(
     req: BaseNextRequest | IncomingMessage,
     parsedUrl: DeepReadonly<NextUrlWithParsedQuery>
   ) {
+    if (!hasRewrites) {
+      return {
+        rewriteParams: {} as Record<string, string>,
+        rewrittenParsedUrl: {
+          ...parsedUrl,
+          query: { ...parsedUrl.query },
+        } as NextUrlWithParsedQuery,
+      }
+    }
+
     // Here we deep clone the parsedUrl to avoid mutating the original. We also
     // cast this to a mutable type so we can mutate it within this scope.
     const rewrittenParsedUrl = structuredClone(
@@ -270,14 +411,7 @@ export function getServerUtils({
     }
 
     const checkRewrite = (rewrite: DeepReadonly<Rewrite>): boolean => {
-      const matcher = getPathMatch(
-        rewrite.source + (trailingSlash ? '(/)?' : ''),
-        {
-          removeUnnamedParams: true,
-          strict: true,
-          sensitive: !!caseSensitive,
-        }
-      )
+      const matcher = getRewriteMatcher(rewrite)
 
       if (!rewrittenParsedUrl.pathname) return false
 
@@ -433,10 +567,29 @@ export function getServerUtils({
   ) {
     // this is used to pass query information in rewrites
     // but should not be exposed in final query
-    delete query['nextInternalLocale']
+    if ('nextInternalLocale' in query) {
+      delete query['nextInternalLocale']
+    }
 
+    let hasPrefixedKey = false
+    for (const key in query) {
+      if (
+        key.charCodeAt(0) === 110 /* 'n' */ &&
+        normalizeNextQueryParam(key) !== null
+      ) {
+        hasPrefixedKey = true
+        break
+      }
+    }
+    if (!hasPrefixedKey) return
+
+    // Snapshot entries before mutating so overlapping keys like
+    // `{ nxtPnxtPid: 'search', nxtPid: 'actual' }` preserve later source values.
     for (const [key, value] of Object.entries(query)) {
-      const normalizedKey = normalizeNextQueryParam(key)
+      const normalizedKey =
+        key.charCodeAt(0) === 110 /* 'n' */
+          ? normalizeNextQueryParam(key)
+          : null
       if (!normalizedKey) continue
 
       // Remove the prefixed key from the query params because we want
@@ -446,9 +599,15 @@ export function getServerUtils({
 
       if (typeof value === 'undefined') continue
 
-      query[normalizedKey] = Array.isArray(value)
-        ? value.map((v) => decodeQueryPathParameter(v))
-        : decodeQueryPathParameter(value)
+      if (Array.isArray(value)) {
+        query[normalizedKey] = value.map((v) =>
+          v.includes('%') ? decodeQueryPathParameter(v) : v
+        )
+      } else {
+        query[normalizedKey] = value.includes('%')
+          ? decodeQueryPathParameter(value)
+          : value
+      }
     }
   }
 
@@ -478,7 +637,8 @@ export function getServerUtils({
         query,
         defaultRouteRegex,
         defaultRouteMatches,
-        ignoreMissingOptional
+        ignoreMissingOptional,
+        precomputedGroupMeta
       )
     },
 
@@ -490,7 +650,13 @@ export function getServerUtils({
     interpolateDynamicPath: (
       pathname: string,
       params: Record<string, undefined | string | string[]>
-    ) => interpolateDynamicPath(pathname, params, defaultRouteRegex),
+    ) =>
+      interpolateDynamicPath(
+        pathname,
+        params,
+        defaultRouteRegex,
+        precomputedGroupMeta
+      ),
 
     filterInternalQuery: (query: ParsedUrlQuery, paramKeys: string[]) =>
       filterInternalQuery(query, paramKeys),

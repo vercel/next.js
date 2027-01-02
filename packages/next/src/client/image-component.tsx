@@ -7,7 +7,6 @@ import React, {
   useState,
   useMemo,
   forwardRef,
-  use,
   useLayoutEffect,
 } from 'react'
 import ReactDOM from 'react-dom'
@@ -24,9 +23,13 @@ import type { ImageLoaderProps } from '../shared/lib/image-config'
 import { RouterContext } from '../shared/lib/router-context.shared-runtime'
 import { useImageConfig } from './use-image-config'
 
-// This is replaced by webpack alias
-import defaultLoader from 'next/dist/shared/lib/image-loader'
+// This is replaced by a bundler alias. Use a namespace import so a custom
+// loader without a default export can reach the framework's runtime validation
+// instead of failing static ESM export validation first.
+import * as defaultLoaderModule from 'next/dist/shared/lib/image-loader'
 import { useMergedRef } from './use-merged-ref'
+
+const defaultLoader = Reflect.get(defaultLoaderModule, 'default')
 
 if (typeof window === 'undefined') {
   // TODO(as-any): pre-existing cast, not yet reviewed
@@ -187,7 +190,10 @@ function handleLoading(
 function getDynamicProps(
   fetchPriority?: string
 ): Record<string, string | undefined> {
-  if (Boolean(use)) {
+  // Read `use` off the default export instead of importing it by name: with
+  // React 18, which has no `use` export, a named import fails the build in
+  // bundlers that treat missing ESM exports as errors (for example Rspack).
+  if (Boolean(React.use)) {
     // In React 19.0.0 or newer, we must use camelCase
     // prop to avoid "Warning: Invalid DOM property".
     // See https://github.com/facebook/react/pull/25927

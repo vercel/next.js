@@ -77,7 +77,8 @@ use crate::{
     font::FontManifest,
     loadable_manifest::create_react_loadable_manifest,
     module_graph::{
-        DynamicImportEntriesWithImporter, NextDynamicGraphs, validate_pages_css_imports,
+        DynamicImportEntriesWithImporter, NextDynamicGraphs, validate_federation_ssr_imports,
+        validate_pages_css_imports,
     },
     nft::{EndpointTraceResult, trace_endpoint},
     nft_json::{NftJsonAsset, pages_prerender_manifest_path},
@@ -603,8 +604,8 @@ impl PagesProject {
             )),
             Request::parse(Pattern::Constant(
                 match *self.project().next_mode().await? {
-                    NextMode::Development => rcstr!("next/dist/client/next-dev-turbopack.js"),
-                    NextMode::Build => rcstr!("next/dist/client/next-turbopack.js"),
+                    NextMode::Development => rcstr!("next/dist/esm/client/next-dev-turbopack.js"),
+                    NextMode::Build => rcstr!("next/dist/esm/client/next-turbopack.js"),
                 },
             )),
             EcmaScriptModulesReferenceSubType::Undefined,
@@ -1140,6 +1141,15 @@ impl PageEndpoint {
             // We are only interested in get_next_dynamic_imports_for_endpoint at the
             // moment, which only needs the client graph anyway.
             let ssr_module_graph = self.ssr_module_graph();
+            if !project
+                .next_config()
+                .turbopack_module_federation(project.project_path().owned().await?)
+                .await?
+                .remotes
+                .is_empty()
+            {
+                validate_federation_ssr_imports(ssr_module_graph).await?;
+            }
 
             let next_dynamic_imports = if let PageEndpointType::Html = this.ty {
                 let client_chunk_group = self.client_chunk_group().await?;

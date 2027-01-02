@@ -20,6 +20,12 @@ export async function connectCollector(): Promise<Collector> {
   const allSpans: SavedSpan[] = []
 
   const server = new HttpServer(async (req, res) => {
+    if (req.method === 'GET' && req.url === '/test-target') {
+      res.setHeader('Connection', 'close')
+      res.writeHead(200, { 'content-type': 'text/html' })
+      res.end('<h1>Example Domain</h1>')
+      return
+    }
     if (req.method !== 'POST') {
       res.writeHead(405)
       res.end()

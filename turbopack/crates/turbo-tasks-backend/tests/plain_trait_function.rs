@@ -43,18 +43,18 @@ struct Square {
 impl Shape for Square {
     #[turbo_tasks::plain_function]
     async fn area(self: Vc<Self>, scale: u32) -> Result<Vc<u32>> {
-        let side = *self.await?.side.get();
+        let side = self.await?.side.get();
         Ok(Vc::cell(side * side * scale))
     }
 
     #[turbo_tasks::plain_function]
     fn side(&self) -> Vc<u32> {
-        Vc::cell(*self.side.get())
+        Vc::cell(self.side.get())
     }
 
     #[turbo_tasks::plain_function]
     async fn add(self: Vc<Self>, value: ResolvedVc<u32>, _unused: Vc<u32>) -> Result<Vc<u32>> {
-        let side = *self.await?.side.get();
+        let side = self.await?.side.get();
         Ok(Vc::cell(side + *value.await?))
     }
 }

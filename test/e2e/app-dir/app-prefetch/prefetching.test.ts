@@ -76,9 +76,11 @@ describe('app dir - prefetching', () => {
     await act(async () => {
       await browser.eval('window.next.router.prefetch("/dashboard/123")')
     })
-    await act(async () => {
-      await browser.eval('window.next.router.push("/dashboard/123")')
-    })
+    // Navigating after prefetch may be served entirely from the client prefetch
+    // cache (zero network requests), so wait for the destination page DOM
+    // rather than requiring a network request via bare act().
+    await browser.eval('window.next.router.push("/dashboard/123")')
+    await browser.waitForElementByCss('a[href="/dashboard/456"]')
     expect(next.cliOutput).not.toContain('ReferenceError')
     expect(next.cliOutput).not.toContain('is not defined')
   })

@@ -17,7 +17,7 @@ runRscBuildErrorsTests(({ next, isTurbopack }) => {
       "// import 'client-only'",
       "import 'client-only'"
     )
-    await next.patchFile(file, uncomment)
+    await session.write(file, uncomment)
 
     await session.waitForRedbox()
     if (isTurbopack) {
@@ -62,7 +62,7 @@ runRscBuildErrorsTests(({ next, isTurbopack }) => {
       "import 'server-only'"
     )
 
-    await session.patch(file, uncomment)
+    await session.write(file, uncomment)
 
     await session.waitForRedbox()
     expect(await session.getRedboxSource()).toInclude(

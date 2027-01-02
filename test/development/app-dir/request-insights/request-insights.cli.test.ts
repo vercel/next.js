@@ -341,4 +341,79 @@ describe('request insights', () => {
       'expected requests and fetches to be arrays'
     )
   })
+
+  it('keeps config logs and open handles out of JSON lookup', async () => {
+    const server = createServer((_req, res) => {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ requests: [createRequest(1)] }))
+    })
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve)
+    })
+
+    const originalConfig = await next.readFile('next.config.js')
+    try {
+      const address = server.address() as AddressInfo
+      await next.patchFile(
+        'next.config.js',
+        `const { createServer } = require('http')
+const fs = require('fs')
+const path = require('path')
+process.stdout.write('request-insights config banner\\n')
+fs.writeFileSync(
+  path.join(__dirname, 'observed-node-env.txt'),
+  String(process.env.NODE_ENV)
+)
+createServer(() => {}).listen(0, '127.0.0.1')
+module.exports = { distDir: 'build' }
+`
+      )
+      await next.patchFile(
+        'build/dev/lock',
+        JSON.stringify({
+          pid: process.pid,
+          port: address.port,
+          hostname: '127.0.0.1',
+          appUrl: `http://127.0.0.1:${address.port}`,
+          startedAt: Date.now(),
+        })
+      )
+
+      const result = await next.runCommand(
+        ['experimental-request-insights', 'list', '--json'],
+        { signal: AbortSignal.timeout(15_000) }
+      )
+
+      expect(result.code).toBe(0)
+      expect(result.stderr).toContain('request-insights config banner')
+      expect(JSON.parse(result.stdout).requests).toHaveLength(1)
+      expect(await next.readFile('observed-node-env.txt')).toBe('development')
+    } finally {
+      await next.patchFile('next.config.js', originalConfig)
+      await next.remove('build').catch(() => {})
+      await next.deleteFile('observed-node-env.txt').catch(() => {})
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()))
+      })
+    }
+  })
+
+  it('exits cleanly when config fails after opening a handle', async () => {
+    await next.patchFile(
+      'next.config.js',
+      `require('http').createServer(() => {}).listen(0, '127.0.0.1')
+throw new Error('request-insights test config failed')
+`,
+      async () => {
+        const result = await next.runCommand(
+          ['experimental-request-insights', 'list', '--json'],
+          { signal: AbortSignal.timeout(15_000) }
+        )
+        expect(result.code).toBe(1)
+        expect(result.stdout).toBe('')
+        expect(result.stderr).toContain('request-insights test config failed')
+        expect(result.stderr).toContain('Pass --url to skip discovery')
+      }
+    )
+  })
 })

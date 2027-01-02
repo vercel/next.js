@@ -25,7 +25,7 @@ use turbo_rcstr::RcStr;
 
 use crate::{
     CellId, CellKey, RawVc, ReadCellOptions, ReadOutcome, ReadOutputOptions, ReadRef,
-    SharedReference, TaskId, TaskIdSet, TaskPriority, TraitRef, TraitTypeId, TurboTasksCallApi,
+    SharedReference, TaskId, TaskPriority, TraitRef, TraitTypeId, TurboTasksCallApi,
     TurboTasksPanic, ValueTypeId, ValueTypePersistence, VcValueTrait, VcValueType,
     dyn_task_inputs::DynTaskInputsStorage,
     macro_helpers::NativeFunction,
@@ -71,6 +71,8 @@ impl Debug for TransientTaskType {
 pub struct TaskExecutionSpec<'a> {
     pub future: Pin<Box<dyn Future<Output = Result<RawVc>> + Send + 'a>>,
     pub span: Span,
+    /// Whether the executed function is `session_dependent`.
+    pub is_session_dependent: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -423,9 +425,19 @@ pub trait Backend: Sized + Sync + Send {
 
     /// Invalidates all `tasks`. `tasks` must not contain duplicates.
     fn invalidate_tasks(&self, tasks: &[TaskId], turbo_tasks: &TurboTasks<Self>);
-    fn invalidate_tasks_set(&self, tasks: &TaskIdSet, turbo_tasks: &TurboTasks<Self>);
 
-    fn invalidate_serialization(&self, _task: TaskId, _turbo_tasks: &TurboTasks<Self>) {}
+    /// Runs `mutate`, which changes data owned by `task` outside of the backend's view (such as
+    /// the interior of a [`State`][crate::State] stored in one of its cells), and records that the
+    /// task's persisted form is out of date. Then invalidates the tasks that `mutate` returns,
+    /// which read the data before it changed. They must not contain duplicates.
+    ///
+    /// The `mutate` callback must not call into `turbo_tasks`.
+    fn mutate_interior(
+        &self,
+        task: TaskId,
+        mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>,
+        turbo_tasks: &TurboTasks<Self>,
+    );
 
     fn try_start_task_execution<'a>(
         &'a self,

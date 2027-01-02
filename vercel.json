@@ -6,7 +6,7 @@
   "ci": {
     "bootstrapping": {
       "resources": {
-        "vcpus": 16
+        "vcpus": 32
       },
       "installEnv": {
         "NEXT_SKIP_NATIVE_POSTINSTALL": {

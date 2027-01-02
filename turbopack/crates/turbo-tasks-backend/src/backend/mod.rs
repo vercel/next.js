@@ -31,7 +31,7 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use auto_hash_map::{AutoMap, AutoSet};
+use auto_hash_map::AutoMap;
 use gc::DEFAULT_GC_ROOT_TTL;
 pub use gc::{GcPassResult, GcStats, TtlCounter};
 use hashbrown::hash_table::Entry;
@@ -78,12 +78,12 @@ use crate::{
     backend::{
         activity::{ActivityMonitor, BackendActivity, IdleDeadlineStrategy},
         operation::{
-            AggregationUpdateJob, AggregationUpdateQueue, ExecuteContext, LeafDistanceUpdateQueue,
-            OutdatedEdge, TaskGuard, TaskType, TaskTypeRef, TasksToSchedule, capture_all_edges,
-            cleanup_old_edges, compute_leaf_distance_update, connect_child, connect_children,
-            get_aggregation_number, get_uppers, invalidate, invalidate_without_scheduling,
-            is_aggregating_node, make_task_dirty_without_scheduling, prepare_new_children,
-            update_cell,
+            AggregationUpdateJob, AggregationUpdateQueue, ExecuteContext, InteriorMutationScope,
+            LeafDistanceUpdateQueue, OutdatedEdge, TaskGuard, TaskType, TaskTypeRef,
+            TasksToSchedule, capture_all_edges, cleanup_old_edges, compute_leaf_distance_update,
+            connect_child, connect_children, get_aggregation_number, get_uppers, invalidate,
+            invalidate_without_scheduling, is_aggregating_node, make_task_dirty_without_scheduling,
+            prepare_new_children, update_cell,
         },
         snapshot_coordinator::{OperationGuard, SlowSettle, SnapshotCoordinator},
         storage::{Storage, StorageOptions, encode_snapshot_item},
@@ -2213,6 +2213,40 @@ impl TurboTasksBackend {
         );
     }
 
+    fn mutate_interior(
+        &self,
+        task_id: TaskId,
+        mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>,
+        turbo_tasks: &TurboTasks<TurboTasksBackend>,
+    ) {
+        // The context holds an operation open, and a snapshot waits for every open operation
+        // before it persists anything. Keeping it alive until the invalidations below are done is
+        // what makes the whole change atomic for persistence. A snapshot taken between marking the
+        // task modified and mutating it would clear the modified flag while persisting the old
+        // value, so the new value would never be persisted. One taken between mutating and
+        // invalidating would persist the new value without the readers' dirty flags, so a restore
+        // would reuse their stale outputs.
+        let mut ctx = self.execute_context(turbo_tasks);
+        // Transient tasks are never persisted, so there is nothing to keep in sync.
+        if !task_id.is_transient() {
+            // Eviction may run at any moment and trusts the modified flags alone, so the task must
+            // be marked modified before `mutate` changes anything in memory. This also preserves
+            // the old value for a snapshot that has captured the task, but not encoded it yet.
+            let mut task = ctx.task(task_id, TaskDataCategory::Data);
+            let _ = task.track_modification(SpecificTaskDataCategory::Data, "mutate_interior");
+        }
+        let invalidated = {
+            let _scope = InteriorMutationScope::enter();
+            mutate()
+        };
+        if !invalidated.is_empty() {
+            // This begins nested operations. They are admitted even when a snapshot is waiting,
+            // because it only closes admission once no operation is active.
+            self.invalidate_tasks(&invalidated, turbo_tasks);
+        }
+        drop(ctx);
+    }
+
     fn invalidate_tasks(&self, tasks: &[TaskId], turbo_tasks: &TurboTasks<TurboTasksBackend>) {
         if !self.should_track_dependencies() {
             panic!("Dependency tracking is disabled so invalidation is not allowed");
@@ -2235,7 +2269,8 @@ impl TurboTasksBackend {
             let mut ctx = self.execute_context_with_priority(turbo_tasks, current_task_priority);
             invalidate_without_scheduling(
                 chunk.iter().copied(),
-                // Called by `TurboTasksApi::invalidate_many*`, i.e. batched `Invalidator`s.
+                // Called by `TurboTasksApi::invalidate_many*` and `mutate_interior`, i.e. batched
+                // `Invalidator`s.
                 #[cfg(feature = "task_dirty_cause")]
                 TaskDirtyCause::Invalidator,
                 &mut ctx,
@@ -2245,35 +2280,6 @@ impl TurboTasksBackend {
         if !to_schedule.is_empty() {
             turbo_tasks.schedule_many(&to_schedule);
         }
-    }
-
-    fn invalidate_tasks_set(
-        &self,
-        tasks: &AutoSet<TaskId, BuildHasherDefault<FxHasher>, 2>,
-        turbo_tasks: &TurboTasks<TurboTasksBackend>,
-    ) {
-        if !self.should_track_dependencies() {
-            panic!("Dependency tracking is disabled so invalidation is not allowed");
-        }
-        invalidate(
-            tasks.iter().copied(),
-            #[cfg(feature = "task_dirty_cause")]
-            TaskDirtyCause::Unknown,
-            self.execute_context(turbo_tasks),
-        );
-    }
-
-    fn invalidate_serialization(
-        &self,
-        task_id: TaskId,
-        turbo_tasks: &TurboTasks<TurboTasksBackend>,
-    ) {
-        if task_id.is_transient() {
-            return;
-        }
-        let mut ctx = self.execute_context(turbo_tasks);
-        let mut task = ctx.task(task_id, TaskDataCategory::Data);
-        task.invalidate_serialization();
     }
 
     fn debug_get_task_description(&self, task_id: TaskId) -> String {
@@ -2462,17 +2468,44 @@ impl TurboTasksBackend {
                 // We copy to outdated which allows us to detect when we drop a dependency, but we
                 // keep existing dependencies in place to avoid redoing the
                 // dependency registration work if we re-read them
-                let cell_dependencies = task.iter_cell_dependencies().collect();
-                task.set_outdated_cell_dependencies(cell_dependencies);
-                let cell_dependencies_keyed = task.iter_cell_dependencies_keyed().collect();
-                task.set_outdated_cell_dependencies_keyed(cell_dependencies_keyed);
-
-                let outdated_output_dependencies = task.iter_output_dependencies().collect();
-                task.set_outdated_output_dependencies(outdated_output_dependencies);
-
-                let outdated_collectibles_dependencies =
-                    task.iter_collectibles_dependencies().collect();
-                task.set_outdated_collectibles_dependencies(outdated_collectibles_dependencies);
+                //
+                // An empty copy is left out rather than stored: storing it adds a lazy field, and
+                // so reallocates the task's lazy fields, on every execution. Most tasks have no
+                // keyed or collectibles dependencies, and many have no output dependencies. A
+                // missing outdated set reads as empty. A stale one, left by an execution that
+                // didn't complete, is removed.
+                macro_rules! make_outdated {
+                    ($iter:ident, $set:ident, $take:ident) => {{
+                        let mut dependencies = task.$iter().peekable();
+                        if dependencies.peek().is_some() {
+                            let dependencies = dependencies.collect();
+                            task.$set(dependencies);
+                        } else {
+                            drop(dependencies);
+                            task.$take();
+                        }
+                    }};
+                }
+                make_outdated!(
+                    iter_cell_dependencies,
+                    set_outdated_cell_dependencies,
+                    take_outdated_cell_dependencies
+                );
+                make_outdated!(
+                    iter_cell_dependencies_keyed,
+                    set_outdated_cell_dependencies_keyed,
+                    take_outdated_cell_dependencies_keyed
+                );
+                make_outdated!(
+                    iter_output_dependencies,
+                    set_outdated_output_dependencies,
+                    take_outdated_output_dependencies
+                );
+                make_outdated!(
+                    iter_collectibles_dependencies,
+                    set_outdated_collectibles_dependencies,
+                    take_outdated_collectibles_dependencies
+                );
             }
 
             // `connect_child` looks up every child the execution connects in the previous
@@ -2481,7 +2514,7 @@ impl TurboTasksBackend {
             task.children_inflate();
         }
 
-        let (span, future) = match task_type {
+        let (span, future, is_session_dependent) = match task_type {
             TaskType::Cached(task_type) => {
                 let native_fn = task_type.native_fn();
                 self.track_execution_by_fn(native_fn);
@@ -2494,6 +2527,7 @@ impl TurboTasksBackend {
                         cause.as_ref(),
                     ),
                     native_fn.execute(task_type.this(), task_type.arg()),
+                    native_fn.is_session_dependent,
                 )
             }
             TaskType::Transient(task_type) => {
@@ -2507,10 +2541,14 @@ impl TurboTasksBackend {
                     TransientTask::Root(f) => f(),
                     TransientTask::Once(future_mutex) => take(&mut *future_mutex.lock())?,
                 };
-                (span, future)
+                (span, future, false)
             }
         };
-        Some(TaskExecutionSpec { future, span })
+        Some(TaskExecutionSpec {
+            future,
+            span,
+            is_session_dependent,
+        })
     }
 
     /// Returns `Some(priority)` if the task became stale during execution and needs to be
@@ -4278,16 +4316,13 @@ impl Backend for TurboTasksBackend {
         self.invalidate_tasks(tasks, turbo_tasks);
     }
 
-    fn invalidate_tasks_set(
+    fn mutate_interior(
         &self,
-        tasks: &AutoSet<TaskId, BuildHasherDefault<FxHasher>, 2>,
+        task_id: TaskId,
+        mutate: &mut dyn FnMut() -> SmallVec<[TaskId; 4]>,
         turbo_tasks: &TurboTasks<Self>,
     ) {
-        self.invalidate_tasks_set(tasks, turbo_tasks);
-    }
-
-    fn invalidate_serialization(&self, task_id: TaskId, turbo_tasks: &TurboTasks<Self>) {
-        self.invalidate_serialization(task_id, turbo_tasks);
+        self.mutate_interior(task_id, mutate, turbo_tasks);
     }
 
     fn task_execution_canceled(&self, task: TaskId, turbo_tasks: &TurboTasks<Self>) {

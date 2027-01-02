@@ -41,7 +41,7 @@ fn task_id_of<T>(vc: Vc<T>) -> TaskId {
 #[turbo_tasks::function]
 async fn module(input: ResolvedVc<Constant>, i: u32) -> Result<Vc<u32>> {
     if i == 0 {
-        return Ok(Vc::cell(*input.await?.get()));
+        return Ok(Vc::cell(input.await?.get()));
     }
     let a = *module(*input, i / 2).await?;
     let b = *module(*input, (i * 7 + 3) % i).await?;
@@ -302,7 +302,7 @@ async fn held_branch(input: ResolvedVc<Constant>) -> Result<Vc<u32>> {
 
 #[turbo_tasks::function]
 async fn dropped_branch(input: ResolvedVc<Constant>) -> Result<Vc<u32>> {
-    Ok(Vc::cell(*input.await?.get() + 200))
+    Ok(Vc::cell(input.await?.get() + 200))
 }
 
 #[turbo_tasks::function]
@@ -317,7 +317,7 @@ async fn select_branches(
     selector: ResolvedVc<Selector>,
     input: ResolvedVc<Constant>,
 ) -> Result<Vc<u32>> {
-    if *selector.await?.get() {
+    if selector.await?.get() {
         return Ok(other_branch());
     }
     Ok(Vc::cell(

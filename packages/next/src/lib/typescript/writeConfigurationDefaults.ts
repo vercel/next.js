@@ -45,6 +45,7 @@ function getDesiredCompilerOptions(
     semver.gte(typescriptVersion, '5.0.0') &&
     configuredModule !== moduleKindCommonJS &&
     configuredModule !== moduleKindAMD
+  const esModuleInteropAlwaysEnabled = semver.major(typescriptVersion) >= 7
 
   // Jsx
   const jsxEmitReactJSX = 'react-jsx'
@@ -93,10 +94,16 @@ function getDesiredCompilerOptions(
           // This means that if the user is using Preserve, they don't need these options
         }
       : {
-          esModuleInterop: {
-            value: true,
-            reason: 'requirement for SWC / babel',
-          },
+          // TypeScript 7 enables `esModuleInterop` unconditionally and marks
+          // the compiler option as deprecated.
+          ...(esModuleInteropAlwaysEnabled
+            ? undefined
+            : {
+                esModuleInterop: {
+                  value: true,
+                  reason: 'requirement for SWC / babel',
+                },
+              }),
           moduleResolution: {
             parsedValue: preferBundlerResolution
               ? moduleResolutionKindBundler
@@ -229,6 +236,10 @@ export async function writeConfigurationDefaults(
     userTsConfig.compilerOptions = {}
     isFirstTimeSetup = true
   }
+
+  // Track whether the user explicitly set `strict: false` before we apply
+  // suggested defaults (which fill in `strict: false` when omitted).
+  const hasExplicitStrictFalse = userTsConfig.compilerOptions.strict === false
 
   const desiredCompilerOptions = getDesiredCompilerOptions(
     typescriptVersion,
@@ -369,11 +380,14 @@ export async function writeConfigurationDefaults(
       )
     }
 
-    // If `strict` is set to `false` and `strictNullChecks` is set to `false`,
-    // then set `strictNullChecks` to `true`.
+    // Only suggest `strictNullChecks: true` when `strict` was not explicitly
+    // disabled (`"strict": false`) and `strictNullChecks` is unset, so adding
+    // `app/` to an existing non-strict Pages project does not introduce
+    // unexpected null-check errors across legacy files.
     if (
       hasPagesDir &&
       hasAppDir &&
+      !hasExplicitStrictFalse &&
       !userTsConfig?.compilerOptions?.strict &&
       !('strictNullChecks' in userTsConfig?.compilerOptions)
     ) {

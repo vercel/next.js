@@ -25,7 +25,7 @@ use turbopack_core::{
     module_graph::{
         binding_usage_info::OptionBindingUsageInfo, style_groups::StyleGroupsAlgorithm,
     },
-    resolve::{parse::Request, pattern::Pattern},
+    resolve::{options::ResolveOptions, parse::Request, pattern::Pattern},
     source_map::{OptionSourceMapType, SourceMapGenerationOptions},
 };
 use turbopack_css::chunk::CssChunkType;
@@ -39,7 +39,10 @@ use turbopack_node::{
     execution_context::ExecutionContext,
     transforms::postcss::{PostCssConfigLocation, PostCssTransformOptions},
 };
-use turbopack_resolve::resolve_options_context::{ResolveOptionsContext, TsConfigHandling};
+use turbopack_resolve::{
+    resolve::resolve_options,
+    resolve_options_context::{ResolveOptionsContext, TsConfigHandling},
+};
 
 use crate::{
     mode::NextMode,
@@ -53,10 +56,10 @@ use crate::{
     },
     next_import_map::{
         get_next_client_fallback_import_map, get_next_client_import_map,
-        get_next_client_resolved_map,
+        get_next_client_resolved_map, get_next_package,
     },
     next_shared::{
-        resolve::NextSharedRuntimeResolvePlugin,
+        resolve::NextClientEsmResolvePlugin,
         webpack_rules::{
             WebpackLoaderBuiltinCondition, babel::detect_react_compiler_target,
             webpack_loader_options,
@@ -152,12 +155,58 @@ pub async fn get_client_resolve_options_context(
     next_config: Vc<NextConfig>,
     execution_context: Vc<ExecutionContext>,
 ) -> Result<Vc<ResolveOptionsContext>> {
+    let provider_resolve_options = if next_config
+        .turbopack_module_federation(project_path.clone())
+        .await?
+        .remotes
+        .is_empty()
+    {
+        None
+    } else {
+        // Resolve providers with the client rules, but without the federation aliases
+        // that are about to be backed by these options.
+        let base_resolve_context = get_client_resolve_options_context_with_federation(
+            project_path.clone(),
+            ty.clone(),
+            mode,
+            next_config,
+            execution_context,
+            None,
+        );
+        let runtime_import_map = turbopack_ecmascript_runtime::turbopack_runtime_import_map()
+            .to_resolved()
+            .await?;
+        Some(
+            resolve_options(project_path.clone(), base_resolve_context)
+                .with_extended_import_map(*runtime_import_map),
+        )
+    };
+    Ok(get_client_resolve_options_context_with_federation(
+        project_path,
+        ty,
+        mode,
+        next_config,
+        execution_context,
+        provider_resolve_options,
+    ))
+}
+
+#[turbo_tasks::function]
+async fn get_client_resolve_options_context_with_federation(
+    project_path: FileSystemPath,
+    ty: ClientContextType,
+    mode: Vc<NextMode>,
+    next_config: Vc<NextConfig>,
+    execution_context: Vc<ExecutionContext>,
+    provider_resolve_options: Option<ResolvedVc<ResolveOptions>>,
+) -> Result<Vc<ResolveOptionsContext>> {
     let next_client_import_map = get_next_client_import_map(
         project_path.clone(),
         ty.clone(),
         next_config,
         mode,
         execution_context,
+        provider_resolve_options.map(|options| *options),
     )
     .to_resolved()
     .await?;
@@ -184,6 +233,14 @@ pub async fn get_client_resolve_options_context(
         custom_conditions.push(rcstr!("next-js"));
     };
 
+    let next_package = get_next_package(project_path.clone()).await?;
+    let after_resolve_plugin: ResolvedVc<
+        Box<dyn turbopack_core::resolve::plugin::AfterResolvePlugin>,
+    > = ResolvedVc::upcast(
+        NextClientEsmResolvePlugin::new(next_package)
+            .to_resolved()
+            .await?,
+    );
     let resolve_options_context = ResolveOptionsContext {
         enable_node_modules: Some(project_path.root().owned().await?),
         custom_conditions,
@@ -195,9 +252,7 @@ pub async fn get_client_resolve_options_context(
         // A request starting with `/` is resolved from the project directory, which is not
         // necessarily the root of the filesystem (e.g. in a monorepo).
         server_relative_root: Some(project_path.clone()),
-        after_resolve_plugins: vec![ResolvedVc::upcast(
-            NextSharedRuntimeResolvePlugin::new().to_resolved().await?,
-        )],
+        after_resolve_plugins: vec![after_resolve_plugin],
         ..Default::default()
     };
 
@@ -514,6 +569,7 @@ pub struct ClientChunkingContextOptions {
     pub nested_async_chunking: Vc<bool>,
     pub shared_runtime: Vc<bool>,
     pub external_browser_runtime: Vc<bool>,
+    pub support_module_federation: Vc<bool>,
     pub per_page_module_graph: Vc<bool>,
     pub lazy_dynamic_imports: Vc<bool>,
     pub debug_ids: Vc<bool>,
@@ -569,6 +625,7 @@ pub async fn get_client_chunking_context(
         nested_async_chunking,
         shared_runtime,
         external_browser_runtime,
+        support_module_federation,
         per_page_module_graph,
         lazy_dynamic_imports,
         debug_ids,
@@ -618,6 +675,7 @@ pub async fn get_client_chunking_context(
     .current_chunk_method(CurrentChunkMethod::DocumentCurrentScript)
     .cross_origin(cross_origin_loading)
     .chunk_load_retry(NEXT_CHUNK_LOAD_RETRY)
+    .support_module_federation(*support_module_federation.await?)
     .export_usage(*export_usage.await?)
     .unused_references(unused_references.to_resolved().await?)
     .module_id_strategy(module_id_strategy.to_resolved().await?)
@@ -783,7 +841,7 @@ pub async fn get_client_runtime_entries(
         runtime_entries.push(
             RuntimeEntry::Request(
                 Request::parse(Pattern::Constant(rcstr!(
-                    "next/dist/client/app-next-turbopack.js"
+                    "next/dist/esm/client/app-next-turbopack.js"
                 )))
                 .to_resolved()
                 .await?,
