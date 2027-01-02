@@ -219,6 +219,23 @@ describe('resolveRouteData', () => {
         "
       `)
     })
+    it('renders a video uploader without a profile URL', () => {
+      const xml = resolveSitemap([
+        {
+          url: 'https://example.com',
+          videos: [
+            {
+              title: 'Example',
+              thumbnail_loc: 'https://example.com/poster.jpg',
+              description: 'An example video',
+              uploader: { content: 'Example Studio' },
+            },
+          ],
+        },
+      ])
+      expect(xml).toContain('<video:uploader>Example Studio</video:uploader>')
+    })
+
     it('should resolve sitemap.xml with videos', () => {
       expect(
         resolveSitemap([
