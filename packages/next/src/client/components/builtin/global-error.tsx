@@ -2,7 +2,7 @@
 
 import type React from 'react'
 import { handleISRError } from '../handle-isr-error'
-import { errorStyles, errorThemeCss, WarningIcon } from './error-styles'
+import { errorThemeCss, WarningIcon } from './error-styles'
 
 export type GlobalErrorComponent = React.ComponentType<{
   error: any
@@ -12,11 +12,6 @@ export type GlobalErrorComponent = React.ComponentType<{
 
 function DefaultGlobalError({ error }: { error: any }) {
   const digest: string | undefined = error?.digest
-  const isServerError = !!digest
-
-  const message = isServerError
-    ? 'A server error occurred. Reload to try again.'
-    : 'Reload to try again, or go back.'
 
   handleISRError({ error })
 
@@ -26,26 +21,28 @@ function DefaultGlobalError({ error }: { error: any }) {
         <style dangerouslySetInnerHTML={{ __html: errorThemeCss }} />
       </head>
       <body>
-        <div style={errorStyles.container}>
-          <div style={errorStyles.card}>
+        <div className="next-error-container">
+          <div>
             <WarningIcon />
-            <h1 style={errorStyles.title}>This page couldn&#x2019;t load</h1>
-            <p style={errorStyles.message}>{message}</p>
-            <div style={errorStyles.buttonGroup}>
-              <form style={errorStyles.form}>
-                <button type="submit" style={errorStyles.button}>
-                  Reload
-                </button>
+            <h1>This page couldn&#x2019;t load</h1>
+            <p>
+              {digest
+                ? 'A server error occurred. Reload to try again.'
+                : 'Reload to try again, or go back.'}
+            </p>
+            <div className="next-error-actions">
+              <form>
+                <button type="submit">Reload</button>
               </form>
-              {!isServerError && (
+              {!digest && (
                 <button
                   type="button"
-                  style={errorStyles.buttonSecondary}
+                  className="next-error-secondary"
                   onClick={() => {
-                    if (window.history.length > 1) {
-                      window.history.back()
+                    if (history.length > 1) {
+                      history.back()
                     } else {
-                      window.location.href = '/'
+                      location.href = '/'
                     }
                   }}
                 >
@@ -55,7 +52,7 @@ function DefaultGlobalError({ error }: { error: any }) {
             </div>
           </div>
         </div>
-        {digest && <p style={errorStyles.digestFooter}>ERROR {digest}</p>}
+        {digest && <p className="next-error-digest">ERROR {digest}</p>}
       </body>
     </html>
   )

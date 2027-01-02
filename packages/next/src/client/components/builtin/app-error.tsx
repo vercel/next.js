@@ -1,4 +1,4 @@
-import { errorStyles, errorThemeCss, WarningIcon } from './error-styles'
+import { errorThemeCss, WarningIcon } from './error-styles'
 
 // This is the static 500.html page for App Router apps.
 // Always a server error, rendered at build time.
@@ -10,17 +10,13 @@ function AppError() {
         <style dangerouslySetInnerHTML={{ __html: errorThemeCss }} />
       </head>
       <body>
-        <div style={errorStyles.container}>
-          <div style={errorStyles.card}>
+        <div className="next-error-container">
+          <div>
             <WarningIcon />
-            <h1 style={errorStyles.title}>This page couldn&#x2019;t load</h1>
-            <p style={errorStyles.message}>
-              A server error occurred. Reload to try again.
-            </p>
-            <form style={errorStyles.form}>
-              <button type="submit" style={errorStyles.button}>
-                Reload
-              </button>
+            <h1>This page couldn&#x2019;t load</h1>
+            <p>A server error occurred. Reload to try again.</p>
+            <form>
+              <button type="submit">Reload</button>
             </form>
           </div>
         </div>
