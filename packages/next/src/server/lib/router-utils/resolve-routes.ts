@@ -15,7 +15,7 @@ import { filterReqHeaders, ipcForbiddenHeaders } from '../server-ipc/utils'
 import { stringifyQuery } from '../../server-route-utils'
 import { getRequestOrigin } from './request-origin'
 import { toNodeOutgoingHttpHeaders } from '../../web/utils'
-import { isAbortError } from '../../pipe-readable'
+import { runProxy } from './run-proxy'
 import { getHostname } from '../../../shared/lib/get-hostname'
 import {
   getRedirectStatus,
@@ -610,73 +610,15 @@ export function getResolveRoutes(
               throw new Error(`Failed to initialize render server "middleware"`)
             }
 
-            addRequestMeta(req, 'invokePath', '')
-            addRequestMeta(req, 'invokeOutput', '')
-            addRequestMeta(req, 'invokeQuery', {})
-            addRequestMeta(req, 'middlewareInvoke', true)
-            if (opts.dev) {
-              addRequestMeta(
-                req,
-                'devRequestTimingMiddlewareStart',
-                process.hrtime.bigint()
-              )
-            }
-            debug('invoking middleware', req.url, req.headers)
-
-            let middlewareRes: Response | undefined = undefined
-            let rewriteLocaleWasInferred = false
-            let bodyStream: ReadableStream | undefined = undefined
-            try {
-              try {
-                await serverResult.requestHandler(req, res, parsedUrl)
-              } catch (err: any) {
-                if (!('result' in err) || !('response' in err.result)) {
-                  throw err
-                }
-                middlewareRes = err.result.response as Response
-                rewriteLocaleWasInferred =
-                  err.result.rewriteLocaleWasInferred === true
-                res.statusCode = middlewareRes.status
-
-                if (middlewareRes.body) {
-                  bodyStream = middlewareRes.body
-                } else if (middlewareRes.status) {
-                  bodyStream = new ReadableStream({
-                    start(controller) {
-                      controller.enqueue('')
-                      controller.close()
-                    },
-                  })
-                }
-              } finally {
-                if (opts.dev) {
-                  addRequestMeta(
-                    req,
-                    'devRequestTimingMiddlewareEnd',
-                    process.hrtime.bigint()
-                  )
-                }
-              }
-            } catch (e) {
-              // If the client aborts before we can receive a response object
-              // (when the headers are flushed), then we can early exit without
-              // further processing.
-              if (isAbortError(e)) {
-                return {
-                  parsedUrl,
-                  resHeaders,
-                  finished: true,
-                }
-              }
-              throw e
-            }
-
-            if (res.closed || res.finished || !middlewareRes) {
-              return {
-                parsedUrl,
-                resHeaders,
-                finished: true,
-              }
+            const middlewareRes = await runProxy(
+              req,
+              res,
+              parsedUrl,
+              opts.dev,
+              serverResult.requestHandler
+            )
+            if (!middlewareRes) {
+              return { parsedUrl, resHeaders, finished: true }
             }
 
             const middlewareHeaders = toNodeOutgoingHttpHeaders(
@@ -773,7 +715,7 @@ export function getResolveRoutes(
               resHeaders['x-middleware-rewrite'] = destination
 
               parsedUrl = parseUrl(destination)
-              localePathWasInferred = rewriteLocaleWasInferred
+              localePathWasInferred = middlewareRes.rewriteLocaleWasInferred
 
               if (parsedUrl.protocol) {
                 return {
@@ -824,7 +766,7 @@ export function getResolveRoutes(
                   parsedUrl,
                   resHeaders,
                   finished: true,
-                  bodyStream,
+                  bodyStream: middlewareRes.bodyStream,
                   statusCode: middlewareRes.status,
                 }
               }
@@ -835,7 +777,7 @@ export function getResolveRoutes(
                 parsedUrl,
                 resHeaders,
                 finished: true,
-                bodyStream,
+                bodyStream: middlewareRes.bodyStream,
                 statusCode: middlewareRes.status,
               }
             }
