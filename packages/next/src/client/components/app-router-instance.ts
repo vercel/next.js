@@ -315,7 +315,7 @@ function gesturePush(href: string, options?: NavigateOptions): void {
 
 function prefetch(href: string, options?: PrefetchOptions): void {
   const sync = getLoadedNavigationRuntime()
-  if (sync !== null && sync.initialStaticCacheReady === null) {
+  if (sync !== null && sync.initialCacheSeedReady === null) {
     sync.prefetchRoute(href, options)
     return
   }
@@ -336,8 +336,8 @@ function prefetch(href: string, options?: PrefetchOptions): void {
   }
   ;(sync === null ? loadNavigationRuntime() : Promise.resolve(sync)).then(
     async (nav) => {
-      if (nav.initialStaticCacheReady !== null) {
-        await nav.initialStaticCacheReady
+      if (nav.initialCacheSeedReady !== null) {
+        await nav.initialCacheSeedReady
       }
       nav.prefetchRoute(href, options)
     },

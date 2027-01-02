@@ -48,10 +48,11 @@ function seedBFCacheSubtree(
   }
 }
 
-// Populated only while an already-complete static prerender (`p == null && !isPartial`)
-// finishes decoding its in-memory initial chunks into the segment cache.
-// Never awaited by navigations or set for live streaming `p` payloads.
-export let initialStaticCacheReady: Promise<void> | null = null
+// Populated while the deferred initial segment-cache write is draining.
+// Awaited only by deferred prefetch scheduling (never by loadNavigationRuntime,
+// navigator operations, or lazyReducer) so initial-page segments are populated
+// before the first viewport prefetch without blocking navigations.
+export let initialCacheSeedReady: Promise<void> | null = null
 
 if (typeof window !== 'undefined') {
   registerInstrumentationInitializer(initializeRouterTransitionModules)
@@ -88,13 +89,16 @@ if (typeof window !== 'undefined') {
       seed.renderedSearch,
       segmentCacheMap
     ).catch(() => {})
-    if (seed.payloadForCacheWrite.p == null && !seed.isPartial) {
+    if (
+      seed.payloadForCacheWrite.p != null ||
+      (process.env.__NEXT_CACHE_COMPONENTS && !seed.isPartial)
+    ) {
       const tracked = cacheWrite.finally(() => {
-        if (initialStaticCacheReady === tracked) {
-          initialStaticCacheReady = null
+        if (initialCacheSeedReady === tracked) {
+          initialCacheSeedReady = null
         }
       })
-      initialStaticCacheReady = tracked
+      initialCacheSeedReady = tracked
     }
   })
 }
