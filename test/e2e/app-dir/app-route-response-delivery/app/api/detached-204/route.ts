@@ -1,6 +1,7 @@
-export const dynamic = 'force-dynamic'
+import { connection } from 'next/server'
 
 export async function GET() {
+  await connection()
   const takeSocket = (
     globalThis as typeof globalThis & { __takeSocket?: () => void }
   ).__takeSocket
