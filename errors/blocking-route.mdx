@@ -26,7 +26,7 @@ The fix depends on what data you're accessing and how you want your app to behav
 
 When you access data using `fetch`, a database client, or any other module which does asynchronous IO, Next.js interprets your intent as expecting the data to load on every user request.
 
-If you are expecting this data to be used while fully or partially prerendering a page you must cache is using `"use cache"`.
+If you are expecting this data to be used while fully or partially prerendering a page you must cache it using `"use cache"`.
 
 Before:
 
@@ -268,7 +268,7 @@ export default async function Page({ searchParams }) {
 }
 ```
 
-Alternatively you can add a Suspense boundary above the component that is accessing `params` or `searchParams` so Next.js understands what UI should be used when while waiting for this request data to be accessed.
+Alternatively you can add a Suspense boundary above the component that is accessing `params` or `searchParams` so Next.js understands what UI should be used while waiting for this request data to be accessed.
 
 #### `generateStaticParams`
 
