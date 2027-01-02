@@ -507,6 +507,22 @@ jobs:
             strip -x packages/next-swc/native/next-swc.*.node
           fi
 
+      # Runs on native cache hits too (the Docker build step, which also runs
+      # this check, is skipped then). The limit is MAX_GLIBC_VERSION in
+      # scripts/check-native-glibc.sh.
+      - name: Check glibc requirement
+        if: ${{ matrix.os == 'linux' && matrix.abi == 'gnu' }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            x86_64-unknown-linux-gnu) NODE_FILE=packages/next-swc/native/next-swc.linux-x64-gnu.node ;;
+            aarch64-unknown-linux-gnu) NODE_FILE=packages/next-swc/native/next-swc.linux-arm64-gnu.node ;;
+            *) echo "Unexpected Linux GNU target: $TARGET"; exit 1 ;;
+          esac
+          bash scripts/check-native-glibc.sh "$NODE_FILE"
+
       - name: 'check build cache status'
         id: check-did-build
         run: if [[ ! -z $(ls packages/next-swc/native) ]]; then echo "DID_BUILD=true" >> $GITHUB_OUTPUT; fi
