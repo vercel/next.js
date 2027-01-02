@@ -1,6 +1,6 @@
 'use client'
 
-import { type SubmitEvent, useContext, forwardRef } from 'react'
+import { type SubmitEvent, type Ref, type JSX, useContext, forwardRef } from 'react'
 import { addBasePath } from './add-base-path'
 import { RouterContext } from '../shared/lib/router-context.shared-runtime'
 import type { NextRouter } from './router'
@@ -85,7 +85,9 @@ const Form = forwardRef<HTMLFormElement, FormProps>(function FormComponent(
   )
 })
 
-export default Form
+export default Form as <RouteType extends string = string>(
+  props: FormProps<RouteType> & { ref?: Ref<HTMLFormElement> }
+) => JSX.Element
 
 function onFormSubmit(
   event: SubmitEvent<HTMLFormElement>,

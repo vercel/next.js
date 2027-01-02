@@ -12,7 +12,7 @@ describe('typed-links', () => {
   it('should generate types for next/link', async () => {
     await retry(async () => {
       const dts = await next.readFile(`${next.distDir}/types/link.d.ts`)
-      expect(dts).toContain(`declare module 'next/link'`)
+      expect(dts).toContain(`declare module 'next'`)
     })
   })
 
@@ -184,10 +184,10 @@ export default function InvalidRedirects() {
 
       expect(exitCode).toBe(1)
       expect(cliOutput).toContain(
-        `Type error: Argument of type '"/invalid-route"' is not assignable to parameter of type 'RouteImpl<"/invalid-route">'.`
+        `Type error: Argument of type '"/invalid-route"' is not assignable to parameter of type 'Route<"/invalid-route">'.`
       )
       expect(cliOutput).toContain(
-        `Type error: Argument of type '"/another-invalid-route"' is not assignable to parameter of type 'RouteImpl<"/another-invalid-route">'.`
+        `Type error: Argument of type '"/another-invalid-route"' is not assignable to parameter of type 'Route<"/another-invalid-route">'.`
       )
     })
   }
