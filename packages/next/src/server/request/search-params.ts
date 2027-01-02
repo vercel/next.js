@@ -12,6 +12,7 @@ import { ReflectAdapter } from '../web/spec-extension/adapters/reflect'
 import {
   throwToInterruptStaticGeneration,
   annotateDynamicAccess,
+  trackDynamicDataInDynamicRender,
 } from '../app-render/dynamic-rendering'
 import { abortOnDynamicAccess } from '../app-render/dynamic-access-async-storage.external'
 
@@ -590,6 +591,7 @@ function makeUntrackedSearchParamsWithDevWarningsImpl(
   const proxiedUnderlying = instrumentSearchParamsObjectWithDevWarnings(
     underlyingSearchParams,
     workStore,
+    requestStore,
     promiseInitialized
   )
 
@@ -626,6 +628,7 @@ function ignoreReject() {}
 function instrumentSearchParamsObjectWithDevWarnings(
   underlyingSearchParams: SearchParams,
   workStore: WorkStore,
+  requestStore: RequestStore,
   promiseInitialized: { current: boolean }
 ) {
   // We have an unfortunate sequence of events that requires this initialization logic. We want to instrument the underlying
@@ -637,6 +640,9 @@ function instrumentSearchParamsObjectWithDevWarnings(
   return new Proxy(underlyingSearchParams, {
     get(target, prop, receiver) {
       if (typeof prop === 'string' && promiseInitialized.current) {
+        // Reading a search param makes the page dynamic in a build. Track it
+        // here so that dev can say the same.
+        trackDynamicDataInDynamicRender(requestStore)
         if (workStore.dynamicShouldError) {
           const expression = describeStringPropertyAccess('searchParams', prop)
           throwWithStaticGenerationBailoutErrorWithDynamicError(
@@ -649,6 +655,7 @@ function instrumentSearchParamsObjectWithDevWarnings(
     },
     has(target, prop) {
       if (typeof prop === 'string') {
+        trackDynamicDataInDynamicRender(requestStore)
         if (workStore.dynamicShouldError) {
           const expression = describeHasCheckingStringProperty(
             'searchParams',
@@ -663,6 +670,7 @@ function instrumentSearchParamsObjectWithDevWarnings(
       return Reflect.has(target, prop)
     },
     ownKeys(target) {
+      trackDynamicDataInDynamicRender(requestStore)
       if (workStore.dynamicShouldError) {
         const expression =
           '`{...searchParams}`, `Object.keys(searchParams)`, or similar'

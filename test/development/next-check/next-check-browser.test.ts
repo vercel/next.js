@@ -138,15 +138,17 @@ describe('next experimental-check browser', () => {
         env: { CHROME_PATH: require('playwright').chromium.executablePath() },
       }
     )
-    expect(result.cliOutput).toMatch(/^\/ {2}200 {2}OK$/m)
+    expect(result.cliOutput).toMatch(/^\/ {2}200 {2}○ Static {2}OK$/m)
     expect(result.cliOutput).toMatch(
-      /^\/blank {2}200\n {2}WARNING +layout +Nothing of the page shows until its data arrives\./m
+      /^\/blank {2}200 {2}◐ Partial Prerender\n {2}WARNING +layout +Nothing of the page shows until its data arrives\./m
     )
     expect(result.cliOutput).toContain('give it a fallback')
     // Not for a page with a fallback, one that validation already reports,
     // or one that allows blocking with `instant = false`.
     expect(result.cliOutput).toContain('Warnings: layout on /blank, config.')
-    expect(result.cliOutput).toMatch(/^\/blocking-allowed {2}200 {2}OK$/m)
+    expect(result.cliOutput).toMatch(
+      /^\/blocking-allowed {2}200 {2}ƒ Dynamic {2}OK$/m
+    )
     expect(result.cliOutput).toContain('Still to do:')
     expect(result.cliOutput).toContain(
       'After fixing, run: next experimental-check /blank /blocking'
