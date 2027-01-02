@@ -13,6 +13,9 @@ export const DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS = 7
  */
 export const DEFAULT_IMG_OPT_MAX_INPUT_PIXELS = 67_108_864
 
+/** The default for `experimental.imgOptMaxPngChunksBeforeIdat`. */
+export const DEFAULT_IMG_OPT_MAX_PNG_CHUNKS_BEFORE_IDAT = 1_000
+
 /** The content types that nsio can encode. */
 export const NSIO_OUTPUT_MIME_TYPES: readonly string[] = [
   'image/gif',

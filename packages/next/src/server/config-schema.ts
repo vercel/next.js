@@ -385,6 +385,7 @@ export const experimentalSchema = {
   imgOptOperationCache: z.boolean().optional().nullable(),
   imgOptTimeoutInSeconds: z.number().int().optional(),
   imgOptMaxInputPixels: z.number().int().optional(),
+  imgOptMaxPngChunksBeforeIdat: z.number().int().positive().optional(),
   imgOptSequentialRead: z.boolean().optional().nullable(),
   imgOptMozjpeg: z.boolean().optional(),
   imgOptSafeMode: z

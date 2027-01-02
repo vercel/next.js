@@ -95,6 +95,8 @@ export interface ImageOptimizerTransformOptions {
    * rounded up.
    */
   maxInputPixels?: number
+  /** The maximum number of PNG chunks before the first IDAT. Defaults to 1,000. */
+  maxPngChunksBeforeIdat?: number
   /** Passed to sharp as `sequentialRead`. */
   sequentialRead?: boolean | null
   /** Per-image processing timeout. Defaults to `7`. */
@@ -171,7 +173,7 @@ export async function imageOptimizerTransform(
     )
   }
   if (upstreamType === PNG) {
-    validatePngChunks(upstreamBuffer)
+    validatePngChunks(upstreamBuffer, opts.maxPngChunksBeforeIdat)
   }
   if (ANIMATABLE_TYPES.includes(upstreamType) && isAnimated(upstreamBuffer)) {
     opts.logger?.warnOnce(
