@@ -1,4 +1,5 @@
 interface Selection {
+  matched?: string
   pos: number
   pref?: number
   q: number
@@ -35,6 +36,31 @@ function parse(
     }
   }
 
+  // Match a header token against the configured preferences. A regional
+  // variant such as `en-GB` also matches a bare `en` preference, so locale
+  // detection works when the header does not repeat the bare language tag
+  // (for example `Accept-Language: ko-kr` with locales `['ko', 'en']`).
+  function findPreference(token: string) {
+    const direct = lowers.get(token)
+    if (direct) {
+      return direct
+    }
+
+    let parent = token
+    while (parent.includes('-')) {
+      parent = parent.slice(0, parent.lastIndexOf('-'))
+      const match = lowers.get(parent)
+      // Only an exact preference counts here. A prefix entry such as the
+      // `en` derived from an `en-US` preference must not make `en-GB`
+      // resolve to `en-US`.
+      if (match && match.orig.toLowerCase() === parent) {
+        return match
+      }
+    }
+
+    return undefined
+  }
+
   const parts = header.split(',')
   const selections: Selection[] = []
   const map = new Set<string>()
@@ -56,8 +82,12 @@ function parse(
     }
 
     const selection: Selection = { token, pos: i, q: 1 }
-    if (preferences && lowers.has(token)) {
-      selection.pref = lowers.get(token)!.pos
+    if (preferences) {
+      const match = findPreference(token)
+      if (match) {
+        selection.pref = match.pos
+        selection.matched = match.orig
+      }
     }
 
     map.add(selection.token)
@@ -109,18 +139,15 @@ function parse(
   }
 
   const preferred: string[] = []
-  for (const selection of values) {
-    if (selection === '*') {
+  for (const selection of selections) {
+    if (selection.token === '*') {
       for (const [preference, value] of lowers) {
         if (!map.has(preference)) {
           preferred.push(value.orig)
         }
       }
-    } else {
-      const lower = selection.toLowerCase()
-      if (lowers.has(lower)) {
-        preferred.push(lowers.get(lower)!.orig)
-      }
+    } else if (selection.matched) {
+      preferred.push(selection.matched)
     }
   }
 

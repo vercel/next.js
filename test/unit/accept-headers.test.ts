@@ -74,4 +74,18 @@ describe('acceptLanguage', () => {
       'en-GB'
     )
   })
+
+  it('matches a regional variant against a bare language preference', () => {
+    expect(acceptLanguage('ko-kr', ['ko', 'en', 'fr', 'nl'])).toEqual('ko')
+    expect(acceptLanguage('en-GB', ['en', 'fr'])).toEqual('en')
+    expect(acceptLanguage('zh-Hant-TW', ['zh', 'en'])).toEqual('zh')
+    expect(acceptLanguage('en-GB;q=0.9,fr;q=0.8', ['en', 'fr'])).toEqual(
+      'en'
+    )
+    expect(acceptLanguage('en-GB,fr', ['en', 'fr'])).toEqual('en')
+  })
+
+  it('does not match a regional variant against a different region', () => {
+    expect(acceptLanguage('en-GB', ['en-US'])).toEqual('')
+  })
 })
