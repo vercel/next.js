@@ -773,6 +773,10 @@ impl EvaluateOperation for ChildProcessPool {
         self.stats.lock().snapshot()
     }
 
+    fn stopped_description(&self) -> &'static str {
+        "Node.js subprocess crashed"
+    }
+
     /// Eagerly spawn a Node.js process so it's ready when the first
     /// `operation()` is called. The process goes into the idle queue.
     /// If a node request comes in while this is still initializing, it waits

@@ -38,8 +38,9 @@ mod pool_stats;
     feature = "worker_pool"
 ))]
 mod worker_permits;
-// The child-process pool needs `tokio::process` and a TCP listener, neither of which exists on
-// wasi, so `process_pool` is inert on wasm and `worker_pool` is the only available backend there.
+// The child-process pool needs native process and IPC APIs (`tokio::process`, and a Unix socketpair
+// or a Windows named pipe), which don't exist on wasm, so `process_pool` is inert there and
+// `worker_pool` is the only available backend.
 #[cfg(all(feature = "process_pool", not(target_family = "wasm")))]
 mod process_pool;
 mod source_map;

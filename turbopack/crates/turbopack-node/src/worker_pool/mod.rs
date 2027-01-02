@@ -217,6 +217,10 @@ impl EvaluateOperation for WorkerThreadPool {
         self.state.stats.lock().snapshot()
     }
 
+    fn stopped_description(&self) -> &'static str {
+        "Node.js worker thread exited"
+    }
+
     fn pre_warm(&self) {
         // TODO: This is a no-op for worker_pool right now, only process_pool implements it
     }
