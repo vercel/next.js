@@ -82,6 +82,7 @@ describe('create-next-app', () => {
   it.each([
     ['--eslint', '^6'],
     ['--biome', '^7'],
+    ['--ultracite', '^7'],
     ['--no-linter', '^7'],
   ])('selects TypeScript dependencies for %s', async (linter, version) => {
     await useTempDir(async (cwd) => {

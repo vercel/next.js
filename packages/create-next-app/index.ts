@@ -55,6 +55,10 @@ const program = new Command(packageJson.name)
   .option('--eslint', 'Initialize with ESLint config.')
   .option('--biome', 'Initialize with Biome config.')
   .option(
+    '--ultracite',
+    'Initialize with the Ultracite presets for Biome, or for ESLint with --eslint.'
+  )
+  .option(
     '--app',
     'Initialize as an App Router project (default). Use --no-app for the Pages Router.'
   )
@@ -253,6 +257,7 @@ async function run(): Promise<void> {
       typescript: true,
       eslint: false,
       linter: 'eslint',
+      ultracite: false,
       tailwind: true,
       srcDir: false,
       importAlias: '@/*',
@@ -273,7 +278,8 @@ async function run(): Promise<void> {
       key: keyof typeof defaults | 'agentFeedback'
       values?: Record<string, string>
       flags?: Record<string, string>
-      legacyFlags?: string[]
+      /** Other flags that also decide this setting. */
+      otherFlags?: string[]
     }
 
     const displayConfig: DisplayConfigItem[] = [
@@ -286,7 +292,11 @@ async function run(): Promise<void> {
         key: 'linter',
         values: { eslint: 'ESLint', biome: 'Biome', none: 'None' },
         flags: { eslint: '--eslint', biome: '--biome', none: '--no-linter' },
-        legacyFlags: ['--no-eslint'],
+        otherFlags: ['--no-eslint', '--ultracite'],
+      },
+      {
+        key: 'ultracite',
+        values: { true: 'Ultracite' },
       },
       {
         key: 'reactCompiler',
@@ -470,6 +480,11 @@ async function run(): Promise<void> {
     const noLinter =
       args.includes('--no-linter') || args.includes('--no-eslint')
 
+    // The Ultracite presets need a linter, so asking for them alone picks Biome.
+    if (opts.ultracite && !opts.eslint && !noLinter) {
+      opts.biome = true
+    }
+
     if (!opts.eslint && !opts.biome && !noLinter && !opts.api) {
       if (skipPrompt) {
         const preferredLinter = getPrefOrDefault('linter')
@@ -530,6 +545,29 @@ async function run(): Promise<void> {
       opts.biome = false
       preferences.linter = 'none'
       preferences.eslint = false
+    }
+
+    if (!opts.eslint && !opts.biome) {
+      opts.ultracite = false
+    } else if (opts.ultracite) {
+      preferences.ultracite = true
+    } else if (!args.includes('--no-ultracite')) {
+      if (skipPrompt) {
+        opts.ultracite = getPrefOrDefault('ultracite')
+      } else {
+        const styledUltracite = blue('Ultracite')
+        const { ultracite } = await prompts({
+          onState: onPromptState,
+          type: 'toggle',
+          name: 'ultracite',
+          message: `Would you like to use the stricter ${styledUltracite} presets for ${opts.biome ? 'Biome' : 'ESLint'}?`,
+          initial: getPrefOrDefault('ultracite'),
+          active: 'Yes',
+          inactive: 'No',
+        })
+        opts.ultracite = Boolean(ultracite)
+        preferences.ultracite = Boolean(ultracite)
+      }
     }
 
     if (
@@ -734,7 +772,7 @@ async function run(): Promise<void> {
         // Skip options the user already specified explicitly
         const explicitFlags = [
           ...Object.values(config.flags),
-          ...(config.legacyFlags ?? []),
+          ...(config.otherFlags ?? []),
         ]
         const wasExplicit = process.argv.some((arg) =>
           explicitFlags.includes(arg)
@@ -799,6 +837,7 @@ async function run(): Promise<void> {
       tailwind: opts.tailwind,
       eslint: opts.eslint,
       biome: opts.biome,
+      ultracite: opts.ultracite,
       app: opts.app,
       srcDir: opts.srcDir,
       importAlias: opts.importAlias,
@@ -836,6 +875,7 @@ async function run(): Promise<void> {
       typescript: opts.typescript,
       eslint: opts.eslint,
       biome: opts.biome,
+      ultracite: opts.ultracite,
       tailwind: opts.tailwind,
       app: opts.app,
       srcDir: opts.srcDir,
