@@ -1,4 +1,15 @@
+'use client'
+
 import { styles } from '../styles/access-error-styles'
+
+function toggleStyleOnHide(style: HTMLStyleElement | null) {
+  if (!style) return
+
+  style.media = ''
+  return () => {
+    style.media = 'not all'
+  }
+}
 
 export function HTTPAccessErrorFallback({
   status,
@@ -14,7 +25,14 @@ export function HTTPAccessErrorFallback({
       {/* </head> */}
       <div style={styles.error}>
         <div>
+          {/*
+           * A hidden Activity can mount a new style without attaching its ref.
+           * Keep server-rendered styles active before hydration.
+           */}
           <style
+            media={typeof window === 'undefined' ? undefined : 'not all'}
+            suppressHydrationWarning
+            ref={toggleStyleOnHide}
             dangerouslySetInnerHTML={{
               /* Minified CSS from
                 body { margin: 0; color: #000; background: #fff; }
