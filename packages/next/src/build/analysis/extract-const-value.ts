@@ -1,15 +1,22 @@
 import type {
   ArrayExpression,
+  ArrayPattern,
+  AssignmentPattern,
+  AssignmentPatternProperty,
   BooleanLiteral,
   ExportDeclaration,
   Identifier,
+  KeyValuePatternProperty,
   KeyValueProperty,
   Module,
   Node,
   NullLiteral,
   NumericLiteral,
   ObjectExpression,
+  ObjectPattern,
+  Pattern,
   RegExpLiteral,
+  RestElement,
   StringLiteral,
   TemplateLiteral,
   TsAsExpression,
@@ -57,6 +64,34 @@ function isObjectExpression(node: Node): node is ObjectExpression {
 
 function isKeyValueProperty(node: Node): node is KeyValueProperty {
   return node.type === 'KeyValueProperty'
+}
+
+function isArrayPattern(node: Node): node is ArrayPattern {
+  return node.type === 'ArrayPattern'
+}
+
+function isObjectPattern(node: Node): node is ObjectPattern {
+  return node.type === 'ObjectPattern'
+}
+
+function isAssignmentPattern(node: Node): node is AssignmentPattern {
+  return node.type === 'AssignmentPattern'
+}
+
+function isRestElement(node: Node): node is RestElement {
+  return node.type === 'RestElement'
+}
+
+function isKeyValuePatternProperty(
+  node: Node
+): node is KeyValuePatternProperty {
+  return node.type === 'KeyValuePatternProperty'
+}
+
+function isAssignmentPatternProperty(
+  node: Node
+): node is AssignmentPatternProperty {
+  return node.type === 'AssignmentPatternProperty'
 }
 
 function isRegExpLiteral(node: Node): node is RegExpLiteral {
@@ -224,6 +259,45 @@ function extractValue(node: Node, path?: string[]): ExtractValueResult {
       path: formatCodePath(path),
     }
   }
+}
+
+/**
+ * Returns the names bound by a destructuring pattern, in source order.
+ *
+ * Property keys are not bindings, so `{ dynamic: local }` yields `local` while
+ * `{ dynamic }` and `{ dynamic = 'auto' }` yield `dynamic`.
+ */
+export function getDestructuredBindingNames(pattern: Pattern): string[] {
+  const names: string[] = []
+
+  // Patterns nest (arrays, objects, defaults, rest), so walk them depth-first
+  // and in source order.
+  const collect = (current: Pattern): void => {
+    if (isIdentifier(current)) {
+      names.push(current.value)
+    } else if (isArrayPattern(current)) {
+      for (const element of current.elements) {
+        if (element) collect(element)
+      }
+    } else if (isObjectPattern(current)) {
+      for (const property of current.properties) {
+        if (isKeyValuePatternProperty(property)) {
+          collect(property.value)
+        } else if (isAssignmentPatternProperty(property)) {
+          collect(property.key)
+        } else if (isRestElement(property)) {
+          collect(property.argument)
+        }
+      }
+    } else if (isAssignmentPattern(current)) {
+      collect(current.left)
+    } else if (isRestElement(current)) {
+      collect(current.argument)
+    }
+  }
+
+  collect(pattern)
+  return names
 }
 
 /**

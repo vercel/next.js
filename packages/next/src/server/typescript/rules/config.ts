@@ -238,6 +238,27 @@ type AsObjectKey<Value> = Value extends string
     ? `${Value}`
     : never
 
+/**
+ * Route segment configs. Their values are read from a single exported
+ * identifier at build time, so a destructuring pattern binding one of these
+ * names hides the export from those readings and is reported below.
+ */
+const ROUTE_SEGMENT_CONFIG_EXPORTS = [
+  'config',
+  'dynamic',
+  'dynamicParams',
+  'ensureStatic',
+  'experimental_ppr',
+  'fetchCache',
+  'instant',
+  'maxDuration',
+  'prefetch',
+  'preferredRegion',
+  'revalidate',
+  'runtime',
+  'unstable_dynamicStaleTime',
+]
+
 function visitEntryConfig(
   fileName: string,
   position: number,
@@ -626,10 +647,46 @@ const config = {
 
     const diagnostics: tsModule.Diagnostic[] = []
 
+    // Route segment configs are read from the exported identifier at build
+    // time, so a binding created by a destructuring pattern (`export const
+    // { dynamic } = ...`) is invisible to that reading while the runtime still
+    // uses the exported value.
+    const collectDestructuredBindingNames = (
+      pattern: tsModule.BindingPattern
+    ): Array<[string, tsModule.Node]> => {
+      const names: Array<[string, tsModule.Node]> = []
+      for (const element of pattern.elements) {
+        if (element.kind === ts.SyntaxKind.OmittedExpression) continue
+        const elementName = (element as tsModule.BindingElement).name
+        if (ts.isIdentifier(elementName)) {
+          names.push([elementName.text, elementName])
+        } else {
+          names.push(...collectDestructuredBindingNames(elementName))
+        }
+      }
+      return names
+    }
+
     // Check if it has correct option exports
     if (ts.isVariableDeclarationList(node.declarationList)) {
       for (const declaration of node.declarationList.declarations) {
         const name = declaration.name
+        if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+          for (const [boundName, boundNode] of collectDestructuredBindingNames(
+            name
+          )) {
+            if (!ROUTE_SEGMENT_CONFIG_EXPORTS.includes(boundName)) continue
+            diagnostics.push({
+              file: source,
+              category: ts.DiagnosticCategory.Error,
+              code: NEXT_TS_ERRORS.INVALID_DESTRUCTURED_EXPORT,
+              messageText: `Route segment config "${boundName}" cannot be destructured. Use \`export const ${boundName} = ...\` instead.`,
+              start: boundNode.getStart(),
+              length: boundNode.getWidth(),
+            })
+          }
+          continue
+        }
         if (ts.isIdentifier(name)) {
           if (!ALLOWED_EXPORTS.includes(name.text) && !API_DOCS[name.text]) {
             diagnostics.push({
