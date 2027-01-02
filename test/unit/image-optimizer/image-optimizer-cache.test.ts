@@ -15,6 +15,8 @@ import {
   type IncrementalCacheValue,
 } from 'next/dist/server/response-cache/types'
 import type { NextConfigRuntime } from 'next/dist/server/config-shared'
+import { imageConfigDefault } from 'next/dist/shared/lib/image-config'
+import type { IncomingMessage } from 'http'
 
 const minimumCacheTTL = 14400
 
@@ -114,6 +116,41 @@ describe('ImageOptimizerCache', () => {
         isStale: true,
         cacheControl: { revalidate: 30 },
       })
+    })
+  })
+
+  describe('validateParams', () => {
+    // Load the source module so these tests exercise the current code
+    // without a rebuild of `next/dist`; the `next/dist` declaration types it.
+    const {
+      ImageOptimizerCache: SourceImageOptimizerCache,
+    }: typeof import('next/dist/server/image-optimizer') = require('../../../packages/next/src/server/image-optimizer')
+    const nextConfig = { images: imageConfigDefault } as NextConfigRuntime
+    const req = { headers: {} } as IncomingMessage
+
+    it.each(['/%zz', '/%', '/_next/%E0%A4%A'])(
+      'returns an error for the malformed relative url %s',
+      (url) => {
+        expect(
+          SourceImageOptimizerCache.validateParams(
+            req,
+            { url, w: '64', q: '75' },
+            nextConfig,
+            false
+          )
+        ).toEqual({ errorMessage: '"url" parameter is invalid' })
+      }
+    )
+
+    it('still rejects an encoded recursive url', () => {
+      expect(
+        SourceImageOptimizerCache.validateParams(
+          req,
+          { url: '/%5Fnext/image', w: '64', q: '75' },
+          nextConfig,
+          false
+        )
+      ).toEqual({ errorMessage: '"url" parameter cannot be recursive' })
     })
   })
 })
