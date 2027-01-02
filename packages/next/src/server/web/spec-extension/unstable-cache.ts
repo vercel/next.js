@@ -34,7 +34,8 @@ async function cacheNewResult<T>(
   tags: string[],
   revalidate: number | false | undefined,
   fetchIdx: number,
-  fetchUrl: string
+  fetchUrl: string,
+  startedAt: number
 ): Promise<unknown> {
   await incrementalCache.set(
     cacheKey,
@@ -50,7 +51,7 @@ async function cacheNewResult<T>(
       revalidate:
         typeof revalidate !== 'number' ? CACHE_ONE_YEAR_SECONDS : revalidate,
     },
-    { fetchCache: true, tags, fetchIdx, fetchUrl }
+    { fetchCache: true, tags, fetchIdx, fetchUrl, startedAt }
   )
   return
 }
@@ -269,6 +270,7 @@ export function unstable_cache<T extends Callback>(
                 // Check if there's already a pending revalidation to avoid duplicate work
                 if (!workStore.pendingRevalidates[invocationKey]) {
                   // Create the revalidation promise
+                  const startedAt = performance.timeOrigin + performance.now()
                   const revalidationPromise = workUnitAsyncStorage
                     .run(innerCacheStore, cb, ...args)
                     .then(async (result) => {
@@ -279,7 +281,8 @@ export function unstable_cache<T extends Callback>(
                         tags,
                         revalidate,
                         fetchIdx,
-                        fetchUrl
+                        fetchUrl,
+                        startedAt
                       )
                       return result
                     })
@@ -324,6 +327,7 @@ export function unstable_cache<T extends Callback>(
         }
 
         // If we got this far then we had an invalid cache entry and need to generate a new one
+        const startedAt = performance.timeOrigin + performance.now()
         const result = await workUnitAsyncStorage.run(
           innerCacheStore,
           cb,
@@ -345,7 +349,8 @@ export function unstable_cache<T extends Callback>(
             tags,
             revalidate,
             fetchIdx,
-            fetchUrl
+            fetchUrl,
+            startedAt
           )
         }
 
@@ -385,6 +390,7 @@ export function unstable_cache<T extends Callback>(
         }
 
         // If we got this far then we had an invalid cache entry and need to generate a new one
+        const startedAt = performance.timeOrigin + performance.now()
         const result = await workUnitAsyncStorage.run(
           innerCacheStore,
           cb,
@@ -401,7 +407,8 @@ export function unstable_cache<T extends Callback>(
           tags,
           revalidate,
           fetchIdx,
-          fetchUrl
+          fetchUrl,
+          startedAt
         )
         return result
       }
