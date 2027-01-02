@@ -66,6 +66,9 @@ async function buildRemote(
               './shared-commonjs': './shared-commonjs.cjs',
             },
             shared: {
+              // App Router renders with its own React, which can differ from the
+              // installed version. Elements must come from the host's copy.
+              react: { import: false, singleton: true, requiredVersion: false },
               'alias-share': {
                 import: false,
                 strictVersion: true,
