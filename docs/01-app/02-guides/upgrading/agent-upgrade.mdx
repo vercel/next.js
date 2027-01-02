@@ -59,9 +59,23 @@ For App Router projects on Next.js 16.3 or later, the policy currently prepares 
 npx next@canary upgrade --agent=experimental-future
 ```
 
-Pages Router projects can use it for version upgrades, but it does not offer Cache Components until the project uses the App Router.
+To adopt individual features directly, see [Migrating to Cache Components](/docs/app/guides/migrating-to-cache-components#use-the-adoption-skill-recommended) and [Adopting Partial Prefetching](/docs/app/guides/adopting-partial-prefetching#use-the-adoption-skill-recommended).
 
-To adopt new features today, use their adoption Skills directly. See [Migrating to Cache Components](/docs/app/guides/migrating-to-cache-components#use-the-adoption-skill-recommended) and [Adopting Partial Prefetching](/docs/app/guides/adopting-partial-prefetching#use-the-adoption-skill-recommended).
+### Migrate Pages Router routes
+
+Use the same `experimental-future` command to migrate Pages Router UI to the App Router with Cache Components. Use `--agent=latest` instead if you only want to update dependencies and keep your router.
+
+The CLI looks for page files using the app's configured extensions. It prepares the migration even if the target version is already installed or a mixed app has enabled Cache Components. API routes and special files such as `_app` alone don't trigger a router migration. Static exports need a server deployment before they can use Cache Components.
+
+The agent confirms the scope with you unless you already requested the migration. By default, it reuses your components and data loaders and leaves independent API routes in place. You can ask it to migrate in stages instead.
+
+The agent aims to move all requested pages in one change. Navigating between routers loads a new document, so it moves pages together when navigation needs to preserve state, such as an unsaved draft. If a required behavior cannot be preserved, the agent keeps that group on Pages, continues with independent groups, and reports the migration as incomplete.
+
+The checker distinguishes verifying the agreed scope (`scopeVerified`) from migrating every original route off Pages (`fullMigration`). It also reports expected App Router and Cache Components transitions in `frameworkChanges`—such as automatic static Pages gaining shared caching, HTML-limited link previews bypassing static output, dynamic `getServerSideProps` routes streaming behind `<Suspense>`, hybrid cross-router loads becoming soft navigations, and additive metadata tags—separately from behavioral regressions so you can review them explicitly.
+
+The CLI saves a route inventory, request plan, progress file and checker alongside the temporary guides. The agent records a baseline from the original local production build, then replays the same requests after migration. The checker compares route ownership against the original plan and checks status codes, redirects, cache headers, locale behavior and custom 404 pages. It can also replay selected browser interactions with Playwright and check freshness with an isolated update fixture. The agent checks authentication and other behavior outside those samples separately, reviews the diff and reports any retained or blocked routes.
+
+For the manual steps, see [Migrating from Pages to App](/docs/app/guides/migrating/app-router-migration).
 
 ## What the command does
 
