@@ -1331,6 +1331,8 @@ export default async function getBaseWebpackConfig(
             : config.assetPrefix
           : ''
       }/_next/`,
+      // Node.js loads workers from disk, not from the public URL
+      ...(isNodeServer ? { workerPublicPath: './' } : {}),
       path: !dev && isNodeServer ? path.join(outputPath, 'chunks') : outputPath,
       // On the server we don't use hashes
       filename: isNodeOrEdgeCompilation
