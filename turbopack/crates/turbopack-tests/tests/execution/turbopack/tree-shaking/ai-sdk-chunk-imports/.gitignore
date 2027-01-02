@@ -1,0 +1,5 @@
+# The ai-sdk fixtures mirror published package layouts, which keep their
+# compiled chunks in `dist/`. The repository root ignores any `dist` directory,
+# so re-include them here.
+!dist/
+!dist/**
