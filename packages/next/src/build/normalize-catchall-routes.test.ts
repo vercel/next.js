@@ -600,6 +600,20 @@ describe('normalizeCatchallRoutes', () => {
       expect(unmatchedAppPages).toEqual([])
     })
 
+    it('keeps metadata routes when a grouped catch-all cannot render', () => {
+      const appPaths = {
+        '/tasks': ['/(dashboard)/tasks/page'],
+        '/[...all]': ['/(dashboard)/@modal/[...all]/page'],
+        '/sitemap.xml': ['/sitemap'],
+        '/robots.txt': ['/robots'],
+      }
+
+      normalizeCatchAllRoutes(appPaths, { strictRouteMatching: true })
+
+      expect(appPaths['/sitemap.xml']).toEqual(['/sitemap'])
+      expect(appPaths['/robots.txt']).toEqual(['/robots'])
+    })
+
     it('drops a catch-all matcher after its last direct entry is pruned', () => {
       const appPaths = {
         '/[...slug]': ['/@sidebar/[...slug]/page'],

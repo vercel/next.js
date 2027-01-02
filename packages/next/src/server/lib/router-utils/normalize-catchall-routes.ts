@@ -248,12 +248,16 @@ function pruneUnrenderableCatchAllRoutes(
     )
     if (remainingAppPaths === matchedAppPaths) continue
 
-    if (
-      !remainingAppPaths.some((appPath) => normalizer.normalize(appPath) === route)
-    ) {
-      delete appPaths[route]
-    } else {
+    // Only catch-alls can be inherited. Direct metadata paths like /sitemap
+    // need not normalize to their public URL (/sitemap.xml).
+    const hasDirectEntry = remainingAppPaths.some(
+      (appPath) =>
+        !isCatchAllRoute(appPath) || normalizer.normalize(appPath) === route
+    )
+    if (hasDirectEntry) {
       appPaths[route] = remainingAppPaths
+    } else {
+      delete appPaths[route]
     }
   }
 }
