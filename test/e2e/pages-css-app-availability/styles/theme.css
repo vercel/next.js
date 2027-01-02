@@ -1,0 +1,8 @@
+#title {
+  --app-css: theme;
+  color: rgb(2, 0, 0);
+}
+
+.themed {
+  color: rgb(2, 0, 0);
+}

@@ -122,7 +122,8 @@ pub(super) type ChunkGroupStyles = Vec<Vec<ResolvedVc<Box<dyn ChunkableModule>>>
 ///
 /// Both style-groups algorithms decide how to batch style modules from the style lists of all chunk
 /// groups. A chunk group only emits the modules that aren't available from the context it is
-/// chunked in, e.g. a dynamic `import()` doesn't emit the CSS its parent already loaded. Without
+/// chunked in, e.g. a dynamic `import()` doesn't emit the CSS its parent already loaded, and an
+/// entry doesn't emit the CSS of another entry that is always loaded before it. Without
 /// this filtering, the algorithms would see memberships that never materialize, which splits the
 /// parent's CSS into more chunks than necessary, and can make a child's import order constrain
 /// CSS the parent loads before the child.
@@ -133,7 +134,7 @@ pub(super) type ChunkGroupStyles = Vec<Vec<ResolvedVc<Box<dyn ChunkableModule>>>
 /// modules are kept:
 ///
 /// - When the chunking context doesn't split async imports, async chunk groups are chunked inline
-///   and nothing is removed.
+///   and nothing is removed from any chunk group.
 /// - When the chunk groups of any style module in a list are missing or inconsistent, that whole
 ///   list is kept.
 /// - A module that would be removed from every chunk group listing it is kept everywhere, so that
@@ -151,13 +152,16 @@ pub(super) async fn remove_styles_available_from_parents(
             chunk_groups.len()
         );
     }
-    // Only async chunk groups can have modules removed, so don't compute anything when none of them
-    // has any style module.
-    let has_async_styles = chunk_groups
+    // Only async chunk groups and nested entries can have modules removed, so don't compute
+    // anything when none of them has any style module.
+    let has_removable_styles = chunk_groups
         .iter()
         .zip(styles.iter())
-        .any(|(group, styles)| matches!(group, ChunkGroup::Async(_)) && !styles.is_empty());
-    if !has_async_styles || !chunking_context.chunk_loading().await?.can_split_async() {
+        .any(|(group, styles)| {
+            matches!(group, ChunkGroup::Async(_) | ChunkGroup::NestedEntry { .. })
+                && !styles.is_empty()
+        });
+    if !has_removable_styles || !chunking_context.chunk_loading().await?.can_split_async() {
         return Ok(());
     }
     let nested_async_availability = *chunking_context

@@ -64,12 +64,16 @@ struct Case {
     /// `(file name, content)`. Files ending in `.css` without an explicit content get a unique
     /// rule derived from their name.
     files: &'static [(&'static str, &'static str)],
-    /// Entry modules, one entry chunk group each.
+    /// Entry modules, one entry chunk group each, that aren't nested in another one.
     entries: &'static [&'static str],
     /// Modules that are additionally registered as explicit async chunk group roots.
     async_roots: &'static [&'static str],
     /// `(chunk group, worker module)`: the web workers each chunk group starts.
     workers: &'static [(&'static str, &'static str)],
+    /// `(entry, parent)`: entry modules that get an entry chunk group nested in the one of
+    /// `parent`, i.e. always chunked with it available. The parent is a nested entry if it is
+    /// listed here before, and one of `entries` otherwise.
+    nested_entries: &'static [(&'static str, &'static str)],
     /// The CSS files each chunk group imports, directly or through its modules. Written by hand,
     /// so that the checks don't depend on what chunking produces. Every chunk group must be
     /// listed.
@@ -220,6 +224,23 @@ async fn observe_operation(
             heuristics: EntryHeuristics::default(),
         })
         .collect::<Vec<_>>();
+    let mut nested_entries: Vec<(&str, ChunkGroupEntry)> = Vec::new();
+    for (name, parent) in case.nested_entries {
+        let parent = match nested_entries.iter().find(|(name, _)| name == parent) {
+            Some((_, entry)) => entry.clone(),
+            None => ChunkGroupEntry::Entry {
+                modules: vec![module_for(parent).await?],
+                heuristics: EntryHeuristics::default(),
+            },
+        };
+        let entry = ChunkGroupEntry::NestedEntry {
+            parent: Box::new(parent),
+            modules: vec![module_for(name).await?],
+            heuristics: EntryHeuristics::default(),
+        };
+        chunk_group_entries.push(entry.clone());
+        nested_entries.push((name, entry));
+    }
     if !case.async_roots.is_empty() {
         // An explicit async root must be the same module as the one the dynamic `import()`
         // resolves to, so look it up in a graph without the explicit roots first.
@@ -312,6 +333,64 @@ async fn observe_operation(
             label: RcStr::from(*name),
             group: format!("entry {name}").into(),
             loaded_before: Vec::new(),
+            path: Vec::new(),
+        });
+    }
+    // The key of each nested entry, and the CSS that is loaded after it, including its parents'.
+    let mut nested: Vec<(&str, ChunkGroupKey, Vec<RcStr>)> = Vec::new();
+    for (name, parent) in case.nested_entries {
+        let (parent_key, loaded_before) = match nested.iter().find(|(name, ..)| name == parent) {
+            Some((_, key, loaded)) => (key.clone(), loaded.clone()),
+            None => {
+                let key = ChunkGroupKey::Entry(vec![module_for(parent).await?]);
+                let result = chunking_context
+                    .chunk_group(
+                        ident(parent)?,
+                        smallvec![key.clone()],
+                        *module_graph,
+                        AvailabilityInfo::root(),
+                    )
+                    .await?;
+                let loaded = css_assets(&result.assets.await?)
+                    .await?
+                    .into_iter()
+                    .flat_map(|(_, modules)| modules)
+                    .collect();
+                (key, loaded)
+            }
+        };
+        let key = ChunkGroupKey::NestedEntry {
+            parent: module_graph
+                .chunk_group_info()
+                .get_index_of(parent_key.clone())
+                .await?
+                .into(),
+            entries: vec![module_for(name).await?],
+        };
+        // Only the parent itself is available, not what is available to the parent.
+        let availability = AvailabilityInfo::root()
+            .with_chunk_group(module_graph, parent_key)
+            .await?;
+        let label = RcStr::from(format!("{parent} + {name}"));
+        let result = chunking_context
+            .chunk_group(
+                ident(&label)?,
+                smallvec![key.clone()],
+                *module_graph,
+                availability,
+            )
+            .await?;
+        let mut loaded = loaded_before.clone();
+        for (_, modules) in css_assets(&result.assets.await?).await? {
+            loaded.extend(modules);
+        }
+        nested.push((name, key.clone(), loaded));
+        pending.push(Pending {
+            key,
+            availability,
+            label,
+            group: format!("nested entry {name}").into(),
+            loaded_before,
             path: Vec::new(),
         });
     }
@@ -457,6 +536,7 @@ static CASES: &[Case] = &[
         entries: &["entry.js"],
         async_roots: &[],
         workers: &[],
+        nested_entries: &[],
         imported_css: &[
             ("entry entry.js", &["g1.css", "g2.css", "g3.css", "g4.css"]),
             ("async child.js", &["g3.css", "g2.css", "own.css"]),
@@ -476,6 +556,7 @@ static CASES: &[Case] = &[
         entries: &["a.js", "b.js"],
         async_roots: &[],
         workers: &[],
+        nested_entries: &[],
         imported_css: &[
             ("entry a.js", &["s.css"]),
             ("entry b.js", &["b.css"]),
@@ -503,6 +584,7 @@ static CASES: &[Case] = &[
         entries: &["entry.js"],
         async_roots: &[],
         workers: &[],
+        nested_entries: &[],
         imported_css: &[
             ("entry entry.js", &["g1.css", "g2.css"]),
             ("async mid.js", &["m.css"]),
@@ -529,6 +611,7 @@ static CASES: &[Case] = &[
         entries: &["entry.js"],
         async_roots: &[],
         workers: &[],
+        nested_entries: &[],
         imported_css: &[
             ("entry entry.js", &["g1.css"]),
             ("async x.js", &["x.css", "g1.css"]),
@@ -549,6 +632,7 @@ static CASES: &[Case] = &[
         entries: &["entry.js", "entry2.js"],
         async_roots: &[],
         workers: &[],
+        nested_entries: &[],
         imported_css: &[
             ("entry entry.js", &["g1.css"]),
             ("async child.js", &["g3.css", "g4.css"]),
@@ -573,6 +657,7 @@ static CASES: &[Case] = &[
         entries: &["entry.js"],
         async_roots: &[],
         workers: &[],
+        nested_entries: &[],
         imported_css: &[
             // Chunking follows the shared reference inline.
             ("entry entry.js", &["g1.css", "l.css"]),
@@ -595,6 +680,7 @@ static CASES: &[Case] = &[
         entries: &["entry.js"],
         async_roots: &["lazy.js"],
         workers: &[],
+        nested_entries: &[],
         imported_css: &[
             ("entry entry.js", &["g1.css", "g2.css"]),
             ("async lazy.js", &["g1.css", "t.css"]),
@@ -626,6 +712,7 @@ static CASES: &[Case] = &[
         entries: &["entry.js"],
         async_roots: &[],
         workers: &[("entry entry.js", "outer.js"), ("async mid.js", "inner.js")],
+        nested_entries: &[],
         imported_css: &[
             ("entry entry.js", &[]),
             ("worker outer.js", &[]),
@@ -658,6 +745,7 @@ static CASES: &[Case] = &[
         entries: &["entry.js"],
         async_roots: &[],
         workers: &[],
+        nested_entries: &[],
         imported_css: &[
             (
                 "entry entry.js",
@@ -673,6 +761,111 @@ static CASES: &[Case] = &[
                     "own.css",
                 ],
             ),
+        ],
+    },
+    // 9: two pages that are always loaded after `app.js`, and import some of its CSS again.
+    Case {
+        name: "nested-entries",
+        files: &[
+            (
+                "app.js",
+                "import './a1.css'\nimport './a2.css'\nimport './a3.css'\nimport './a4.css'\n",
+            ),
+            (
+                "page.js",
+                "import './a3.css'\nimport './a2.css'\nimport './p.css'\nimport('./child.js')\n",
+            ),
+            ("page2.js", "import './a2.css'\nimport './q.css'\n"),
+            (
+                "child.js",
+                "import './p.css'\nimport './a1.css'\nimport './c.css'\n",
+            ),
+            ("a1.css", ""),
+            ("a2.css", ""),
+            ("a3.css", ""),
+            ("a4.css", ""),
+            ("p.css", ""),
+            ("q.css", ""),
+            ("c.css", ""),
+        ],
+        entries: &["app.js"],
+        async_roots: &[],
+        workers: &[],
+        nested_entries: &[("page.js", "app.js"), ("page2.js", "app.js")],
+        imported_css: &[
+            ("entry app.js", &["a1.css", "a2.css", "a3.css", "a4.css"]),
+            ("nested entry page.js", &["a3.css", "a2.css", "p.css"]),
+            ("nested entry page2.js", &["a2.css", "q.css"]),
+            ("async child.js", &["p.css", "a1.css", "c.css"]),
+        ],
+    },
+    // 10: an entry nested in a nested entry. `z1.css` is only provided by the outermost one.
+    Case {
+        name: "nested-entry-chain",
+        files: &[
+            ("z.js", "import './z1.css'\nimport './z2.css'\n"),
+            (
+                "y.js",
+                "import './y1.css'\nimport './y2.css'\nimport './y3.css'\nimport './z2.css'\n",
+            ),
+            (
+                "x.js",
+                "import './z1.css'\nimport './y2.css'\nimport './y1.css'\nimport './x.css'\n",
+            ),
+            ("z1.css", ""),
+            ("z2.css", ""),
+            ("y1.css", ""),
+            ("y2.css", ""),
+            ("y3.css", ""),
+            ("x.css", ""),
+        ],
+        entries: &["z.js"],
+        async_roots: &[],
+        workers: &[],
+        nested_entries: &[("y.js", "z.js"), ("x.js", "y.js")],
+        imported_css: &[
+            ("entry z.js", &["z1.css", "z2.css"]),
+            (
+                "nested entry y.js",
+                &["y1.css", "y2.css", "y3.css", "z2.css"],
+            ),
+            (
+                "nested entry x.js",
+                &["z1.css", "y2.css", "y1.css", "x.css"],
+            ),
+        ],
+    },
+    // 11: a page that is an entry of its own and also nested in `app.js`.
+    Case {
+        name: "nested-and-plain-entry",
+        files: &[
+            (
+                "app.js",
+                "import './a1.css'\nimport './a2.css'\nimport './a3.css'\n",
+            ),
+            (
+                "page.js",
+                "import './a2.css'\nimport './p.css'\nimport('./child.js')\n",
+            ),
+            (
+                "child.js",
+                "import './a1.css'\nimport './p.css'\nimport './c.css'\n",
+            ),
+            ("a1.css", ""),
+            ("a2.css", ""),
+            ("a3.css", ""),
+            ("p.css", ""),
+            ("c.css", ""),
+        ],
+        entries: &["app.js", "page.js"],
+        async_roots: &[],
+        workers: &[],
+        nested_entries: &[("page.js", "app.js")],
+        imported_css: &[
+            ("entry app.js", &["a1.css", "a2.css", "a3.css"]),
+            ("entry page.js", &["a2.css", "p.css"]),
+            ("nested entry page.js", &["a2.css", "p.css"]),
+            ("async child.js", &["a1.css", "p.css", "c.css"]),
         ],
     },
 ];
@@ -827,6 +1020,15 @@ impl Observed {
 }
 
 impl ObservedContext {
+    /// The CSS modules in the own CSS assets, in order.
+    fn own_modules(&self) -> Vec<&str> {
+        self.own
+            .iter()
+            .flat_map(|(_, modules)| modules)
+            .map(|module| module.as_str())
+            .collect()
+    }
+
     /// The CSS modules in effect for this context, in cascade order: what was loaded before,
     /// followed by the own CSS assets.
     fn cascade(&self) -> Vec<RcStr> {
@@ -987,12 +1189,7 @@ async fn web_worker_inside_an_async_chunk_group() -> Result<()> {
         let observed = observe("nested-worker", graph_algorithm, nested).await?;
         observed.check_invariants(&what);
         let leaf = observed.find("entry.js > outer.js > mid.js > inner.js > leaf.js");
-        let own = leaf
-            .own
-            .iter()
-            .flat_map(|(_, modules)| modules)
-            .map(|module| module.as_str())
-            .collect::<Vec<_>>();
+        let own = leaf.own_modules();
         let expected: &[&str] = if nested {
             &["l.css"]
         } else {
@@ -1029,6 +1226,80 @@ async fn css_modules_between_global_css() -> Result<()> {
                 "own.css",
             ],
         );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn css_of_a_parent_entry_is_not_split() -> Result<()> {
+    for (graph_algorithm, nested) in VARIANTS {
+        let what = describe(graph_algorithm, nested);
+        let observed = observe("nested-entries", graph_algorithm, nested).await?;
+        observed.check_invariants(&what);
+        let app = observed.find("app.js");
+        assert_eq!(
+            app.own.len(),
+            1,
+            "{what}: the CSS of the parent entry must be in one chunk:\n{app:#?}"
+        );
+        app.assert_order(&what, &["a1.css", "a2.css", "a3.css", "a4.css"]);
+        observed
+            .find("app.js + page.js")
+            .assert_order(&what, &["a2.css", "a3.css", "p.css"]);
+        observed
+            .find("app.js + page.js > child.js")
+            .assert_order(&what, &["a1.css", "p.css", "c.css"]);
+    }
+    Ok(())
+}
+
+/// What is available to the parent of a nested entry isn't available to the nested entry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_entries_are_not_transitive() -> Result<()> {
+    for (graph_algorithm, nested) in VARIANTS {
+        let what = describe(graph_algorithm, nested);
+        let observed = observe("nested-entry-chain", graph_algorithm, nested).await?;
+        observed.check_invariants(&what);
+        let middle = observed.find("z.js + y.js");
+        assert_eq!(
+            middle.own_modules(),
+            ["y1.css", "y2.css", "y3.css"],
+            "{what}: {observed:#?}"
+        );
+        assert_eq!(
+            middle.own.len(),
+            1,
+            "{what}: the CSS of the parent entry must be in one chunk:\n{middle:#?}"
+        );
+        assert_eq!(
+            observed.find("y.js + x.js").own_modules(),
+            ["z1.css", "x.css"],
+            "{what}: {observed:#?}"
+        );
+    }
+    Ok(())
+}
+
+/// The nested and the plain entry of a page are chunked independently of each other, and an async
+/// child of both must work from either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn page_as_nested_and_plain_entry() -> Result<()> {
+    for (graph_algorithm, nested) in VARIANTS {
+        let what = describe(graph_algorithm, nested);
+        let observed = observe("nested-and-plain-entry", graph_algorithm, nested).await?;
+        observed.check_invariants(&what);
+        for (label, expected) in [
+            ("page.js", &["a2.css", "p.css"][..]),
+            ("app.js + page.js", &["p.css"]),
+            ("page.js > child.js", &["a1.css", "c.css"]),
+            ("app.js + page.js > child.js", &["c.css"]),
+        ] {
+            assert_eq!(
+                observed.find(label).own_modules(),
+                expected,
+                "{what}: {label}: {observed:#?}"
+            );
+        }
     }
     Ok(())
 }

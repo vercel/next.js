@@ -34,7 +34,8 @@ pub struct AvailabilityInfo {
     flags: AvailabilityFlags,
     /// Chunk groups whose contents are already available.
     available_chunk_groups: Option<ResolvedVc<AvailableChunkGroups>>,
-    /// The root ChunkGroup::Entry
+    /// The modules of the root entry chunk groups (`ChunkGroup::Entry` and
+    /// `ChunkGroup::NestedEntry`), without those of a nested entry's parent.
     entry_group: Option<ResolvedVc<Modules>>,
 }
 

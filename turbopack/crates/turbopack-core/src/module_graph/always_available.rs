@@ -3,8 +3,9 @@
 //! [`ChunkGroupInfo::module_chunk_groups`](super::chunk_group_info::ChunkGroupInfo) contains every
 //! chunk group a module is *reachable* in. A chunk group doesn't emit the modules that are
 //! available where it is chunked though, e.g. a dynamic `import()` doesn't emit what its parent
-//! already loaded. When that is the case everywhere the chunk group is chunked, the membership
-//! never materializes, and decisions about which modules to put into one chunk should ignore it.
+//! already loaded, and an entry doesn't emit what another entry that is always loaded before it
+//! provides. When that is the case everywhere the chunk group is chunked, the membership never
+//! materializes, and decisions about which modules to put into one chunk should ignore it.
 //!
 //! This only describes what is *proven* to be available. A missing module or chunk group means that
 //! the chunk group might emit the module. Availability itself has to be tested with the full
@@ -143,7 +144,7 @@ pub(super) fn compute_async_chunk_group_parents(
 /// always available in any chunk group are left out.
 ///
 /// A module is available in a chunk group when it is available in *every* context the chunk group
-/// is chunked in (see [`async_contexts`]), using the same test as chunking: its chunk groups
+/// is chunked in (see [`chunking_contexts`]), using the same test as chunking: its chunk groups
 /// intersect the available chunk groups.
 pub(super) fn compute_always_available_chunk_groups(
     chunk_groups: &[ChunkGroup],
@@ -172,11 +173,20 @@ pub(super) fn compute_always_available_chunk_groups(
     let is_explicit_root = (0..chunk_groups.len())
         .map(|index| async_parents.explicit_roots.contains(index as u32))
         .collect::<Vec<_>>();
-    let Some(contexts) = async_contexts(
+    // A parent that is out of range isn't expected. Nothing is known about that group then.
+    let entry_parents = chunk_groups
+        .iter()
+        .map(|group| match group {
+            ChunkGroup::NestedEntry { parent, .. } if *parent < chunk_groups.len() => Some(*parent),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let Some(contexts) = chunking_contexts(
         &is_async,
         &may_be_in_async_module,
         &is_explicit_root,
         &async_parents.parents,
+        &entry_parents,
         nested_async_availability,
     ) else {
         return FxHashMap::default();
@@ -215,7 +225,11 @@ fn always_available_in(chunk_groups: &Bitset, contexts: &[Option<Vec<Bitset>>]) 
 /// For each chunk group (by index), the available chunk groups of each context the group is chunked
 /// in, or `None` when nothing is known to be available in that group.
 ///
-/// - Only async chunk groups that have parents and aren't explicit roots get contexts.
+/// - A nested entry has exactly one context, in which only its parent (`entry_parents`) is
+///   available. What is available to the parent itself is not, because the caller doesn't pass it
+///   on. See [`ChunkGroup::NestedEntry`].
+/// - Other than that, only async chunk groups that have parents and aren't explicit roots get
+///   contexts.
 /// - The context through parent `P` makes `available(P) ∪ {P}` available. When nested async
 ///   availability is disabled and `P` is chunked inside of an async chunk group, chunking passes on
 ///   `P`'s own incoming availability instead, which doesn't contain `P`. That applies to async
@@ -228,11 +242,12 @@ fn always_available_in(chunk_groups: &Bitset, contexts: &[Option<Vec<Bitset>>]) 
 ///
 /// Returns `None` if the fixed point doesn't converge within the expected bound, which would be a
 /// bug; nothing is known to be available then.
-fn async_contexts(
+fn chunking_contexts(
     is_async: &[bool],
     may_be_in_async_module: &[bool],
     is_explicit_root: &[bool],
     parents: &[Vec<usize>],
+    entry_parents: &[Option<usize>],
     nested_async_availability: bool,
 ) -> Option<Vec<Option<Vec<Bitset>>>> {
     let count = is_async.len();
@@ -246,7 +261,10 @@ fn async_contexts(
         groups
     };
 
-    let mut available = vec![Bitset::new(); count];
+    let mut available = entry_parents
+        .iter()
+        .map(|parent| parent.iter().map(|&parent| parent as u32).collect())
+        .collect::<Vec<Bitset>>();
     // Every round that changes something adds at least one chunk group to some `available` set,
     // so the iteration converges within `count * count` rounds.
     let mut converged = false;
@@ -284,6 +302,9 @@ fn async_contexts(
     Some(
         (0..count)
             .map(|index| {
+                if entry_parents[index].is_some() {
+                    return Some(vec![available[index].clone()]);
+                }
                 has_contexts(index).then(|| {
                     parents[index]
                         .iter()
@@ -299,7 +320,7 @@ fn async_contexts(
 mod tests {
     use turbo_bitset::Bitset;
 
-    use super::{always_available_in, async_contexts};
+    use super::{always_available_in, chunking_contexts};
 
     fn set(bits: &[u32]) -> Bitset {
         bits.iter().copied().collect()
@@ -314,6 +335,49 @@ mod tests {
             .iter()
             .map(|contexts| contexts.as_ref().map(|c| c.iter().map(bits).collect()))
             .collect()
+    }
+
+    /// [`chunking_contexts`] without nested entries.
+    fn async_contexts(
+        is_async: &[bool],
+        may_be_in_async_module: &[bool],
+        is_explicit_root: &[bool],
+        parents: &[Vec<usize>],
+        nested_async_availability: bool,
+    ) -> Option<Vec<Option<Vec<Bitset>>>> {
+        chunking_contexts(
+            is_async,
+            may_be_in_async_module,
+            is_explicit_root,
+            parents,
+            &vec![None; is_async.len()],
+            nested_async_availability,
+        )
+    }
+
+    #[test]
+    fn entry_parents_are_not_transitive_but_reach_async_children() {
+        // 0: entry, 1: nested in 0, 2: nested in 1, 3: async child of 2
+        for nested_async_availability in [true, false] {
+            let contexts = chunking_contexts(
+                &[false, false, false, true],
+                &[false, false, false, true],
+                &[false; 4],
+                &[vec![], vec![], vec![], vec![2]],
+                &[None, Some(0), Some(1), None],
+                nested_async_availability,
+            )
+            .unwrap();
+            assert_eq!(
+                contexts_as_bits(&contexts),
+                vec![
+                    None,
+                    Some(vec![vec![0]]),
+                    Some(vec![vec![1]]),
+                    Some(vec![vec![1, 2]])
+                ]
+            );
+        }
     }
 
     #[test]
