@@ -56,6 +56,7 @@ inherits = "dev"
 debug = true
 
 [profile.release]
+opt-level = "s"
 lto = "thin"
 # codegen-units=1 disables intra-crate parallelism so LLVM sees each crate as a
 # single module, enabling better inlining and identical-function deduplication
@@ -89,153 +90,116 @@ codegen-units = 64
 inherits = "release"
 debug = true
 
-# Size-optimized crates: determined via `cargo bloat --release --crates -p next-napi-bindings`.
-# Wasmtime/cranelift crates are used by the SWC plugin transform system.
-[profile.release.package.browserslist-data]
-opt-level = "s"
+# Speed-optimized hot crates: `[profile.release]` defaults to `opt-level = "s"` so the ~880+
+# cold, glue, and dependency crates stay compact while performance-critical compiler, bundler,
+# collection, and task-engine crates keep full `opt-level = 3` optimizations.
+[profile.release.package.cssparser]
+opt-level = 3
 
-[profile.release.package.browserslist-rs]
-opt-level = "s"
+[profile.release.package.parcel_selectors]
+opt-level = 3
 
-[profile.release.package.chrono]
-opt-level = "s"
+[profile.release.package.hashbrown]
+opt-level = 3
 
-[profile.release.package.cranelift-bforest]
-opt-level = "s"
+[profile.release.package.hstr]
+opt-level = 3
 
-[profile.release.package.cranelift-codegen]
-opt-level = "s"
+[profile.release.package.indexmap]
+opt-level = 3
 
-[profile.release.package.cranelift-entity]
-opt-level = "s"
+[profile.release.package.lz4_flex]
+opt-level = 3
 
-[profile.release.package.cranelift-frontend]
-opt-level = "s"
+[profile.release.package.memchr]
+opt-level = 3
 
-[profile.release.package.gif]
-opt-level = "s"
+[profile.release.package.rustc-hash]
+opt-level = 3
 
-[profile.release.package.handlebars]
-opt-level = "s"
+[profile.release.package.xxhash-rust]
+opt-level = 3
 
-[profile.release.package.hyper]
-opt-level = "s"
+[profile.release.package.next-custom-transforms]
+opt-level = 3
 
-[profile.release.package.hyper-rustls]
-opt-level = "s"
+[profile.release.package.next-napi-bindings]
+opt-level = 3
 
-[profile.release.package.hyper-util]
-opt-level = "s"
+[profile.release.package.swc]
+opt-level = 3
 
-[profile.release.package.image]
-opt-level = "s"
+[profile.release.package.swc_atoms]
+opt-level = 3
 
-[profile.release.package.image-webp]
-opt-level = "s"
+[profile.release.package.swc_common]
+opt-level = 3
 
-[profile.release.package.lightningcss]
-opt-level = "s"
+[profile.release.package.swc_compiler_base]
+opt-level = 3
 
-# Used only by `turbopack-trace-server` for reading `.xz` trace files (not `turbo-persistence`).
-[profile.release.package.lzma-rust2]
-opt-level = "s"
+[profile.release.package.swc_ecma_codegen]
+opt-level = 3
 
-[profile.release.package.markdown]
-opt-level = "s"
+[profile.release.package.swc_ecma_minifier]
+opt-level = 3
 
-[profile.release.package.mdxjs]
-opt-level = "s"
+[profile.release.package.swc_ecma_parser]
+opt-level = 3
 
-[profile.release.package.moxcms]
-opt-level = "s"
+[profile.release.package.swc_ecma_transforms_base]
+opt-level = 3
 
-[profile.release.package.png]
-opt-level = "s"
+[profile.release.package.swc_ecma_transforms_optimization]
+opt-level = 3
 
-[profile.release.package.pxfm]
-opt-level = "s"
+[profile.release.package.swc_ecma_transforms_react]
+opt-level = 3
 
-[profile.release.package.regalloc2]
-opt-level = "s"
+[profile.release.package.swc_ecma_transforms_typescript]
+opt-level = 3
 
-[profile.release.package.regex-syntax]
-opt-level = "s"
+[profile.release.package.swc_ecma_utils]
+opt-level = 3
 
-[profile.release.package.reqwest]
-opt-level = "s"
+[profile.release.package.swc_ecma_visit]
+opt-level = 3
 
-[profile.release.package.rustls]
-opt-level = "s"
+[profile.release.package.swc_sourcemap]
+opt-level = 3
 
-[profile.release.package.rustls-webpki]
-opt-level = "s"
+[profile.release.package.turbo-bincode]
+opt-level = 3
 
-[profile.release.package.styled_jsx]
-opt-level = "s"
+[profile.release.package.turbo-persistence]
+opt-level = 3
 
-[profile.release.package.swc_css_prefixer]
-opt-level = "s"
+[profile.release.package.turbo-rcstr]
+opt-level = 3
 
-[profile.release.package.swc_ecma_compat_bugfixes]
-opt-level = "s"
+[profile.release.package.turbo-tasks]
+opt-level = 3
 
-[profile.release.package.swc_ecma_compat_es2015]
-opt-level = "s"
+[profile.release.package.turbo-tasks-backend]
+opt-level = 3
 
-[profile.release.package.swc_ecma_compat_es2022]
-opt-level = "s"
+[profile.release.package.turbo-tasks-fs]
+opt-level = 3
 
-[profile.release.package.swc_ecma_preset_env]
-opt-level = "s"
+[profile.release.package.turbo-tasks-hash]
+opt-level = 3
 
-[profile.release.package.swc_ecma_transforms_module]
-opt-level = "s"
+[profile.release.package.turbo-tasks-malloc]
+opt-level = 3
 
-[profile.release.package.swc_ecma_transforms_proposal]
-opt-level = "s"
+[profile.release.package.turbopack-core]
+opt-level = 3
 
-[profile.release.package.swc_plugin_backend_wasmtime]
-opt-level = "s"
+[profile.release.package.turbopack-ecmascript]
+opt-level = 3
 
-[profile.release.package.swc_plugin_runner]
-opt-level = "s"
-
-[profile.release.package.tokio-rustls]
-opt-level = "s"
-
-# The vendored napi glue for lightningcss; size-optimized like `lightningcss` itself.
-[profile.release.package.turbopack-lightningcss-napi]
-opt-level = "s"
-
-[profile.release.package.turbopack-trace-server]
-opt-level = "s"
-
-[profile.release.package.wasi-common]
-opt-level = "s"
-
-[profile.release.package.wasm-encoder]
-opt-level = "s"
-
-[profile.release.package.wasmparser]
-opt-level = "s"
-
-[profile.release.package.wasmtime]
-opt-level = "s"
-
-[profile.release.package.wasmtime-environ]
-opt-level = "s"
-
-[profile.release.package.wasmtime-internal-cranelift]
-opt-level = "s"
-
-[profile.release.package.wast]
-opt-level = "s"
-
-[profile.release.package.wat]
-opt-level = "s"
-
-[profile.release.package.zune-jpeg]
-opt-level = "s"
+[profile.release.package.turbopack-resolve]
+opt-level = 3
 
 [workspace.dependencies]
 # Workspace crates
