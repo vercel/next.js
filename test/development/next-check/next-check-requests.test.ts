@@ -117,6 +117,8 @@ describe('next experimental-check requests', () => {
     const details = await next.runCommand([
       'experimental-request-insights',
       'get',
+      // An id can start with a dash.
+      '--',
       requestId,
     ])
     expect(details.code).toBe(0)
