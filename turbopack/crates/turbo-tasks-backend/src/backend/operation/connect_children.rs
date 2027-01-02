@@ -170,15 +170,14 @@ pub fn connect_children(
         queue.execute(ctx);
     }
 
-    // Connecting a child varies a lot, but it's in the range of 10-30µs.
-    // Usually many tasks run in parallel and so it this operation.
-    // But sometimes there is only one task running and everybody waits on it.
-    // In this case we want to avoid a long single threaded operation.
-    // Where there are more than 10k children we parallelize the operation.
-    // This avoids long pauses of more than 30µs * 10k = 300ms.
-    // We don't want to parallelize too eagerly as spawning tasks and the temporary allocations have
-    // a cost as well.
-    const CONNECT_CHILDREN_PARALLELIZATION_THRESHOLD: usize = 10000;
+    // Connecting a child takes roughly 3-5µs, mostly for updating the aggregation tree. Usually
+    // many tasks run in parallel and so does this operation, but nothing can depend on the parent's
+    // output before it completes. For tasks that everybody waits on (e.g. building a module graph,
+    // which has thousands of children) a single threaded loop leaves all other threads idle for
+    // tens of milliseconds.
+    // Small batches stay single threaded, as spawning tasks and the temporary allocations have a
+    // cost as well.
+    const CONNECT_CHILDREN_PARALLELIZATION_THRESHOLD: usize = 500;
 
     let len = new_follower_ids.len();
     if len >= CONNECT_CHILDREN_PARALLELIZATION_THRESHOLD {
