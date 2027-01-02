@@ -5,8 +5,6 @@ describe('synthetic not-found config: ignored edge exports', () => {
     files: `${__dirname}/fixtures/not-found`,
   })
 
-  // TODO: Align Turbopack's synthetic not-found runtime with root layout inheritance.
-  // @gate !turbopack
   it('inherits the root layout runtime instead of the not-found exports', async () => {
     const response = await next.fetch('/missing')
     expect(response.status).toBe(404)
