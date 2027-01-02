@@ -2312,7 +2312,12 @@ export default async function getBaseWebpackConfig(
 
   webpack5Config.experiments = {
     layers: true,
-    cacheUnaffected: true,
+    // In dev with webpack, `cacheUnaffected` makes each compilation's
+    // `moduleMemCaches` retain `ModuleGraphConnection`s whose `condition`
+    // closures capture the previous compilation's `ModuleGraph`. Every
+    // compilation then stays reachable through `Stats.compilation`, so memory
+    // grows unbounded as on-demand entries are added and removed.
+    cacheUnaffected: isRspack || !dev,
     buildHttp: Array.isArray(config.experimental.urlImports)
       ? {
           allowedUris: config.experimental.urlImports,
