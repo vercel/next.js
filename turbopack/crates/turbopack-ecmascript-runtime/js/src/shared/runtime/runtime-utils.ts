@@ -9,6 +9,7 @@
 
 /// <reference path="./runtime-types.d.ts" />
 /// <reference path="./async-module.ts" />
+/// <reference path="./dev-extensions.ts" />
 
 type EsmNamespaceObject = Record<string, any>
 
@@ -672,8 +673,23 @@ contextPrototype.i = esmImport
 
 function asyncLoader(
   this: TurbopackBaseContext<Module>,
-  moduleId: ModuleId
+  moduleId: ModuleId,
+  dependencyId?: string
 ): Promise<Exports> {
+  if (dependencyId !== undefined && 'hot' in this.m) {
+    // A lazy proxy caches its namespace while its target can self-accept and re-import fresh
+    // versions of its own exports. Give that proxy an explicit acceptance edge in development.
+    ;(this.m as HotModule).hot.accept(dependencyId, () => {
+      // Dependency callbacks run before self-accepted targets are re-instantiated.
+      queueMicrotask(() => {
+        void asyncLoader
+          .call(this, moduleId, dependencyId)
+          .then((namespace) => {
+            exportNamespace.call(this, namespace, undefined)
+          })
+      })
+    })
+  }
   const loader = getOrInstantiateModuleFromParent(moduleId, this.m).exports as (
     importFunction: EsmImport
   ) => Promise<Exports>

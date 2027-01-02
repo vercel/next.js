@@ -169,13 +169,22 @@ function getAffectedModuleEffects(
     const module = moduleCache.get(moduleId)
     const hotState = moduleHotState.get(module)!
 
-    if (
-      // The module is not in the cache. Since this is a "modified" update,
-      // it means that the module was never instantiated before.
-      !module || // The module accepted itself without invalidating globalThis.
-      // TODO is that right?
-      (hotState.selfAccepted && !hotState.selfInvalidated)
-    ) {
+    if (!module) {
+      continue
+    }
+
+    if (hotState.selfAccepted && !hotState.selfInvalidated) {
+      // Self-accept normally stops propagation. A dynamically imported module's namespace parent
+      // still accepts the dependency explicitly so its cached namespace can be refreshed.
+      for (const parentId of module.parents) {
+        const parentHotState = moduleHotState.get(moduleCache.get(parentId))
+        if (parentHotState?.acceptedDependencies[moduleId]) {
+          if (!outdatedDependencies.has(parentId)) {
+            outdatedDependencies.set(parentId, new Set())
+          }
+          outdatedDependencies.get(parentId)!.add(moduleId)
+        }
+      }
       continue
     }
 
