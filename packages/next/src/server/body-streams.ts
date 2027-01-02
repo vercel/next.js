@@ -24,7 +24,13 @@ function replaceRequestBody<T extends IncomingMessage>(
   base: T,
   stream: Readable
 ): T {
+  const errorListeners = base.rawListeners('error')
+
   for (const key in stream) {
+    // Keep IncomingMessage.prototype._destroy so Node's HTTP request teardown
+    // suppresses errors when no 'error' listeners remain, instead of replacing
+    // it with Readable.prototype._destroy (which always emits 'error').
+    if (key === '_destroy') continue
     // TODO(as-any): pre-existing cast, not yet reviewed
     // eslint-disable-next-line @next/internal/no-as-any
     let v = stream[key as keyof Readable] as any
@@ -32,6 +38,16 @@ function replaceRequestBody<T extends IncomingMessage>(
       v = v.bind(base)
     }
     base[key as keyof T] = v
+  }
+
+  for (const listener of errorListeners) {
+    const wrapped = (listener as { listener?: (...args: unknown[]) => void })
+      .listener
+    if (typeof wrapped === 'function') {
+      base.once('error', wrapped)
+    } else {
+      base.on('error', listener as (...args: unknown[]) => void)
+    }
   }
 
   return base
