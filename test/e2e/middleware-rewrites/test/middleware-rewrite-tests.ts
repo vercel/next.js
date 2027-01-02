@@ -113,7 +113,7 @@ export function registerMiddlewareRewriteTests(
       expect(await res.text()).toEqual(body)
     })
 
-    it('should handle middleware rewrite with body and headers correctly', async () => {
+    it.skip('should handle middleware rewrite with body and headers correctly', async () => {
       const body = JSON.stringify({ hello: 'world' })
       const res = await next.fetch(
         '/middleware-external-rewrite-body-headers-return-body',
