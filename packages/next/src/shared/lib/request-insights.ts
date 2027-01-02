@@ -54,6 +54,7 @@ export type RequestInsightSpan = {
 }
 
 export type RequestInsightFetch = {
+  spanId?: string
   url?: string
   method?: string
   statusCode?: number
@@ -130,8 +131,15 @@ export function isSameRequestInsightFetch(
   first: RequestInsightFetch,
   second: RequestInsightFetch
 ): boolean {
+  if (first.spanId !== undefined && second.spanId !== undefined) {
+    return first.spanId === second.spanId
+  }
+
   return (
     first.url === second.url &&
+    (first.method === undefined ||
+      second.method === undefined ||
+      first.method === second.method) &&
     (first.index !== undefined && second.index !== undefined
       ? first.index === second.index
       : first.startTime === second.startTime)

@@ -567,6 +567,7 @@ function getFetchInsight(span: SpanStoreRecord): RequestInsightFetch | null {
   }
 
   return {
+    ...(span.spanId ? { spanId: span.spanId } : undefined),
     url: sanitizeUrl(getStringAttribute(attributes['http.url']) ?? span.url),
     method: getStringAttribute(attributes['http.method']),
     statusCode: getNumberAttribute(attributes['http.status_code']),

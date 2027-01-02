@@ -826,4 +826,97 @@ describe('request insights trace viewer', () => {
       offsetMs: 40,
     })
   })
+
+  it('matches repeated fetches to their own spans by spanId when indices repeat', () => {
+    const request = createRequest({
+      spans: [
+        {
+          name: 'root',
+          spanId: 'root',
+          startTime: 100,
+          durationMs: 100,
+        },
+        {
+          name: 'render route',
+          spanId: 'parent-a',
+          parentSpanId: 'root',
+          startTime: 105,
+          durationMs: 40,
+          attributes: {
+            'next.span_type': 'AppRender.getBodyResult',
+          },
+        },
+        {
+          name: 'generateMetadata',
+          spanId: 'parent-b',
+          parentSpanId: 'root',
+          startTime: 105,
+          durationMs: 40,
+          attributes: {
+            'next.span_type': 'ResolveMetadata.generateMetadata',
+          },
+        },
+        {
+          name: 'fetch GET https://example.com/items',
+          spanId: 'fetch-a',
+          parentSpanId: 'parent-a',
+          startTime: 110,
+          durationMs: 20,
+          attributes: {
+            'next.span_category': 'application',
+            'next.span_type': 'AppRender.fetch',
+            'next.fetch.idx': 1,
+          },
+        },
+        {
+          name: 'fetch GET https://example.com/items',
+          spanId: 'fetch-b',
+          parentSpanId: 'parent-b',
+          startTime: 115,
+          durationMs: 25,
+          attributes: {
+            'next.span_category': 'application',
+            'next.span_type': 'AppRender.fetch',
+            'next.fetch.idx': 1,
+          },
+        },
+      ],
+      fetches: [
+        {
+          spanId: 'fetch-a',
+          index: 1,
+          method: 'GET',
+          url: 'https://example.com/items',
+          startTime: 110,
+          durationMs: 20,
+          cacheStatus: 'skip',
+        },
+        {
+          spanId: 'fetch-b',
+          index: 1,
+          method: 'GET',
+          url: 'https://example.com/items',
+          startTime: 115,
+          durationMs: 25,
+          cacheStatus: 'skip',
+        },
+      ],
+    })
+
+    const fetchItems = getTraceItems(request, false).filter(
+      (item) => item.kind === 'fetch'
+    )
+    expect(fetchItems).toEqual([
+      expect.objectContaining({
+        spanId: 'fetch-a',
+        parentSpanId: 'parent-a',
+        durationMs: 20,
+      }),
+      expect.objectContaining({
+        spanId: 'fetch-b',
+        parentSpanId: 'parent-b',
+        durationMs: 25,
+      }),
+    ])
+  })
 })

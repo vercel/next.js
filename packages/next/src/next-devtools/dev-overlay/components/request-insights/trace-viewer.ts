@@ -122,29 +122,53 @@ export function getTraceItems(
   verbose: boolean,
   currentOrigin?: string
 ): TraceItem[] {
+  const fetchSpansBySpanId = new Map<string, RequestInsightSpan>()
   const fetchSpansByIndex = new Map<number, RequestInsightSpan>()
 
   for (const span of request.spans) {
+    if (!isFetchSpan(span)) continue
+    if (span.spanId) {
+      fetchSpansBySpanId.set(span.spanId, span)
+    }
     const fetchIndex = getFetchIndex(span)
-    if (isFetchSpan(span) && fetchIndex !== undefined) {
+    if (fetchIndex !== undefined) {
       fetchSpansByIndex.set(fetchIndex, span)
     }
   }
 
-  const fetchIndexes = new Set(
-    request.fetches
-      .map((fetch) => fetch.index)
-      .filter((index): index is number => index !== undefined)
-  )
+  const matchedSpanIds = new Set<string>()
+  const matchedFetchIndexes = new Set<number>()
+  const matchedSpans = new Map<RequestInsightFetch, RequestInsightSpan>()
+
+  for (const fetch of request.fetches) {
+    const matchingSpan =
+      (fetch.spanId ? fetchSpansBySpanId.get(fetch.spanId) : undefined) ??
+      (fetch.index !== undefined
+        ? fetchSpansByIndex.get(fetch.index)
+        : undefined)
+    if (matchingSpan) {
+      matchedSpans.set(fetch, matchingSpan)
+      if (matchingSpan.spanId) {
+        matchedSpanIds.add(matchingSpan.spanId)
+      } else {
+        const fetchIndex = getFetchIndex(matchingSpan)
+        if (fetchIndex !== undefined) {
+          matchedFetchIndexes.add(fetchIndex)
+        }
+      }
+    }
+  }
+
   const items: UnnestedTraceItem[] = []
 
   request.spans.forEach((span, index) => {
     const fetchIndex = getFetchIndex(span)
-    if (
+    const isMatchedFetchSpan =
       isFetchSpan(span) &&
-      fetchIndex !== undefined &&
-      fetchIndexes.has(fetchIndex)
-    ) {
+      (span.spanId
+        ? matchedSpanIds.has(span.spanId)
+        : fetchIndex !== undefined && matchedFetchIndexes.has(fetchIndex))
+    if (isMatchedFetchSpan) {
       return
     }
 
@@ -152,8 +176,7 @@ export function getTraceItems(
   })
 
   request.fetches.forEach((fetch, index) => {
-    const matchingSpan =
-      fetch.index === undefined ? undefined : fetchSpansByIndex.get(fetch.index)
+    const matchingSpan = matchedSpans.get(fetch)
     const item = getFetchTraceItem(fetch, index, matchingSpan, currentOrigin)
     if (item) {
       items.push(item)

@@ -38,7 +38,9 @@ export type RequestInsight = {
     }>
   }>
   fetches: Array<{
+    spanId?: string
     parentSpanId?: string
+    index?: number
     startTime?: number
     durationMs: number
     statusCode: number

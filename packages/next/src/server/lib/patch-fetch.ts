@@ -167,15 +167,19 @@ export function validateTags(tags: any[], description: string) {
   return validTags
 }
 
+function getValidSpanId(span: Span | undefined): string | undefined {
+  const spanId = span?.spanContext().spanId
+  return spanId && spanId !== '0000000000000000' ? spanId : undefined
+}
+
 function trackFetchMetric(
   workStore: WorkStore,
   span: Span | undefined,
-  ctx: Omit<FetchMetric, 'end' | 'idx'>
+  ctx: Omit<FetchMetric, 'end'>
 ) {
   const metric = {
     ...ctx,
     end: performance.timeOrigin + performance.now(),
-    idx: workStore.nextFetchId || 0,
   }
 
   span?.setAttributes({
@@ -196,6 +200,7 @@ function trackFetchMetric(
       requestInsightsIdentity?.requestId ?? workStore.requestId
 
     if (requestInsightsRequestId) {
+      const spanId = getValidSpanId(span)
       recordRequestInsightFetch(
         {
           requestId: requestInsightsRequestId,
@@ -203,6 +208,7 @@ function trackFetchMetric(
             requestInsightsIdentity?.htmlRequestId ?? workStore.htmlRequestId,
         },
         {
+          ...(spanId ? { spanId } : undefined),
           url: metric.url,
           method: metric.method,
           statusCode: metric.status,
@@ -985,6 +991,7 @@ export function createPatchedFetcher(
                   cacheWarning,
                   status: res.status,
                   method: clonedInit.method || 'GET',
+                  idx: fetchIdx,
                 })
               }
               if (
@@ -1185,6 +1192,7 @@ export function createPatchedFetcher(
                 cacheWarning,
                 status: cachedFetchData.status || 200,
                 method: init?.method || 'GET',
+                idx: fetchIdx,
               })
             }
 
