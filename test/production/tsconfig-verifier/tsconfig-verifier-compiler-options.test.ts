@@ -31,7 +31,6 @@ describe('tsconfig.json verifier', () => {
              ],
              "allowJs": true,
              "skipLibCheck": true,
-             "strict": false,
              "noEmit": true,
              "incremental": true,
              "module": "esnext",
@@ -44,8 +43,7 @@ describe('tsconfig.json verifier', () => {
                {
                  "name": "next"
                }
-             ],
-             "strictNullChecks": true
+             ]
            },
            "include": [
              "next-env.d.ts",
@@ -71,7 +69,6 @@ describe('tsconfig.json verifier', () => {
              ],
              "allowJs": true,
              "skipLibCheck": true,
-             "strict": false,
              "noEmit": true,
              "incremental": true,
              "module": "esnext",
@@ -84,8 +81,7 @@ describe('tsconfig.json verifier', () => {
                {
                  "name": "next"
                }
-             ],
-             "strictNullChecks": true
+             ]
            },
            "include": [
              "next-env.d.ts",
@@ -130,7 +126,6 @@ describe('tsconfig.json verifier', () => {
              ],
              "allowJs": true,
              "skipLibCheck": true,
-             "strict": false,
              "noEmit": true,
              "incremental": true,
              "resolveJsonModule": true,
@@ -140,8 +135,7 @@ describe('tsconfig.json verifier', () => {
                {
                  "name": "next"
                }
-             ],
-             "strictNullChecks": true
+             ]
            },
            "include": [
              "next-env.d.ts",
@@ -170,7 +164,6 @@ describe('tsconfig.json verifier', () => {
              ],
              "allowJs": true,
              "skipLibCheck": true,
-             "strict": false,
              "noEmit": true,
              "incremental": true,
              "resolveJsonModule": true,
@@ -180,8 +173,7 @@ describe('tsconfig.json verifier', () => {
                {
                  "name": "next"
                }
-             ],
-             "strictNullChecks": true
+             ]
            },
            "include": [
              "next-env.d.ts",
@@ -224,7 +216,6 @@ describe('tsconfig.json verifier', () => {
              ],
              "allowJs": true,
              "skipLibCheck": true,
-             "strict": false,
              "noEmit": true,
              "incremental": true,
              "module": "esnext",
@@ -236,8 +227,7 @@ describe('tsconfig.json verifier', () => {
                {
                  "name": "next"
                }
-             ],
-             "strictNullChecks": true
+             ]
            },
            "include": [
              "next-env.d.ts",
@@ -264,7 +254,6 @@ describe('tsconfig.json verifier', () => {
              ],
              "allowJs": true,
              "skipLibCheck": true,
-             "strict": false,
              "noEmit": true,
              "incremental": true,
              "module": "esnext",
@@ -276,8 +265,7 @@ describe('tsconfig.json verifier', () => {
                {
                  "name": "next"
                }
-             ],
-             "strictNullChecks": true
+             ]
            },
            "include": [
              "next-env.d.ts",

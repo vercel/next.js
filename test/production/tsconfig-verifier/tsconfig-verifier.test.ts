@@ -234,7 +234,6 @@ describe('tsconfig.json verifier', () => {
              ],
              "allowJs": true,
              "skipLibCheck": true,
-             "strict": false,
              "noEmit": true,
              "incremental": true,
              "moduleResolution": "bundler",
@@ -245,8 +244,7 @@ describe('tsconfig.json verifier', () => {
                {
                  "name": "next"
                }
-             ],
-             "strictNullChecks": true
+             ]
            }
            // in-object comment 2
            ,
@@ -282,7 +280,6 @@ describe('tsconfig.json verifier', () => {
              ],
              "allowJs": true,
              "skipLibCheck": true,
-             "strict": false,
              "noEmit": true,
              "incremental": true,
              "moduleResolution": "bundler",
@@ -293,8 +290,7 @@ describe('tsconfig.json verifier', () => {
                {
                  "name": "next"
                }
-             ],
-             "strictNullChecks": true
+             ]
            }
            // in-object comment 2
            ,

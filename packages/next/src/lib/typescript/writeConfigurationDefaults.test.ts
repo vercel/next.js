@@ -77,7 +77,6 @@ describe('writeConfigurationDefaults()', () => {
            ],
            "resolveJsonModule": true,
            "skipLibCheck": true,
-           "strict": false,
            "target": "ES2017",
          },
          "exclude": [
@@ -95,14 +94,13 @@ describe('writeConfigurationDefaults()', () => {
       expect(stripAnsi(consoleLogSpy.mock.calls.flat().join('\n')))
         .toMatchInlineSnapshot(`
        "
-         We detected TypeScript in your project and reconfigured your tsconfig.json file for you. Strict-mode is set to false by default.
+         We detected TypeScript in your project and reconfigured your tsconfig.json file for you.
          The following suggested values were added to your tsconfig.json. These values can be changed to fit your project's needs:
 
          	- target was set to ES2017 (For top-level \`await\`. Note: Next.js only polyfills for the esmodules target.)
          	- lib was set to dom,dom.iterable,esnext
          	- allowJs was set to true
          	- skipLibCheck was set to true
-         	- strict was set to false
          	- noEmit was set to true
          	- incremental was set to true
          	- include was set to ['next-env.d.ts', '**/*.mts', '**/*.ts', '**/*.tsx']
@@ -270,7 +268,7 @@ describe('writeConfigurationDefaults()', () => {
       })
 
       await writeConfigurationDefaults(
-        ts.version,
+        '5.9.3',
         tsConfigPath,
         isFirstTimeSetup,
         true,
@@ -285,6 +283,75 @@ describe('writeConfigurationDefaults()', () => {
 
       expect(tsConfig.compilerOptions.strict).toBe(false)
       expect(tsConfig.compilerOptions.strictNullChecks).toBe(true)
+    })
+
+    it.each(['6.0.2', '7.0.2'])(
+      'leaves an omitted strict to the TypeScript %s default',
+      async (typescriptVersion) => {
+        await writeFile(tsConfigPath, JSON.stringify({ compilerOptions: {} }), {
+          encoding: 'utf8',
+        })
+
+        await writeConfigurationDefaults(
+          typescriptVersion,
+          tsConfigPath,
+          isFirstTimeSetup,
+          true,
+          distDir,
+          true,
+          experimentalStrictRouteTypes
+        )
+
+        const tsConfig = JSON.parse(
+          await readFile(tsConfigPath, { encoding: 'utf8' })
+        )
+
+        expect(tsConfig.compilerOptions.strict).toBeUndefined()
+        expect(tsConfig.compilerOptions.strictNullChecks).toBeUndefined()
+        expect(
+          stripAnsi(consoleLogSpy.mock.calls.flat().join('\n'))
+        ).not.toMatch('Strict-mode')
+      }
+    )
+
+    it('writes strict: false into an omitted strict on TypeScript 5', async () => {
+      await writeFile(tsConfigPath, JSON.stringify({ compilerOptions: {} }), {
+        encoding: 'utf8',
+      })
+
+      await writeConfigurationDefaults(
+        '5.9.3',
+        tsConfigPath,
+        isFirstTimeSetup,
+        hasAppDir,
+        distDir,
+        hasPagesDir,
+        experimentalStrictRouteTypes
+      )
+
+      const tsConfig = JSON.parse(
+        await readFile(tsConfigPath, { encoding: 'utf8' })
+      )
+
+      expect(tsConfig.compilerOptions.strict).toBe(false)
+    })
+
+    it('still writes strict: false when it creates the tsconfig.json', async () => {
+      await writeConfigurationDefaults(
+        '6.0.2',
+        tsConfigPath,
+        true,
+        hasAppDir,
+        distDir,
+        hasPagesDir,
+        experimentalStrictRouteTypes
+      )
+
+      const tsConfig = JSON.parse(
+        await readFile(tsConfigPath, { encoding: 'utf8' })
+      )
+
+      expect(tsConfig.compilerOptions.strict).toBe(false)
     })
 
     describe('with tsconfig extends', () => {

@@ -246,6 +246,13 @@ export async function writeConfigurationDefaults(
     userTsConfig
   )
 
+  // TypeScript 6 turns `strict` on when it is unset, so leave it that way.
+  const keepsStrictDefault =
+    !isFirstTimeSetup && semver.major(typescriptVersion) >= 6
+  if (keepsStrictDefault) {
+    delete desiredCompilerOptions.strict
+  }
+
   const suggestedActions: string[] = []
   const requiredActions: string[] = []
   for (const optionKey in desiredCompilerOptions) {
@@ -388,7 +395,7 @@ export async function writeConfigurationDefaults(
       hasPagesDir &&
       hasAppDir &&
       !hasExplicitStrictFalse &&
-      !userTsConfig?.compilerOptions?.strict &&
+      !(userTsConfig?.compilerOptions?.strict ?? keepsStrictDefault) &&
       !('strictNullChecks' in userTsConfig?.compilerOptions)
     ) {
       userTsConfig.compilerOptions.strictNullChecks = true
@@ -447,9 +454,9 @@ export async function writeConfigurationDefaults(
     `We detected TypeScript in your project and reconfigured your ${cyan(
       'tsconfig.json'
     )} file for you.${
-      userTsConfig.compilerOptions?.strict
-        ? ''
-        : ` Strict-mode is set to ${cyan('false')} by default.`
+      userTsConfig.compilerOptions?.strict === false
+        ? ` Strict-mode is set to ${cyan('false')} by default.`
+        : ''
     }`
   )
 
