@@ -599,9 +599,16 @@ describe('loadConfig', () => {
       expect(parse({}).success).toBe(true)
     })
 
+    it('accepts producer options when a container name is provided', () => {
+      const producer = {
+        filename: 'remoteEntry.js',
+        exposes: { './item': './item.js' },
+      }
+      expect(parse({ ...producer, name: 'producer' }).success).toBe(true)
+      expect(parse(producer).success).toBe(false)
+    })
+
     it.each([
-      { filename: 'remoteEntry.js' },
-      { exposes: { './item': './item.js' } },
       { shared: { react: { singleton: true } } },
       { shared: { react: { strictVersion: true } } },
       { shared: { react: { packageName: 'react' } } },

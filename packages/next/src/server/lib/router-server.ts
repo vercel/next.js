@@ -64,6 +64,7 @@ import {
 import { RedirectStatusCode } from '../../client/components/redirect-status-code'
 import { DevBundlerService } from './dev-bundler-service'
 import { type Span, trace } from '../../trace'
+import { encodeURIPath } from '../../shared/lib/encode-uri-path'
 import { ensureLeadingSlash } from '../../shared/lib/page-path/ensure-leading-slash'
 import { getNextPathnameInfo } from '../../shared/lib/router/utils/get-next-pathname-info'
 import { getHostname } from '../../shared/lib/get-hostname'
@@ -261,7 +262,9 @@ export async function initialize(opts: {
     minimalMode: opts.minimalMode,
   })
 
-  const { staticAssetIndex } = fsChecker
+  const { staticAssetIndex, federationEntryPath } = fsChecker
+  const encodedFederationEntryPath =
+    federationEntryPath && encodeURIPath(federationEntryPath)
   const renderServer: LazyRenderServerInstance = {}
 
   let development:
@@ -801,6 +804,13 @@ export async function initialize(opts: {
           if (matchedOutput.itemPath.startsWith('/service-worker/')) {
             res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate')
             res.setHeader('Service-Worker-Allowed', config.basePath || '/')
+          } else if (
+            federationEntryPath !== undefined &&
+            (matchedOutput.itemPath === federationEntryPath ||
+              matchedOutput.itemPath === encodedFederationEntryPath)
+          ) {
+            // The container's public URL stays stable across builds.
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate')
           } else if (opts.dev && !isNextFont(parsedUrl.pathname)) {
             // Development assets stay revalidatable. `serveStatic` adds an
             // `ETag`, so the browser sends a conditional request and reuses the
