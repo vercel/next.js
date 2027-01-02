@@ -1,8 +1,8 @@
 import { nextTestSetup } from 'e2e-utils'
 import {
-  DEV_VALIDATOR,
   FIXTURE_DIR,
-  waitForDevValidator,
+  VALIDATOR,
+  waitForValidator,
 } from './stale-dev-types-test-utils'
 
 describe('stale-dev-types', () => {
@@ -16,10 +16,10 @@ describe('stale-dev-types', () => {
       },
     })
 
-    it('should not fail build when .next/dev has stale types from deleted routes', async () => {
-      // Step 1: Wait for dev server to generate .next/dev/types/validator.ts
-      // that references temp-route
-      await waitForDevValidator(next, '/temp-route', 'temp-route/page')
+    it('should not fail build when next dev left types of deleted routes', async () => {
+      // Step 1: Wait for dev server to generate validator.ts that references
+      // temp-route
+      await waitForValidator(next, '/temp-route', 'temp-route/page')
 
       // Step 2: Stop dev server
       await next.stop()
@@ -27,14 +27,14 @@ describe('stale-dev-types', () => {
       // Step 3: Delete the temp-route (simulating user deleting a route)
       await next.deleteFile('app/temp-route/page.tsx')
 
-      // Verify .next/dev/types/validator.ts still references deleted route (stale)
-      const staleValidator = await next.readFile(DEV_VALIDATOR)
+      // Verify validator.ts still references deleted route (stale)
+      const staleValidator = await next.readFile(VALIDATOR)
       expect(staleValidator).toContain('temp-route/page')
 
-      // Step 4: Run build - should NOT fail due to stale .next/dev types
+      // Step 4: Run build - should NOT fail due to stale types
       const { exitCode, cliOutput } = await next.build()
 
-      // Build should succeed - stale dev types should be excluded from type checking
+      // Build should succeed - the types are regenerated before type checking
       expect(cliOutput).not.toContain(
         "Cannot find module '../../../app/temp-route/page"
       )
@@ -47,13 +47,14 @@ describe('stale-dev-types', () => {
       files: FIXTURE_DIR,
     })
 
-    it('should not fail build when .next/dev has stale types from deleted routes', async () => {
-      await waitForDevValidator(next, '/temp-route', 'temp-route/page')
+    it('should not fail build when next dev left types of deleted routes', async () => {
+      await waitForValidator(next, '/temp-route', 'temp-route/page')
       await next.stop()
       await next.deleteFile('app/temp-route/page.tsx')
 
       // The TypeScript CLI checks every file the tsconfig includes, so the
-      // stale .next/dev/types must be pruned before type checking.
+      // types must be regenerated and the .next/dev/types pruned before type
+      // checking.
       const { exitCode, cliOutput } = await next.build()
 
       expect(cliOutput).not.toContain(

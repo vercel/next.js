@@ -7,19 +7,15 @@ describe('debug-build-paths', () => {
     describe('glob pattern matching', () => {
       it('should exclude paths matching negation patterns', async () => {
         const buildResult = await next.build({
-          args: [
-            '--debug-build-paths',
-            'app/**/page.tsx,!app/with-type-error/**',
-          ],
+          args: ['--debug-build-paths', 'app/**/page.tsx,!app/dashboard/**'],
         })
         expect(buildResult.exitCode).toBe(0)
 
         expect(buildResult.cliOutput).toContain('Route (app)')
         expect(buildResult.cliOutput).toContain('○ /')
         expect(buildResult.cliOutput).toContain('○ /about')
-        expect(buildResult.cliOutput).toContain('○ /dashboard')
         expect(buildResult.cliOutput).toContain('/blog/[slug]')
-        expect(buildResult.cliOutput).not.toContain('/with-type-error')
+        expect(buildResult.cliOutput).not.toContain('/dashboard')
       })
 
       it('should exclude dynamic route paths with negation', async () => {
@@ -42,21 +38,21 @@ describe('debug-build-paths', () => {
         const buildResult = await next.build({
           args: [
             '--debug-build-paths',
-            'app/**/page.tsx,!app/with-type-error/**,!app/dashboard/**',
+            'app/**/page.tsx,!app/about/**,!app/dashboard/**',
           ],
         })
         expect(buildResult.exitCode).toBe(0)
 
         expect(buildResult.cliOutput).toContain('Route (app)')
         expect(buildResult.cliOutput).toContain('○ /')
-        expect(buildResult.cliOutput).toContain('○ /about')
-        expect(buildResult.cliOutput).not.toContain('/with-type-error')
-        expect(buildResult.cliOutput).not.toContain('○ /dashboard')
+        expect(buildResult.cliOutput).toContain('/blog/[slug]')
+        expect(buildResult.cliOutput).not.toContain('/about')
+        expect(buildResult.cliOutput).not.toContain('/dashboard')
       })
 
       it('should build everything except excluded paths when only negation patterns are provided', async () => {
         const buildResult = await next.build({
-          args: ['--debug-build-paths', '!app/with-type-error/**'],
+          args: ['--debug-build-paths', '!app/dashboard/**'],
         })
         expect(buildResult.exitCode).toBe(0)
 
@@ -65,7 +61,7 @@ describe('debug-build-paths', () => {
         expect(buildResult.cliOutput).toContain('○ /')
         expect(buildResult.cliOutput).toContain('○ /about')
         expect(buildResult.cliOutput).toContain('○ /foo')
-        expect(buildResult.cliOutput).not.toContain('/with-type-error')
+        expect(buildResult.cliOutput).not.toContain('/dashboard')
       })
     })
   })

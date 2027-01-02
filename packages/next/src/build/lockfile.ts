@@ -1,5 +1,6 @@
 import fs from 'fs'
 import nodePath from 'path'
+import createDebug from 'next/dist/compiled/debug'
 import { bold, cyan } from '../lib/picocolors'
 import * as Log from './output/log'
 import { getBindingsSync } from './swc'
@@ -9,6 +10,8 @@ import type {
   Lockfile as NativeLockfile,
   LockfileError as NativeLockfileError,
 } from './swc/types'
+
+const debugLockfile = createDebug('next:lockfile')
 
 const RETRY_DELAY_MS = 10
 const MAX_RETRY_MS = 1000
@@ -142,7 +145,9 @@ export class Lockfile {
       if (result.type === 'error') {
         const error = new LockfileError(result.error)
         if (result.error.unsupported) {
-          Log.warn(
+          // Lockfiles can be acquired repeatedly (e.g. the types lock on
+          // every dev type regeneration), so only warn once per lock path.
+          Log.warnOnce(
             `Skipping creating a lockfile at ${cyan(path)} because filesystem locking is unsupported (${error.message}). Avoid running multiple Next.js processes with the same build directory.`
           )
           return new Lockfile(bindings, undefined)
@@ -268,6 +273,92 @@ export class Lockfile {
       process.exit(1)
     }
     return lockfile
+  }
+
+  /**
+   * Waits asynchronously for a lockfile that is expected to be held only
+   * briefly by other processes (e.g. while they generate types). Unlike
+   * `acquireWithRetriesOrExit`, this never exits the process:
+   *
+   * - Polls `tryAcquire` with async sleeps, so the event loop is not blocked.
+   * - Logs `waitingMessage` once if the lock is still held after
+   *   `warnAfterMs`.
+   * - Throws once `timeoutMs` elapses without acquiring the lock while another
+   *   process holds it. A lock held that long means that process is stuck.
+   *   Pass `Infinity` to wait without a limit (e.g. in a long-running dev
+   *   server).
+   * - Retries transient I/O errors. If they persist for `timeoutMs` (at most
+   *   30s) without the lock ever being held by another process, warns and
+   *   returns `undefined`: e.g. NFS without a lock manager fails every attempt
+   *   with ENOLCK, which the bindings report as transient.
+   * - Returns `undefined` on other I/O errors, and the dummy `Lockfile` from
+   *   `tryAcquire` when filesystem locking is unsupported. Callers must be safe
+   *   to run without the lock.
+   */
+  static async acquireWithWait(
+    path: string,
+    {
+      warnAfterMs = 5_000,
+      timeoutMs = 30_000,
+      pollMs = 50,
+      waitingMessage,
+    }: {
+      warnAfterMs?: number
+      timeoutMs?: number
+      pollMs?: number
+      waitingMessage: string
+    }
+  ): Promise<Lockfile | undefined> {
+    const startMs = Date.now()
+    // Persistent transient errors never prove that another process holds the
+    // lock, so stop retrying them even when waiting without a timeout.
+    const transientTimeoutMs = Math.min(timeoutMs, 30_000)
+    let warned = false
+    let heldByOtherProcess = false
+    let lastTransientError: LockfileError | undefined
+    if (getBindingsSync().isWasm) {
+      // WASM bindings can't lock; run without it (and without the log
+      // `tryAcquire` prints for every attempt).
+      return undefined
+    }
+    while (true) {
+      let lockfile
+      try {
+        lockfile = Lockfile.tryAcquire(path)
+      } catch (e) {
+        if (!(e instanceof LockfileError) || !e.transient) {
+          debugLockfile(`Proceeding without lockfile ${path}: ${e}`)
+          return undefined
+        }
+        debugLockfile(`Transient error acquiring lockfile ${path}: ${e}`)
+        lastTransientError = e
+      }
+      if (lockfile !== undefined) {
+        return lockfile
+      }
+      if (lastTransientError === undefined) {
+        heldByOtherProcess = true
+      }
+      const elapsedMs = Date.now() - startMs
+      if (heldByOtherProcess && elapsedMs >= timeoutMs) {
+        throw new Error(
+          `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for the lockfile at ${cyan(path)}. Another Next.js process using the same build directory appears to be stuck while holding it.`
+        )
+      }
+      if (!heldByOtherProcess && elapsedMs >= transientTimeoutMs) {
+        Log.warn(
+          `Unable to acquire the lockfile at ${cyan(path)}, continuing without it.`,
+          lastTransientError
+        )
+        return undefined
+      }
+      lastTransientError = undefined
+      if (heldByOtherProcess && !warned && elapsedMs >= warnAfterMs) {
+        warned = true
+        Log.info(waitingMessage)
+      }
+      await new Promise((resolve) => setTimeout(resolve, pollMs))
+    }
   }
 
   /**
