@@ -21,7 +21,21 @@ export function throwForSearchParamsAccessInUseCache(
   const error = createSearchParamsInUseCacheError(workStore.route)
 
   Error.captureStackTrace(error, constructorOpt)
-  workStore.invalidDynamicUsageError ??= error
+
+  // React Flight probes props for debug output and catches errors from the
+  // probe. Do not treat that as an application read of searchParams.
+  const caller =
+    process.env.NODE_ENV === 'development'
+      ? /^\s+at (.+)$/m.exec(error.stack ?? '')?.[1]
+      : undefined
+  if (
+    !caller ||
+    !/^renderDebugModel \(.*[\\/](?:flight-(?:webpack|turbopack)-server(?:-experimental)?\.runtime\.dev|react-server-dom-(?:webpack|turbopack)-server\.\w+\.development)\.js:/.test(
+      caller
+    )
+  ) {
+    workStore.invalidDynamicUsageError ??= error
+  }
 
   throw error
 }
