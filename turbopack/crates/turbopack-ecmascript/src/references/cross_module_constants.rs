@@ -8,14 +8,17 @@ use async_trait::async_trait;
 use bincode::{Decode, Encode};
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
-use swc_core::common::{GLOBALS, source_map::SmallPos};
+use swc_core::{
+    common::{GLOBALS, source_map::SmallPos},
+    ecma::ast::{ModuleDecl, ModuleItem, Program},
+};
 use thread_local::ThreadLocal;
 use tracing::instrument;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{NonLocalValue, ResolvedVc, TryJoinIterExt, Vc};
+use turbo_tasks::{NonLocalValue, OrderedAutoMap, ResolvedVc, TryJoinIterExt, Vc};
 use turbo_tasks_fs::FileSystemPath;
 use turbopack_core::{
-    compile_time_info::CompileTimeInfo,
+    compile_time_info::{CompileTimeDefineValue, CompileTimeInfo},
     issue::{Issue, IssueExt, IssueSeverity, IssueSource, IssueStage, StyledString},
     module::Module,
     reference::ModuleReference,
@@ -31,6 +34,7 @@ use crate::{
         well_known::{WellKnownEnvironment, replace_well_known},
     },
     directive::parse_module_turbopack_directives,
+    module_fragments::part::module::EcmascriptModulePartAsset,
     parse::ParseResult,
     references::{early_value_visitor, esm::EsmAssetReference},
 };
@@ -52,6 +56,37 @@ fn number_display_len(value: f64) -> usize {
     let mut sink = DisplayLength::default();
     write!(&mut sink, "{value}").unwrap();
     sink.0
+}
+
+#[derive(Clone, Copy)]
+enum AutomaticInlineStatus {
+    Inline,
+    TooLong,
+    HasIdentity,
+    Unsupported,
+}
+
+fn automatic_inline_status(value: &ConstantValue) -> AutomaticInlineStatus {
+    match value {
+        ConstantValue::Str(s) if s.as_str().len() > INLINE_THRESHOLD => {
+            AutomaticInlineStatus::TooLong
+        }
+        ConstantValue::Num(n) if !n.0.is_finite() => AutomaticInlineStatus::Unsupported,
+        ConstantValue::Num(n) if number_display_len(n.0) > INLINE_THRESHOLD => {
+            AutomaticInlineStatus::TooLong
+        }
+        ConstantValue::BigInt(n) if n.to_string().len() + 1 > INLINE_THRESHOLD => {
+            AutomaticInlineStatus::TooLong
+        }
+        ConstantValue::Regex(_) => AutomaticInlineStatus::HasIdentity,
+        ConstantValue::Undefined
+        | ConstantValue::Null
+        | ConstantValue::True
+        | ConstantValue::False
+        | ConstantValue::Num(_)
+        | ConstantValue::BigInt(_)
+        | ConstantValue::Str(_) => AutomaticInlineStatus::Inline,
+    }
 }
 
 /// Import names that are all-uppercase and contain at least one letter are eligible for automatic
@@ -113,7 +148,7 @@ enum ConstantsModuleExport {
 #[turbo_tasks::value]
 #[derive(Debug)]
 struct ConstantsModule {
-    exports: Vec<(RcStr, ConstantsModuleExport)>,
+    exports: OrderedAutoMap<RcStr, ConstantsModuleExport>,
     has_directive: bool,
 }
 
@@ -145,49 +180,27 @@ impl ConstantsModule {
                         match value {
                             ConstantsModuleExport::Constant(value) => {
                                 if !has_opt_in {
-                                    // Without opt-in, only inline short literals. Numeric lengths
-                                    // include the sign, decimal point, and (for bigints) the `n`
-                                    // suffix.
-                                    match &value.0 {
-                                        ConstantValue::Str(s)
-                                            if s.as_str().len() > INLINE_THRESHOLD =>
-                                        {
+                                    // when not having opt in, only inline short primitive values
+                                    match automatic_inline_status(&value.0) {
+                                        AutomaticInlineStatus::Inline => {
+                                            JsValue::Constant(value.0.clone())
+                                        }
+                                        AutomaticInlineStatus::TooLong => JsValue::unknown_empty(
+                                            false,
+                                            rcstr!("constant too long"),
+                                        ),
+                                        AutomaticInlineStatus::HasIdentity => {
                                             JsValue::unknown_empty(
                                                 false,
-                                                rcstr!("constant too long"),
+                                                rcstr!("value has identity"),
                                             )
                                         }
-                                        ConstantValue::Num(n) if !n.0.is_finite() => {
+                                        AutomaticInlineStatus::Unsupported => {
                                             JsValue::unknown_empty(
                                                 false,
                                                 rcstr!("constant not supported"),
                                             )
                                         }
-                                        ConstantValue::Num(n)
-                                            if number_display_len(n.0) > INLINE_THRESHOLD =>
-                                        {
-                                            JsValue::unknown_empty(
-                                                false,
-                                                rcstr!("constant too long"),
-                                            )
-                                        }
-                                        ConstantValue::BigInt(n)
-                                            if n.to_string().len() + 1 > INLINE_THRESHOLD =>
-                                        {
-                                            JsValue::unknown_empty(
-                                                false,
-                                                rcstr!("constant too long"),
-                                            )
-                                        }
-                                        ConstantValue::Regex(_) => {
-                                            // Regexes are literals, but they are also objects, so
-                                            // have identity and aren't inlined without opt in.
-                                            JsValue::unknown_empty(
-                                                false,
-                                                rcstr!("regex not inlined"),
-                                            )
-                                        }
-                                        v => JsValue::Constant(v.clone()),
                                     }
                                 } else {
                                     JsValue::Constant(value.0.clone())
@@ -213,6 +226,42 @@ impl ConstantsModule {
             ObjectMutability::FrozenSubset,
         )
     }
+}
+
+pub async fn get_inline_export(
+    import_reference: ResolvedVc<EsmAssetReference>,
+    export: &str,
+    compile_time_info: Vc<CompileTimeInfo>,
+) -> Result<Option<CompileTimeDefineValue>> {
+    // Synthetic imports between fragments can be writable links to a shared binding.
+    if import_reference.await?.has_internal_binding() {
+        return Ok(None);
+    }
+
+    let resolved = import_reference.resolve_reference().await?;
+    let Some(module) = resolved.first_module().await? else {
+        return Ok(None);
+    };
+    // A fragment may contain the initializer without the writes in other fragments.
+    // Facades have no parseable program at all.
+    if ResolvedVc::try_downcast_type::<EcmascriptModulePartAsset>(module).is_some() {
+        return Ok(None);
+    }
+
+    let constants = get_constants(*module, compile_time_info).await?;
+    let Some(constants) = constants.as_ref() else {
+        return Ok(None);
+    };
+    let Some(ConstantsModuleExport::Constant(value)) = constants.exports.get(export) else {
+        return Ok(None);
+    };
+    if !matches!(
+        automatic_inline_status(&value.0),
+        AutomaticInlineStatus::Inline
+    ) {
+        return Ok(None);
+    }
+    Ok(CompileTimeDefineValue::try_from(&value.0).ok())
 }
 
 #[turbo_tasks::function]
@@ -241,6 +290,19 @@ pub async fn get_constants(
     let directives = parse_module_turbopack_directives(program);
 
     let arena = ThreadLocal::new();
+
+    let default_export_value = if let Program::Module(module) = program {
+        module.body.iter().find_map(|item| match item {
+            ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultExpr(export)) => {
+                Some(GLOBALS.set(globals, || {
+                    eval_context.eval(arena.get_or_default(), &export.expr)
+                }))
+            }
+            _ => None,
+        })
+    } else {
+        None
+    };
 
     let var_graph = {
         let _span = tracing::trace_span!("analyze variable values").entered();
@@ -272,7 +334,13 @@ pub async fn get_constants(
         .iter()
         .map(async |(export_name, (binding, span))| {
             let value = GLOBALS.set(globals, || {
-                eval_context.eval_id(arena.get_or_default(), binding.clone())
+                if export_name.as_str() == "default"
+                    && let Some(value) = &default_export_value
+                {
+                    value.clone_in(arena.get_or_default())
+                } else {
+                    eval_context.eval_id(arena.get_or_default(), binding.clone())
+                }
             });
 
             let linked_value = link(
@@ -356,7 +424,7 @@ pub async fn get_constants(
         .await?;
 
     Ok(Vc::cell(Some(ConstantsModule {
-        exports,
+        exports: exports.into_iter().collect(),
         has_directive: directives.constants_module,
     })))
 }
