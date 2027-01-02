@@ -283,6 +283,77 @@ describe('instant-navigation-testing-api', () => {
       expect(await paramValue.textContent()).toContain('slug: anything')
     })
 
+    // In development each document gets its debug data by request ID. Two
+    // documents that shared one render of the shell would share that ID, and
+    // one of them would never finish loading. Production has no debug data.
+    // @force-gate dev
+    it('finishes loading two documents that load the same fallback shell at the same time', async () => {
+      const page = await openPage(next, '/')
+      const browser = page.context().browser()
+      if (!browser) {
+        throw new Error('expected a browser instance')
+      }
+      const otherContext = await browser.newContext()
+      try {
+        const otherPage = await otherContext.newPage()
+        otherPage.setDefaultTimeout(20_000)
+        const documents = [
+          { page, slug: 'a' },
+          { page: otherPage, slug: 'b' },
+        ]
+
+        await instant(
+          otherPage,
+          () =>
+            instant(page, async () => {
+              await Promise.all(
+                documents.map(async (doc) => {
+                  await doc.page.goto(`${next.url}/story/${doc.slug}`)
+                  await doc.page
+                    .locator('[data-testid="story-fallback"]')
+                    .waitFor({ state: 'visible' })
+                  expect(
+                    await doc.page
+                      .locator('[data-testid="story-content"]')
+                      .count()
+                  ).toBe(0)
+                })
+              )
+
+              const [id, otherId] = await Promise.all(
+                documents.map((doc) =>
+                  doc.page.evaluate(() => Reflect.get(self, '__next_r'))
+                )
+              )
+              expect(typeof id).toBe('string')
+              expect(typeof otherId).toBe('string')
+              expect(id).not.toBe(otherId)
+
+              // Releasing before hydration falls back to a hard reload, which
+              // would hide a document that cannot finish.
+              await Promise.all(
+                documents.map((doc) =>
+                  doc.page.waitForFunction(
+                    () => Reflect.get(window, '__NEXT_HYDRATED') === true
+                  )
+                )
+              )
+            }),
+          { baseURL: next.url }
+        )
+
+        await Promise.all(
+          documents.map(async (doc) => {
+            const content = doc.page.locator('[data-testid="story-content"]')
+            await content.waitFor({ state: 'visible' })
+            expect(await content.textContent()).toBe(`story: ${doc.slug}`)
+          })
+        )
+      } finally {
+        await otherContext.close()
+      }
+    })
+
     // A hover/intent prefetch must not cache resolved runtime data that then
     // leaks into the shell once the instant lock is acquired.
     it('does not leak runtime data from a hover prefetch', async () => {
