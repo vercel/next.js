@@ -35,6 +35,7 @@ const optionalNextjsPackages = [
   '@next/eslint-plugin-next',
   '@next/mcp',
   '@next/mdx',
+  '@next/playwright',
   '@next/plugin-storybook',
   '@next/polyfill-module',
   '@next/polyfill-nomodule',
