@@ -1,0 +1,5 @@
+{
+  "productionChunking": true,
+  "asyncChunkingMode": "single",
+  "chunkContentHashing": true
+}

@@ -55,11 +55,30 @@ pub async fn make_chunk_group(
     availability_info: AvailabilityInfo,
 ) -> Result<MakeChunkGroupResult> {
     let can_split_async = chunking_context.chunk_loading().await?.can_split_async();
-    let is_nested_async_availability_enabled = *chunking_context
-        .is_nested_async_availability_enabled()
-        .await?;
+    let async_chunking_mode = *chunking_context.async_chunking_mode().await?;
+    let is_nested_async_availability_enabled = async_chunking_mode.is_nested_availability();
+    let is_guaranteed_async_loader_availability_enabled =
+        async_chunking_mode.is_guaranteed_async_loader_availability();
+    let is_async_cycle_variants_enabled = async_chunking_mode
+        .needs_async_cycle_variants(*chunking_context.is_chunk_content_hashing_enabled().await?);
     let should_merge_modules = *chunking_context.is_module_merging_enabled().await?;
     let batching_config = chunking_context.batching_config().to_resolved().await?;
+
+    // With chunk content hashing, async chunk groups in a cycle are created in two variants (see
+    // `AvailabilityInfo::in_async_cycle`). `own_cycle` is the cycle this async chunk group is part
+    // of, if any.
+    let own_cycle =
+        if is_async_cycle_variants_enabled && let [ChunkGroup::Async(module)] = &chunk_groups[..] {
+            module_graph
+                .chunk_group_info()
+                .async_cycles()
+                .get(module)
+                .await?
+                .map(|cycle| *cycle)
+        } else {
+            None
+        };
+    let is_inner_cycle_variant = own_cycle.is_some() && availability_info.is_in_async_cycle();
 
     let ChunkGroupContent {
         inner,
@@ -148,15 +167,72 @@ pub async fn make_chunk_group(
         } else {
             availability_info
         };
-    let async_loaders_with_availability = async_modules
-        .iter()
-        .copied()
-        .map(async |module| {
-            // Only pass on what the async chunk group can observe. The full availability is
-            // specific to this chunk group, which would make every async loader unique to it.
-            let availability_info = async_availability_info
-                .canonicalize_for_async_loader(module_graph, ResolvedVc::upcast(module))
-                .await?;
+    // The members of `own_cycle` whose async loaders this chunk group contains, and which load the
+    // inner variants. The outer variant contains the async loaders of all members, so that the
+    // inner variants need none of them. The inner variant contains none.
+    let mut cycle_loader_modules = FxIndexSet::default();
+    let mut other_async_modules = Vec::new();
+    for &module in async_modules.iter() {
+        let in_own_cycle = match own_cycle {
+            Some(own_cycle) => module_graph
+                .chunk_group_info()
+                .async_cycles()
+                .get(&ResolvedVc::upcast(module))
+                .await?
+                .is_some_and(|cycle| *cycle == own_cycle),
+            None => false,
+        };
+        if in_own_cycle {
+            if !is_inner_cycle_variant {
+                cycle_loader_modules.insert(module);
+            }
+        } else {
+            other_async_modules.push(module);
+        }
+    }
+    if let Some(own_cycle) = own_cycle
+        && !is_inner_cycle_variant
+    {
+        for &member in own_cycle.await?.iter() {
+            let member = ResolvedVc::try_downcast::<Box<dyn ChunkableModule>>(member)
+                .context("Module of an async chunk group is not chunkable")?;
+            cycle_loader_modules.insert(member);
+        }
+    }
+    let async_loaders_with_availability = other_async_modules
+        .into_iter()
+        .map(|module| (module, false))
+        .chain(
+            cycle_loader_modules
+                .into_iter()
+                .map(|module| (module, true)),
+        )
+        .map(async |(module, is_cycle_loader)| {
+            // A module this chunk group already contains keeps the canonical availability below,
+            // under which it stays available, so its async loader loads nothing.
+            let guaranteed = if !is_guaranteed_async_loader_availability_enabled
+                || new_availability_info
+                    .is_available(module_graph, ChunkableModuleOrBatch::Module(module))
+                    .await?
+            {
+                None
+            } else {
+                async_availability_info
+                    .guaranteed_for_async_loader(module_graph, ResolvedVc::upcast(module))
+                    .await?
+            };
+            let availability_info = match guaranteed {
+                Some(availability_info) => availability_info,
+                // Only pass on what the async chunk group can observe. The full availability is
+                // specific to this chunk group, which would make every async loader unique to it.
+                None => {
+                    async_availability_info
+                        .canonicalize_for_async_loader(module_graph, ResolvedVc::upcast(module))
+                        .await?
+                }
+            }
+            // Async loaders of the cycle load the inner variants, all others the outer ones.
+            .in_async_cycle(is_cycle_loader);
             let async_loader = chunking_context
                 .async_loader_chunk_item(*module, *module_graph, availability_info)
                 .to_resolved()

@@ -35,7 +35,10 @@ use turbopack::{
 use turbopack_browser::BrowserChunkingContext;
 use turbopack_core::{
     asset::AssetContent,
-    chunk::{ChunkingConfig, ChunkingContextExt, availability_info::AvailabilityInfo},
+    chunk::{
+        AsyncChunkingMode, ChunkingConfig, ChunkingContextExt, ContentHashing,
+        availability_info::AvailabilityInfo,
+    },
     compile_time_defines,
     compile_time_info::CompileTimeInfo,
     condition::ContextCondition,
@@ -354,6 +357,14 @@ struct TestOptions {
     minify: bool,
     #[serde(default)]
     production_chunking: bool,
+    /// The async chunking mode used with `production_chunking` (default `nested`).
+    #[serde(default)]
+    async_chunking_mode: Option<AsyncChunkingMode>,
+    /// Name chunks by a hash of their content, like browser production builds do. An async loader
+    /// embeds the paths of the chunks it loads, so this exercises chunk paths that depend on the
+    /// content of other chunks (e.g. through `import()` cycles).
+    #[serde(default)]
+    chunk_content_hashing: bool,
     /// `max_chunk_size` of the ecmascript chunking config when `production_chunking` is enabled.
     #[serde(default)]
     max_chunk_size: usize,
@@ -419,6 +430,8 @@ impl Default for TestOptions {
             infer_module_side_effects: default_true(),
             minify: false,
             production_chunking: false,
+            async_chunking_mode: None,
+            chunk_content_hashing: false,
             max_chunk_size: 0,
             min_chunk_size: None,
             max_chunk_count_per_group: None,
@@ -796,7 +809,14 @@ async fn run_test_operation(prepared_test: ResolvedVc<PreparedTest>) -> Result<V
                 Vc::<CssChunkType>::default().to_resolved().await?,
                 css_config,
             )
-            .nested_async_availability(true);
+            .async_chunking_mode(
+                options
+                    .async_chunking_mode
+                    .unwrap_or(AsyncChunkingMode::Nested),
+            );
+    }
+    if options.chunk_content_hashing {
+        builder = builder.chunk_content_hashing(ContentHashing::Direct { length: 13 });
     }
     let chunking_context = builder.build();
 
@@ -1003,7 +1023,11 @@ async fn emit_browser_page_operation(
                 Vc::<CssChunkType>::default().to_resolved().await?,
                 css_config,
             )
-            .nested_async_availability(true);
+            .async_chunking_mode(
+                options
+                    .async_chunking_mode
+                    .unwrap_or(AsyncChunkingMode::Nested),
+            );
     }
     let chunking_context = builder.build();
 

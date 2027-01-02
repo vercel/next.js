@@ -187,9 +187,10 @@ impl OutputAsset for EcmascriptBuildNodeRuntimeChunk {
         let this = self.await?;
         let ident = self.ident_for_path();
 
+        // No asset: the runtime embeds its own path, so its path can't be a hash of its content.
         Ok(this
             .chunking_context
-            .chunk_path(Some(Vc::upcast(self)), ident, None, rcstr!(".js")))
+            .chunk_path(None, ident, None, rcstr!(".js")))
     }
 }
 

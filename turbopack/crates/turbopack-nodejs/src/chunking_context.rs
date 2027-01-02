@@ -9,11 +9,11 @@ use turbo_tasks_hash::HashAlgorithm;
 use turbopack_core::{
     asset::{Asset, AssetContent},
     chunk::{
-        AssetSuffix, Chunk, ChunkGroupResult, ChunkItem, ChunkItemOrBatchWithAsyncModuleInfo,
-        ChunkItemWithAsyncModuleInfo, ChunkType, ChunkableModule, ChunkingConfig, ChunkingConfigs,
-        ChunkingContext, ContentHashing, EmitOption, EmitOptions, EntryChunkGroupResult,
-        EvaluatableAsset, SourceMapSourceType, UnusedReferences, UrlBehavior,
-        WorkerConfigurationOptions,
+        AssetSuffix, AsyncChunkingMode, Chunk, ChunkGroupResult, ChunkItem,
+        ChunkItemOrBatchWithAsyncModuleInfo, ChunkItemWithAsyncModuleInfo, ChunkType,
+        ChunkableModule, ChunkingConfig, ChunkingConfigs, ChunkingContext, ContentHashing,
+        EmitOption, EmitOptions, EntryChunkGroupResult, EvaluatableAsset, SourceMapSourceType,
+        UnusedReferences, UrlBehavior, WorkerConfigurationOptions,
         availability_info::AvailabilityInfo,
         chunk_group::{MakeChunkGroupResult, make_chunk_group},
         chunk_id_strategy::ModuleIdStrategy,
@@ -106,8 +106,8 @@ impl NodeJsChunkingContextBuilder {
         self
     }
 
-    pub fn nested_async_availability(mut self, enable_nested_async_availability: bool) -> Self {
-        self.chunking_context.enable_nested_async_availability = enable_nested_async_availability;
+    pub fn async_chunking_mode(mut self, async_chunking_mode: AsyncChunkingMode) -> Self {
+        self.chunking_context.async_chunking_mode = async_chunking_mode;
         self
     }
 
@@ -182,6 +182,13 @@ impl NodeJsChunkingContextBuilder {
         self
     }
 
+    /// Names chunks by a hash of their content instead of by their ident. Chunks that embed their
+    /// own path (the runtime chunk) keep ident-based names.
+    pub fn chunk_content_hashing(mut self, content_hashing: ContentHashing) -> Self {
+        self.chunking_context.chunk_content_hashing = Some(content_hashing);
+        self
+    }
+
     pub fn hash_salt(mut self, salt: ResolvedVc<RcStr>) -> Self {
         self.chunking_context.hash_salt = salt;
         self
@@ -237,8 +244,8 @@ pub struct NodeJsChunkingContext {
     environment: ResolvedVc<Environment>,
     /// The kind of runtime to include in the output.
     runtime_type: RuntimeType,
-    /// Enable nested async availability for this chunking
-    enable_nested_async_availability: bool,
+    /// How async chunk groups are created when they are reached through other async chunk groups
+    async_chunking_mode: AsyncChunkingMode,
     /// Enable module merging
     enable_module_merging: bool,
     /// Enable dynamic chunk content loading.
@@ -266,6 +273,8 @@ pub struct NodeJsChunkingContext {
     worker_forwarded_globals: Vec<RcStr>,
     /// Content hashing for asset filenames.
     asset_content_hashing: ContentHashing,
+    /// Content hashing for chunk filenames. `None` names chunks by their ident.
+    chunk_content_hashing: Option<ContentHashing>,
     /// Salt mixed into chunk and asset content hashes. Empty string means no salt.
     hash_salt: ResolvedVc<RcStr>,
     /// Whether the runtime chunk is shared with other module graphs using this context.
@@ -299,7 +308,7 @@ impl NodeJsChunkingContext {
                 asset_prefixes: Default::default(),
                 url_behaviors: Default::default(),
                 default_url_behavior: None,
-                enable_nested_async_availability: false,
+                async_chunking_mode: AsyncChunkingMode::Flat,
                 enable_module_merging: false,
                 enable_dynamic_chunk_content_loading: false,
                 environment,
@@ -316,6 +325,7 @@ impl NodeJsChunkingContext {
                 debug_ids: false,
                 worker_forwarded_globals: vec![],
                 asset_content_hashing: ContentHashing::Direct { length: 13 },
+                chunk_content_hashing: None,
                 hash_salt: ResolvedVc::cell(RcStr::default()),
                 shared_runtime_chunk: false,
             },
@@ -444,8 +454,13 @@ impl ChunkingContext for NodeJsChunkingContext {
     }
 
     #[turbo_tasks::function]
-    fn is_nested_async_availability_enabled(&self) -> Vc<bool> {
-        Vc::cell(self.enable_nested_async_availability)
+    fn async_chunking_mode(&self) -> Vc<AsyncChunkingMode> {
+        self.async_chunking_mode.cell()
+    }
+
+    #[turbo_tasks::function]
+    fn is_chunk_content_hashing_enabled(&self) -> Vc<bool> {
+        Vc::cell(self.chunk_content_hashing.is_some())
     }
 
     #[turbo_tasks::function]
@@ -498,17 +513,45 @@ impl ChunkingContext for NodeJsChunkingContext {
 
     #[turbo_tasks::function]
     async fn chunk_path(
-        &self,
-        _asset: Option<Vc<Box<dyn Asset>>>,
+        self: Vc<Self>,
+        asset: Option<Vc<Box<dyn Asset>>>,
         ident: Vc<AssetIdent>,
         prefix: Option<RcStr>,
         extension: RcStr,
     ) -> Result<Vc<FileSystemPath>> {
-        let root_path = self.chunk_root_path.clone();
-        let name = ident
-            .output_name(self.root_path.clone(), prefix, extension)
-            .owned()
-            .await?;
+        let this = self.await?;
+        let root_path = this.chunk_root_path.clone();
+        // Without an asset (e.g. for the runtime chunk, which embeds its own path), the name is
+        // derived from the ident even with chunk content hashing.
+        let name = match (this.chunk_content_hashing, asset) {
+            (Some(ContentHashing::Direct { length }), Some(asset)) => {
+                let hash = asset
+                    .content()
+                    .content_hash(self.hash_salt(), HashAlgorithm::Xxh3Hash128Base38)
+                    .await?;
+                let hash = hash.as_ref().context(
+                    "chunk_path requires an asset with file content when content hashing is \
+                     enabled",
+                )?;
+                let hash = hash.get(..length as usize).with_context(|| {
+                    format!(
+                        "chunk content hash length {length} exceeds the hash length {}",
+                        hash.len()
+                    )
+                })?;
+                if let Some(prefix) = prefix {
+                    format!("{prefix}-{hash}{extension}").into()
+                } else {
+                    format!("{hash}{extension}").into()
+                }
+            }
+            _ => {
+                ident
+                    .output_name(this.root_path.clone(), prefix, extension)
+                    .owned()
+                    .await?
+            }
+        };
         Ok(root_path.join(&name)?.cell())
     }
 

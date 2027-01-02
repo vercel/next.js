@@ -553,11 +553,11 @@ export const experimentalSchema = {
       generateComponentChunks: z.boolean().optional(),
       minServerChunkSize: z.number().min(0).optional(),
       maxMergeServerChunkSize: z.number().min(0).optional(),
+      asyncChunkingMode: z.enum(['nested', 'flat', 'single']).optional(),
+      serverAsyncChunkingMode: z.enum(['nested', 'flat', 'single']).optional(),
     })
     .optional(),
   turbopackWorkerAssetPrefix: z.string().optional(),
-  turbopackClientSideNestedAsyncChunking: z.boolean().optional(),
-  turbopackServerSideNestedAsyncChunking: z.boolean().optional(),
   turbopackLazyDynamicImports: z.boolean().optional(),
   turbopackLazyDynamicImportsSSR: z.boolean().optional(),
   turbopackImportTypeBytes: z.boolean().optional(),

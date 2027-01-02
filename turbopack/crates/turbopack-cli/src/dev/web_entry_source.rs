@@ -6,7 +6,9 @@ use turbo_tasks_fs::FileSystemPath;
 use turbopack_browser::{BrowserChunkingContext, react_refresh::assert_can_resolve_react_refresh};
 use turbopack_cli_utils::runtime_entry::{RuntimeEntries, RuntimeEntry};
 use turbopack_core::{
-    chunk::{ChunkableModule, ChunkingContext, EvaluatableAsset, SourceMapSourceType},
+    chunk::{
+        AsyncChunkingMode, ChunkableModule, ChunkingContext, EvaluatableAsset, SourceMapSourceType,
+    },
     context::AssetContext,
     environment::Environment,
     file_source::FileSource,
@@ -58,7 +60,7 @@ pub async fn get_client_chunking_context(
         .hot_module_replacement()
         .source_map_source_type(SourceMapSourceType::AbsoluteFileUri)
         .dynamic_chunk_content_loading(true)
-        .nested_async_availability(true)
+        .async_chunking_mode(AsyncChunkingMode::Nested)
         .build(),
     ))
 }
