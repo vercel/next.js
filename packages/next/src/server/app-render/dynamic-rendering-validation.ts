@@ -60,6 +60,8 @@ export type DynamicValidationState = {
   hasSuspenseAboveBody: boolean
   hasDynamicMetadata: boolean
   dynamicMetadata: null | Error
+  /** See `isBlockingMetadataHole`. */
+  hasBlockingMetadata: boolean
   hasDynamicViewport: boolean
   hasAllowedDynamic: boolean
   dynamicErrors: Array<Error>
@@ -70,6 +72,7 @@ export function createDynamicValidationState(): DynamicValidationState {
     hasSuspenseAboveBody: false,
     hasDynamicMetadata: false,
     dynamicMetadata: null,
+    hasBlockingMetadata: false,
     hasDynamicViewport: false,
     hasAllowedDynamic: false,
     dynamicErrors: [],
@@ -120,6 +123,20 @@ const hasInstantValidationBoundaryRegex = new RegExp(
 const slotMarkerRegex = new RegExp(
   `\\n\\s+at ${INSTANT_SLOT_MARKER_PREFIX}(\\d+)${INSTANT_SLOT_MARKER_SUFFIX}[\\n\\s]`
 )
+
+/**
+ * Metadata normally streams inside a Suspense boundary. When the request opts
+ * out of streaming metadata (see `htmlLimitedBots`), it is also awaited outside
+ * of Suspense to hold back the response. Dynamic metadata then empties the
+ * prelude even if the rest of the shell is valid.
+ *
+ * Whether metadata streams depends on the user agent, not on the page, so it
+ * must not affect the validation result. Expects the component stack of a hole
+ * inside the metadata boundary.
+ */
+function isBlockingMetadataHole(componentStack: string): boolean {
+  return !hasSuspenseRegex.test(componentStack)
+}
 
 /** Look up the config factory for the slot this error belongs to.
  * Checks the component stack for a slot marker (__next_instant_slot_N__)
@@ -377,6 +394,8 @@ export type InstantValidationState = {
   hasDynamicMetadata: boolean
   hasAllowedClientDynamicAboveBoundary: boolean
   dynamicMetadata: null | Error
+  /** See `isBlockingMetadataHole`. */
+  hasBlockingMetadata: boolean
   hasDynamicViewport: boolean
   hasAllowedDynamic: boolean
   dynamicErrors: Array<Error>
@@ -395,6 +414,7 @@ export function createInstantValidationState(
     hasDynamicMetadata: false,
     hasAllowedClientDynamicAboveBoundary: false,
     dynamicMetadata: null,
+    hasBlockingMetadata: false,
     hasDynamicViewport: false,
     hasAllowedDynamic: false,
     dynamicErrors: [],
@@ -435,6 +455,9 @@ export function trackDynamicHoleInNavigation(
       effectiveCreateInstantStack
     )
     dynamicValidation.dynamicMetadata = error
+    if (isBlockingMetadataHole(componentStack)) {
+      dynamicValidation.hasBlockingMetadata = true
+    }
     return
   }
   if (hasViewportRegex.test(componentStack)) {
@@ -744,6 +767,9 @@ export function trackDynamicHoleInStaticShell(
       null
     )
     dynamicValidation.dynamicMetadata = error
+    if (isBlockingMetadataHole(componentStack)) {
+      dynamicValidation.hasBlockingMetadata = true
+    }
     return
   } else if (hasViewportRegex.test(componentStack)) {
     const error = addErrorContext(
@@ -1004,13 +1030,16 @@ export function getStaticShellDisallowedDynamicReasons(
   dynamicValidation: DynamicValidationState,
   allowEmptyStaticShell: boolean
 ): Array<Error> {
+  const isEmptyDueToMetadata =
+    prelude === PreludeState.Empty && dynamicValidation.hasBlockingMetadata
+
   // The dynamic metadata error is a mistake-detection signal. It fires when the
   // rest of the shell is otherwise fully static apart from metadata, suggesting
   // the dynamic data access in `generateMetadata` was probably unintentional.
   // That condition is independent of whether the user or build phase accepted
   // an empty shell, so we surface it before any opt-in bypass.
   if (
-    prelude === PreludeState.Full &&
+    (prelude === PreludeState.Full || isEmptyDueToMetadata) &&
     dynamicValidation.hasAllowedDynamic === false &&
     dynamicValidation.dynamicErrors.length === 0 &&
     dynamicValidation.dynamicMetadata
@@ -1037,7 +1066,7 @@ export function getStaticShellDisallowedDynamicReasons(
       return dynamicErrors
     }
 
-    if (prelude === PreludeState.Empty) {
+    if (prelude === PreludeState.Empty && !isEmptyDueToMetadata) {
       // If we ever get this far then we messed up the tracking of invalid dynamic.
       // We still adhere to the constraint that you must produce a shell but invite the
       // user to report this as a bug in Next.js.
@@ -1048,7 +1077,8 @@ export function getStaticShellDisallowedDynamicReasons(
       ]
     }
   }
-  // We had a non-empty prelude and there are no dynamic holes
+  // There are no disallowed dynamic holes, and the prelude is either non-empty
+  // or only empty because metadata isn't streamed for this request.
   return []
 }
 
@@ -1093,9 +1123,12 @@ export function getNavigationDisallowedDynamicReasons(
     return validationPreventingErrors
   }
 
+  const isEmptyDueToMetadata =
+    prelude === PreludeState.Empty && dynamicValidation.hasBlockingMetadata
+
   // NOTE: We don't care about Suspense above body here,
   // we're only concerned with the validation boundary
-  if (prelude !== PreludeState.Full) {
+  if (prelude !== PreludeState.Full && !isEmptyDueToMetadata) {
     const dynamicErrors = dynamicValidation.dynamicErrors
     if (dynamicErrors.length > 0) {
       return dynamicErrors
