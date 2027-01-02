@@ -3,6 +3,11 @@ import * as path from 'path'
 import * as fs from 'fs'
 import { getRootDirs } from '../utils/get-root-dirs'
 import {
+  DEFAULT_PAGE_EXTENSIONS,
+  getPageExtensionsFromDirs,
+  getSettingsPageExtensions,
+} from '../utils/get-page-extensions'
+import {
   findVariable,
   getPropertyName,
   getStaticValue,
@@ -141,6 +146,13 @@ export default defineRule({
 
     const rootDirs = getRootDirs(context)
 
+    const dirExists = (dir: string) => {
+      if (fsExistsSyncCache[dir] === undefined) {
+        fsExistsSyncCache[dir] = fs.existsSync(dir)
+      }
+      return fsExistsSyncCache[dir]
+    }
+
     const pagesDirs = (
       customPagesDirectory
         ? [customPagesDirectory]
@@ -150,23 +162,13 @@ export default defineRule({
           ])
     ).flat()
 
-    const foundPagesDirs = pagesDirs.filter((dir) => {
-      if (fsExistsSyncCache[dir] === undefined) {
-        fsExistsSyncCache[dir] = fs.existsSync(dir)
-      }
-      return fsExistsSyncCache[dir]
-    })
+    const foundPagesDirs = pagesDirs.filter(dirExists)
 
     const appDirs = rootDirs
       .map((dir) => [path.join(dir, 'app'), path.join(dir, 'src', 'app')])
       .flat()
 
-    const foundAppDirs = appDirs.filter((dir) => {
-      if (fsExistsSyncCache[dir] === undefined) {
-        fsExistsSyncCache[dir] = fs.existsSync(dir)
-      }
-      return fsExistsSyncCache[dir]
-    })
+    const foundAppDirs = appDirs.filter(dirExists)
 
     // warn if there are no pages and app directories
     if (foundPagesDirs.length === 0 && foundAppDirs.length === 0) {
@@ -174,8 +176,63 @@ export default defineRule({
       return {}
     }
 
-    const pageUrls = cachedGetUrlFromPagesDirectories('/', foundPagesDirs)
-    const appDirUrls = cachedGetUrlFromAppDirectory('/', foundAppDirs)
+    const settingsPageExtensions = getSettingsPageExtensions(context)
+
+    const resolveRootUrls = (
+      subdirs: [string, string],
+      getUrls: (
+        urlPrefix: string,
+        dirs: string[],
+        pageExtensions?: string[]
+      ) => RegExp[]
+    ) => {
+      if (settingsPageExtensions) {
+        const foundDirs = rootDirs
+          .flatMap((dir) => subdirs.map((sub) => path.join(dir, sub)))
+          .filter(dirExists)
+        return getUrls('/', foundDirs, settingsPageExtensions)
+      }
+
+      return rootDirs.flatMap((rootDir) => {
+        const dirs = subdirs
+          .map((sub) => path.join(rootDir, sub))
+          .filter(dirExists)
+        if (dirs.length === 0) {
+          return []
+        }
+        const pageExtensions =
+          getPageExtensionsFromDirs([rootDir]) ?? DEFAULT_PAGE_EXTENSIONS
+        return getUrls('/', dirs, pageExtensions)
+      })
+    }
+
+    const pageUrls = customPagesDirectory
+      ? settingsPageExtensions
+        ? cachedGetUrlFromPagesDirectories(
+            '/',
+            foundPagesDirs,
+            settingsPageExtensions
+          )
+        : foundPagesDirs.flatMap((dir) => {
+            const pageExtensions =
+              getPageExtensionsFromDirs([
+                dir,
+                path.dirname(dir),
+                path.dirname(path.dirname(dir)),
+                ...rootDirs,
+              ]) ?? DEFAULT_PAGE_EXTENSIONS
+            return cachedGetUrlFromPagesDirectories('/', [dir], pageExtensions)
+          })
+      : resolveRootUrls(
+          ['pages', path.join('src', 'pages')],
+          cachedGetUrlFromPagesDirectories
+        )
+
+    const appDirUrls = resolveRootUrls(
+      ['app', path.join('src', 'app')],
+      cachedGetUrlFromAppDirectory
+    )
+
     const allUrlRegex = [...pageUrls, ...appDirUrls]
 
     return {
