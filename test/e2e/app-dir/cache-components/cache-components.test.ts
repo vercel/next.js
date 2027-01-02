@@ -444,7 +444,7 @@ describe('cache-components', () => {
           server.once('error', reject)
         })
 
-        const stateTree = JSON.stringify(['', {}])
+        const stateTree = JSON.stringify(['', []])
         const requestUrl = new URL('/cases/static', `http://localhost:${port}`)
         const cacheBustingParam = await computeCacheBustingSearchParam(
           undefined,

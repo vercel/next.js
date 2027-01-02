@@ -19,8 +19,10 @@ import type React from 'react'
 import type {
   DynamicParamTypesShort,
   FlightRouterState,
+  FlightRouterStateParallelRoutes,
   Segment,
 } from './app-router-types'
+import { addFlightRouterStateParallelRoute } from './router/utils/flight-router-state-parallel-routes'
 import type { VaryParamsIterable } from './segment-cache/vary-params-decoding'
 
 /**
@@ -304,13 +306,14 @@ export function transportNodeToFlightRouterState(
   node: TransportNode,
   renderedSearch: string
 ): FlightRouterState {
-  const parallelRoutes: Record<string, FlightRouterState> = {}
+  const parallelRoutes: FlightRouterStateParallelRoutes = []
   const children = node.c
   if (children !== undefined) {
     for (const [parallelRouteKey, childNode] of children) {
-      parallelRoutes[parallelRouteKey] = transportNodeToFlightRouterState(
-        childNode,
-        renderedSearch
+      addFlightRouterStateParallelRoute(
+        parallelRoutes,
+        parallelRouteKey,
+        transportNodeToFlightRouterState(childNode, renderedSearch)
       )
     }
   }

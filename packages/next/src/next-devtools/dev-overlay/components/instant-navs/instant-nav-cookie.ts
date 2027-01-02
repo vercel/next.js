@@ -13,8 +13,10 @@ import { useMemo } from 'react'
 import { useSyncExternalStore } from 'react'
 import type {
   FlightRouterState,
+  FlightRouterStateParallelRoutes,
   Segment,
 } from '../../../../shared/lib/app-router-types'
+import { getFlightRouterStateChildren } from '../../../../shared/lib/router/utils/flight-router-state-parallel-routes'
 import {
   parseInstantNavCookieValue,
   type InstantNavCookieData,
@@ -43,7 +45,8 @@ export function formatRoutePattern(tree: FlightRouterState): string {
 
   while (current) {
     const segment: Segment = current[0]
-    const children: Record<string, FlightRouterState> | undefined = current[1]
+    const parallelRoutes: FlightRouterStateParallelRoutes | undefined =
+      current[1]
 
     if (typeof segment === 'string') {
       // Skip root segment (''), page sentinels, default sentinels,
@@ -74,7 +77,10 @@ export function formatRoutePattern(tree: FlightRouterState): string {
     }
 
     // Follow the children parallel route
-    current = children?.children
+    current =
+      parallelRoutes !== undefined
+        ? getFlightRouterStateChildren(parallelRoutes)
+        : undefined
   }
 
   return '/' + segments.join('/')

@@ -60,15 +60,35 @@ const segmentSchema = s.union([
   ]),
 ])
 
+// The parallel routes of a FlightRouterState segment: an array of
+// `[parallelRouteKey, subtree]` tuples. Enforces the invariants documented on
+// `FlightRouterStateParallelRoutes`: `children` (if present) is at index 0,
+// and each slot key appears at most once.
+const flightRouterStateParallelRoutesSchema = s.refine(
+  s.array(s.tuple([s.string(), s.lazy(() => flightRouterStateSchema)])),
+  'FlightRouterStateParallelRoutes',
+  (parallelRoutes: Array<[string, unknown]>) => {
+    const seen = new Set<string>()
+    for (let i = 0; i < parallelRoutes.length; i++) {
+      const key = parallelRoutes[i][0]
+      if (key === 'children' && i !== 0) {
+        return `Expected the "children" parallel route to be at index 0, but found it at index ${i}`
+      }
+      if (seen.has(key)) {
+        return `Expected parallel route keys to be unique, but found duplicate key "${key}"`
+      }
+      seen.add(key)
+    }
+    return true
+  }
+)
+
 // unfortunately the tuple is not understood well by Describe so we have to
 // use any here. This does not have any impact on the runtime type since the validation
 // does work correctly.
 export const flightRouterStateSchema: s.Describe<any> = s.tuple([
   segmentSchema,
-  s.record(
-    s.string(),
-    s.lazy(() => flightRouterStateSchema)
-  ),
+  flightRouterStateParallelRoutesSchema,
   s.optional(s.nullable(s.tuple([s.string(), s.string()]))),
   s.optional(
     s.nullable(

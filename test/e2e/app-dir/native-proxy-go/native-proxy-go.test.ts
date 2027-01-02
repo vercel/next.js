@@ -208,7 +208,7 @@ function testLocalProxy(next: NextInstance, isNextStart: boolean) {
   it.each(['Next', 'Rewrite'])(
     '%s preserves Flight headers when replacing request headers with an empty set',
     async (helper) => {
-      const routerStateTree = encodeURIComponent(JSON.stringify(['', {}]))
+      const routerStateTree = encodeURIComponent(JSON.stringify(['', []]))
       const query = new URLSearchParams({
         headers: 'empty',
         rewrite: helper === 'Rewrite' ? '1' : '0',

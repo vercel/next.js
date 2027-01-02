@@ -9,6 +9,10 @@ import {
   DEFAULT_SEGMENT_KEY,
   PAGE_SEGMENT_KEY,
 } from '../../../shared/lib/segment'
+import {
+  getFlightRouterStateChildren,
+  getFlightRouterStateParallelRoute,
+} from '../../../shared/lib/router/utils/flight-router-state-parallel-routes'
 
 const removeLeadingSlash = (segment: string): string => {
   return segment[0] === '/' ? segment.slice(1) : segment
@@ -93,16 +97,17 @@ export function extractPathFromFlightRouterState(
   if (segment === PAGE_SEGMENT_KEY) return ''
 
   const segments = [segmentToPathname(segment)]
-  const parallelRoutes = flightRouterState[1] ?? {}
+  const parallelRoutes = flightRouterState[1] ?? []
 
-  const childrenPath = parallelRoutes.children
-    ? extractPathFromFlightRouterState(parallelRoutes.children)
+  const childrenRoute = getFlightRouterStateChildren(parallelRoutes)
+  const childrenPath = childrenRoute
+    ? extractPathFromFlightRouterState(childrenRoute)
     : undefined
 
   if (childrenPath !== undefined) {
     segments.push(childrenPath)
   } else {
-    for (const [key, value] of Object.entries(parallelRoutes)) {
+    for (const [key, value] of parallelRoutes) {
       if (key === 'children') continue
 
       const childPath = extractPathFromFlightRouterState(value)
@@ -129,10 +134,11 @@ function extractSourcePageSegmentsFromFlightRouterState(
     return [segment]
   }
 
-  const parallelRoutes = flightRouterState[1] ?? {}
+  const parallelRoutes = flightRouterState[1] ?? []
 
-  const childrenPath = parallelRoutes.children
-    ? extractSourcePageSegmentsFromFlightRouterState(parallelRoutes.children)
+  const childrenRoute = getFlightRouterStateChildren(parallelRoutes)
+  const childrenPath = childrenRoute
+    ? extractSourcePageSegmentsFromFlightRouterState(childrenRoute)
     : undefined
 
   if (childrenPath !== undefined) {
@@ -141,7 +147,7 @@ function extractSourcePageSegmentsFromFlightRouterState(
       : [removeLeadingSlash(segment), ...childrenPath]
   }
 
-  for (const [key, value] of Object.entries(parallelRoutes)) {
+  for (const [key, value] of parallelRoutes) {
     if (key === 'children') continue
 
     const childPath = extractSourcePageSegmentsFromFlightRouterState(value)
@@ -204,12 +210,13 @@ function computeChangedPathImpl(
     return extractPathFromFlightRouterState(treeB) ?? ''
   }
 
-  for (const parallelRouterKey in parallelRoutesA) {
-    if (parallelRoutesB[parallelRouterKey]) {
-      const changedPath = computeChangedPathImpl(
-        parallelRoutesA[parallelRouterKey],
-        parallelRoutesB[parallelRouterKey]
-      )
+  for (const [parallelRouterKey, parallelRouteA] of parallelRoutesA) {
+    const parallelRouteB = getFlightRouterStateParallelRoute(
+      parallelRoutesB,
+      parallelRouterKey
+    )
+    if (parallelRouteB) {
+      const changedPath = computeChangedPathImpl(parallelRouteA, parallelRouteB)
       if (changedPath !== null) {
         return `${segmentToPathname(segmentB)}/${changedPath}`
       }
@@ -242,7 +249,7 @@ export function getSelectedParams(
 ): Params {
   const parallelRoutes = currentTree[1]
 
-  for (const parallelRoute of Object.values(parallelRoutes)) {
+  for (const [, parallelRoute] of parallelRoutes) {
     const segment = parallelRoute[0]
     const isDynamicParameter = Array.isArray(segment)
     const segmentValue = isDynamicParameter ? segment[1] : segment

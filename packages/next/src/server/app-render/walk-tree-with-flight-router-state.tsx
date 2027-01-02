@@ -23,6 +23,7 @@ import {
 import type { AppRenderContext } from './app-render'
 import { hasLoadingComponentInTree } from './has-loading-component-in-tree'
 import { createComponentTree } from './create-component-tree'
+import { getFlightRouterStateParallelRoute } from '../../shared/lib/router/utils/flight-router-state-parallel-routes'
 
 /**
  * The result of rendering a navigation (or refresh/action) response: the
@@ -313,7 +314,11 @@ export async function walkTreeWithFlightRouterState({
       loaderTreeToFilter: parallelRoute,
       parentParams: currentParams,
       flightRouterState:
-        flightRouterState && flightRouterState[1][parallelRouteKey],
+        flightRouterState &&
+        getFlightRouterStateParallelRoute(
+          flightRouterState[1],
+          parallelRouteKey
+        ),
       parentIsInsideSharedLayout: isInsideSharedLayout,
       rscHead,
       injectedCSS: injectedCSSWithCurrentLayout,

@@ -46,6 +46,7 @@ import {
   type RouterBFCacheEntry,
 } from './bfcache-state-manager'
 import { normalizeAppPath } from '../../shared/lib/router/utils/app-paths'
+import { getFlightRouterStateParallelRoute } from '../../shared/lib/router/utils/flight-router-state-parallel-routes'
 import {
   NavigationPromisesContext,
   type NavigationPromises,
@@ -629,7 +630,10 @@ export default function OuterLayoutRouter({
   //
   // Whether the data can be reused is tracked separately, by the segment
   // cache's vary paths.
-  const activeTree = parentTree[1][parallelRouterKey]
+  const activeTree = getFlightRouterStateParallelRoute(
+    parentTree[1],
+    parallelRouterKey
+  )
   const activeRenderTree = parentRenderTree.slots?.get(parallelRouterKey)
   if (activeTree === undefined || activeRenderTree === undefined) {
     // Could not find a matching segment. The client tree is inconsistent with
@@ -644,7 +648,7 @@ export default function OuterLayoutRouter({
     maybeValidationBoundaryId = use(InstantValidationBoundaryContext)
   }
 
-  const activeSegment = activeTree[0]
+  const activeSegment = activeTree![0]
   const activeStateKey = createSegmentKey(activeSegment)
 
   // At each level of the route tree, not only do we render the currently
@@ -654,7 +658,7 @@ export default function OuterLayoutRouter({
   //
   // bfcacheEntry is a linked list of FlightRouterStates.
   let bfcacheEntry: RouterBFCacheEntry | null = useRouterBFCache(
-    activeTree,
+    activeTree!,
     activeRenderTree!,
     activeStateKey
   )

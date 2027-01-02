@@ -14,7 +14,9 @@ import {
 // param name.
 type FlightRouterStateLike = [
   segment: string | [paramName: string, ...rest: unknown[]],
-  parallelRoutes: { [parallelRouterKey: string]: FlightRouterStateLike },
+  parallelRoutes: Array<
+    [parallelRouterKey: string, tree: FlightRouterStateLike]
+  >,
   refreshState?: unknown,
   refresh?: unknown,
   prefetchHints?: number,
@@ -88,9 +90,8 @@ function collectNodes(
 
   // Validate consistency between parent and children.
   const slots = node[1]
-  const keys = Object.keys(slots)
-  if (keys.length > 0) {
-    const children = Object.values(slots)
+  if (slots.length > 0) {
+    const children = slots.map(([, child]) => child)
     const childrenWithParentInlined = children.filter(
       (c) => ((c[4] ?? 0) & PrefetchHint.ParentInlinedIntoSelf) !== 0
     )
@@ -110,15 +111,16 @@ function collectNodes(
 
     const childPrefix =
       prefix + (hasParent ? (isLast ? '    ' : '\u2502   ') : '')
-    const hasMultipleSlots = keys.length > 1
-    for (let i = 0; i < keys.length; i++) {
+    const hasMultipleSlots = slots.length > 1
+    for (let i = 0; i < slots.length; i++) {
+      const [slotKey, child] = slots[i]
       collectNodes(
-        slots[keys[i]],
+        child,
         childPrefix,
-        i === keys.length - 1,
+        i === slots.length - 1,
         true,
         lines,
-        hasMultipleSlots ? keys[i] : undefined
+        hasMultipleSlots ? slotKey : undefined
       )
     }
   }

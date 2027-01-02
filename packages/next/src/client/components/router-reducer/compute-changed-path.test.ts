@@ -3,6 +3,7 @@ import {
   segmentToSourcePagePathname,
 } from './compute-changed-path'
 import {
+  type FlightRouterState,
   type Segment,
   PrefetchHint,
 } from '../../../shared/lib/app-router-types'
@@ -29,60 +30,42 @@ describe('computeChangedPath', () => {
     }
   )
 
-  it('should return the correct path', () => {
-    expect(
-      computeChangedPath(
+  function createTree(): FlightRouterState {
+    return [
+      '',
+      [
         [
-          '',
-          {
-            children: [
-              '(marketing)',
-              {
-                children: ['__PAGE__', {}],
-                modal: [
+          'children',
+          [
+            '(marketing)',
+            [
+              ['children', ['__PAGE__', []]],
+              [
+                'modal',
+                [
                   '(...)stats',
-                  {
-                    children: [
-                      ['key', 'github', 'd', null],
-                      {
-                        children: ['__PAGE__', {}],
-                      },
+                  [
+                    [
+                      'children',
+                      [
+                        ['key', 'github', 'd', null],
+                        [['children', ['__PAGE__', []]]],
+                      ],
                     ],
-                  },
+                  ],
                 ],
-              },
+              ],
             ],
-          },
-          undefined,
-          undefined,
-          PrefetchHint.IsRootLayoutOrAbove,
+          ],
         ],
-        [
-          '',
-          {
-            children: [
-              '(marketing)',
-              {
-                children: ['__PAGE__', {}],
-                modal: [
-                  '(...)stats',
-                  {
-                    children: [
-                      ['key', 'github', 'd', null],
-                      {
-                        children: ['__PAGE__', {}],
-                      },
-                    ],
-                  },
-                ],
-              },
-            ],
-          },
-          undefined,
-          undefined,
-          PrefetchHint.IsRootLayoutOrAbove,
-        ]
-      )
-    ).toBe('/')
+      ],
+      undefined,
+      undefined,
+      PrefetchHint.IsRootLayoutOrAbove,
+    ]
+  }
+
+  it('should return the correct path', () => {
+    expect(computeChangedPath(createTree(), createTree())).toBe('/')
   })
 })
