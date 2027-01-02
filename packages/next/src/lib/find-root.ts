@@ -101,16 +101,22 @@ const LOCK_FILES = [
   'yarn.lock',
   'bun.lock',
   'bun.lockb',
+  'vlt-lock.json',
 ]
 
 // Dedicated workspace-root files. pnpm and Lerna declare the root this way.
 const WORKSPACE_MARKERS = ['pnpm-workspace.yaml', 'lerna.json']
 
-// npm, Yarn, and Bun declare the root via a package.json `workspaces` field,
-// which may be an array or an object (e.g. Yarn's `{ packages: [...] }`).
-function hasWorkspacesField(packageJson: string): boolean {
+// Files that declare the root via a `workspaces` field: package.json for npm,
+// Yarn, and Bun, and vlt.json for vlt. The field may be an array or an object
+// (e.g. Yarn's `{ packages: [...] }`), and vlt also accepts a single glob.
+// Both files also exist in directories that are not a workspace root, so only
+// the field counts, not the file.
+const WORKSPACES_FIELD_FILES = ['package.json', 'vlt.json']
+
+function hasWorkspacesField(file: string): boolean {
   try {
-    return JSON.parse(readFileSync(packageJson, 'utf8')).workspaces != null
+    return JSON.parse(readFileSync(file, 'utf8')).workspaces != null
   } catch {
     return false
   }
@@ -124,8 +130,14 @@ function findWorkspaceMarker(directory: string): string | undefined {
     }
   }
 
-  const packageJson = join(directory, 'package.json')
-  return hasWorkspacesField(packageJson) ? packageJson : undefined
+  for (const name of WORKSPACES_FIELD_FILES) {
+    const file = join(directory, name)
+    if (hasWorkspacesField(file)) {
+      return file
+    }
+  }
+
+  return undefined
 }
 
 type RootCandidate = { path: string; isWorkspaceMarker: boolean }
