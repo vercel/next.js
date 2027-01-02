@@ -130,13 +130,13 @@ The shared parts of the route are prefetched, and the URL-dependent region strea
 
 ## Allow blocking route
 
-Choose this fix when the route needs URL data high in the tree and cannot provide a shared App Shell. Navigations to the route will not be instant. Setting [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to `false` allows the segment to block, so it renders per navigation instead of reusing a shared prefetch.
+Choose this fix when the route needs URL data high in the tree and cannot provide a shared App Shell. Setting [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to `false` allows the segment to block.
 
 ### Patterns
 
 #### Opt the page out
 
-Add the export to the page that reads the URL data. Only that route blocks.
+Add the export to the page that reads the URL data.
 
 ```jsx filename="app/dashboard/page.js"
 export const instant = false
@@ -172,13 +172,12 @@ For this error, allowing the route to block is rarely the right answer. The rout
 
 ### Trade-off
 
-Navigations to this route are not instant. Without an App Shell, it renders per navigation instead of reusing a shared prefetch. Use this only when the route genuinely can't provide one.
+If this segment blocks, users may have to wait for the server before they see new UI. Opting out doesn't change what Next.js prefetches.
 
 ### Gotchas
 
-- Setting [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to `false` opts only the segment that exports it out. Descendant segments are still validated by the global default.
-- Allowing the route to block does not disable [Partial Prefetching](/docs/app/glossary#partial-prefetching) or prefetching. It only exempts the segment from instant-navigation validation.
-- `instant = false` allows the route to block for all instant-navigation checks, not only this one. That includes [runtime data during prerendering](/docs/messages/blocking-prerender-runtime) errors and [unrendered segment](/docs/messages/instant-unrendered-segment) warnings for the route.
+- Setting [`instant`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to `false` opts only the segment that exports it out. Child pages follow their own settings or the app default.
+- Allowing the route to block does not disable [Partial Prefetching](/docs/app/glossary#partial-prefetching) or prefetching. It can also [allow an empty static shell](/docs/app/api-reference/file-conventions/route-segment-config/instant#disabling-static-shell-validation).
 
 ## Verifying the fix
 
@@ -188,10 +187,10 @@ In [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), the error ov
 
 ## Don't want this validation?
 
-Instant-navigation validation runs by default in [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) apps and is what surfaces this error.
+With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), Next.js validates pages for instant navigation in development by default.
 
-- **One segment**: add [`export const instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to the page or layout file. This opts out the segment itself. Child segments are still validated during client navigations.
-- **Entire app**: set [`experimental.instantInsights.validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) to `'manual-warning'` in `next.config`. This limits validation to segments that explicitly export `instant`.
+- **One segment**: [set `instant` to `false`](/docs/app/api-reference/file-conventions/route-segment-config/instant#disabling-instant) on the page or layout that can block. Child pages don't inherit this setting.
+- **Entire app**: set [`experimental.instantInsights.validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) to `'manual-warning'` in `next.config`. Only segments that opt in with `true` or a configuration object are validated.
 
 See [Ensuring instant navigations](/docs/app/guides/instant-navigation) for the full model.
 

@@ -154,14 +154,14 @@ Learn more: [`connection`](/docs/app/api-reference/functions/connection).
 
 ### Trade-off
 
-The metadata and the dynamic marker run on every request, so the route cannot be fully static. The rest of the page content still prerenders, and only the metadata blocks the initial paint.
+The metadata and the dynamic marker run on every request, so the route cannot be fully static. The rest of the page content still prerenders, and Next.js can [stream metadata](/docs/app/api-reference/functions/generate-metadata#streaming-metadata) separately.
 
 ### Gotchas
 
 - The `DynamicMarker` must be wrapped in [`<Suspense>`](https://react.dev/reference/react/Suspense). Without the boundary, the dynamic marker propagates up and the entire page is treated as blocking, surfacing the same blocking-route error this fix is meant to address.
 - This pattern is intentionally verbose. If you find yourself adding a dynamic marker, reconsider whether the metadata can be cached instead. Most metadata doesn't need to be per-request.
 - If the page already has a genuinely dynamic component (one that reads [`cookies()`](/docs/app/api-reference/functions/cookies) or [`headers()`](/docs/app/api-reference/functions/headers) inside a [`<Suspense>`](https://react.dev/reference/react/Suspense) boundary), you won't see this error. The page is already partially dynamic.
-- Framework-synthesized routes (`/_not-found`, `/_global-error`) inherit the root layout's `generateMetadata` and must be statically prerendered. The dynamic marker doesn't help here, because these routes don't have a page body where you can place a Suspense'd marker. If your root layout's `generateMetadata` depends on request data, [Use static metadata](#use-static-metadata) instead, or move to [`global-not-found.js`](/docs/app/api-reference/file-conventions/not-found#global-not-foundjs-experimental), which bypasses the root layout entirely and avoids inheriting its `generateMetadata`.
+- The default `/_not-found` route can inherit the root layout's `generateMetadata`. If it triggers this error, [use static metadata](#use-static-metadata) or use [`global-not-found.js`](/docs/app/api-reference/file-conventions/not-found#global-not-foundjs-experimental) to bypass the root layout.
 
 ## Other options
 
@@ -177,10 +177,10 @@ In [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), the error ov
 
 ## Don't want this validation?
 
-Instant-navigation validation runs by default in [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) apps and is what surfaces this error.
+With [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents), Next.js validates pages for instant navigation in development by default. Switching to manual validation doesn't disable prerendering checks.
 
-- **One segment**: add [`export const instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to the page or layout file. This opts out the segment itself. Child segments are still validated during client navigations.
-- **Entire app**: set [`experimental.instantInsights.validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) to `'manual-warning'` in `next.config`. This limits validation to segments that explicitly export `instant`.
+- **One segment**: [set `instant` to `false`](/docs/app/api-reference/file-conventions/route-segment-config/instant#disabling-instant) on the page or layout that can block. Child pages don't inherit this setting.
+- **Entire app**: set [`experimental.instantInsights.validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) to `'manual-warning'` in `next.config`. Only segments that opt in with `true` or a configuration object are validated.
 
 See [Ensuring instant navigations](/docs/app/guides/instant-navigation) for the full model.
 

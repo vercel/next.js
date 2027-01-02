@@ -141,7 +141,7 @@ Learn more: [`cacheLife`](/docs/app/api-reference/functions/cacheLife).
 
 ## Verifying the fix
 
-After applying a fix, rerun [`next build`](/docs/app/api-reference/cli/next#next-build-options) and confirm that the route completes prerendering. If the error also appeared in [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), reload the route and confirm that the overlay clears. Wrapping the access in Suspense or setting `instant = false` does not relax this static requirement.
+After applying a fix, rerun [`next build`](/docs/app/api-reference/cli/next#next-build-options) and confirm that the route completes prerendering. If the error also appeared in [`next dev`](/docs/app/api-reference/cli/next#next-dev-options), reload the route and confirm that the overlay clears. Wrapping the access in Suspense or setting [`instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant#how-instant-differs-from-ensurestatic) does not relax this static requirement.
 
 In `next dev`, the error overlay points at the failing component with file paths and line numbers. Run [`next build --debug-prerender`](/docs/app/guides/building#debug-prerender-errors) for full user-frame stack traces and use [`--debug-build-paths`](/docs/app/guides/building#build-specific-routes) to iterate on specific routes.
 

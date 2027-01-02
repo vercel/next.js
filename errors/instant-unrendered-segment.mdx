@@ -181,14 +181,10 @@ The `instant` export requires a Server Component module. If the affected page us
 
 #### Keep child-page validation under an opted-out layout
 
-Set `instant = false` on a shared layout when entering it can wait for request-time work. Set `instant = true` on a child page to opt that page into validation explicitly.
+Set `instant = false` on a shared layout when entering it can wait for request-time work. Child pages are still validated by default, so they don't need an export of their own.
 
 ```tsx filename="app/dashboard/layout.tsx"
 export const instant = false
-```
-
-```tsx filename="app/dashboard/settings/page.tsx"
-export const instant = true
 ```
 
 A navigation from outside `/dashboard` into `/dashboard/settings` can wait for the layout. A navigation from `/dashboard/overview` to `/dashboard/settings` reuses the layout, so Next.js validates the destination page.
@@ -215,8 +211,8 @@ Depending on your [validation level](/docs/app/api-reference/file-conventions/ro
 
 Instant-navigation validation runs by default in [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) apps and is what surfaces this error.
 
-- **One segment**: add [`export const instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to the page or layout file. This opts out the segment itself. Child segments are still validated during client navigations.
-- **Entire app**: set [`experimental.instantInsights.validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) to `'manual-warning'` in `next.config`. This limits validation to segments that explicitly export `instant`.
+- **One segment**: add [`export const instant = false`](/docs/app/api-reference/file-conventions/route-segment-config/instant) to the page or layout file. Child pages still follow their own settings or the app default.
+- **Entire app**: set [`experimental.instantInsights.validationLevel`](/docs/app/api-reference/file-conventions/route-segment-config/instant#configuring-validation-defaults) to `'manual-warning'` in `next.config`. Only segments that export `instant` as `true` or a configuration object opt into navigation validation.
 
 See [Ensuring instant navigations](/docs/app/guides/instant-navigation) for the full model.
 
