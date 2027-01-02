@@ -141,6 +141,57 @@ describe('hmr-dynamic-component', () => {
     }
   })
   if (isTurbopack && isNextDev) {
+    it('sends shared module code and its source map once across lazy chunk lists', async () => {
+      const fields: string[] = []
+      let built = false
+      const browser = await next.browser('/shared', {
+        beforePageLoad(page: Playwright.Page) {
+          page.on('websocket', (ws) => {
+            if (!ws.url().includes('/_next/hmr')) return
+            ws.on('framereceived', ({ payload }) => {
+              if (typeof payload !== 'string') return
+              const message = JSON.parse(payload, (key, value) => {
+                if (
+                  (key === 'code' || key === 'map') &&
+                  typeof value === 'string' &&
+                  value.includes('shared-after')
+                ) {
+                  fields.push(key)
+                }
+                return value
+              })
+              if (message.type === 'built' && fields.length) built = true
+            })
+          })
+        },
+      })
+
+      await browser.elementByCss('#load-both').click()
+      async function expectLabels(label: string) {
+        expect(await browser.elementByCss('#first').text()).toBe(label)
+        expect(await browser.elementByCss('#second').text()).toBe(label)
+      }
+      await retry(() => expectLabels('shared-before'))
+      const timeOrigin = await browser.eval('performance.timeOrigin')
+
+      const shared = join('app', 'shared', 'shared.ts')
+      const original = await next.readFile(shared)
+      try {
+        await next.patchFile(
+          shared,
+          original.replace('shared-before', 'shared-after')
+        )
+        await retry(async () => {
+          await expectLabels('shared-after')
+          expect(built).toBe(true)
+        })
+        expect(fields.sort()).toEqual(['code', 'map'])
+        expect(await browser.eval('performance.timeOrigin')).toBe(timeOrigin)
+      } finally {
+        await next.patchFile(shared, original)
+      }
+    })
+
     it('should not lose an edit while establishing the client HMR subscription', async () => {
       const componentPath = join('app', 'components', 'dynamic.tsx')
       const absoluteComponentPath = join(next.testDir, componentPath)

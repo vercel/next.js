@@ -97,6 +97,7 @@ import {
 } from '../../shared/lib/turbopack/entry-key'
 import {
   createBinaryHmrMessageData,
+  deduplicateTurbopackUpdates,
   FAST_REFRESH_RUNTIME_RELOAD,
 } from './messages'
 import { generateEncryptionKeyBase64 } from '../app-render/encryption-utils-server'
@@ -1087,7 +1088,10 @@ export async function createHotReloaderTurbopack(
       if (state.turbopackUpdates.length > 0) {
         sendToClient(client, {
           type: HMR_MESSAGE_SENT_TO_BROWSER.TURBOPACK_MESSAGE,
-          data: state.turbopackUpdates,
+          data: deduplicateTurbopackUpdates(
+            state.turbopackUpdates,
+            state.turbopackEntries
+          ),
           hmrVersion: String(clientHmrVersion),
         })
         state.turbopackUpdates.length = 0
@@ -1999,6 +2003,7 @@ export async function createHotReloaderTurbopack(
           clientIssues,
           messages: new Map(),
           turbopackUpdates: [],
+          turbopackEntries: new Map(),
           hmrVersionChecked: false,
           subscriptions,
         })
@@ -2719,6 +2724,7 @@ export async function createHotReloaderTurbopack(
             const clientErrors = new Map(errors)
             addErrors(clientErrors, state.clientIssues)
 
+            state.turbopackEntries.clear()
             sendToClient(client, {
               type: HMR_MESSAGE_SENT_TO_BROWSER.BUILT,
               // Report the current version without advancing it: a completed

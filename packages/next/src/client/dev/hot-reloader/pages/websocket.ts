@@ -5,7 +5,10 @@ import {
 } from '../../../../server/dev/hot-reloader-types'
 import { getSocketUrl } from '../get-socket-url'
 import { WEB_SOCKET_MAX_RECONNECTIONS } from '../../../../lib/constants'
-import { reportInitialHmrConnectionFailure } from '../shared'
+import {
+  createHmrMessageParser,
+  reportInitialHmrConnectionFailure,
+} from '../shared'
 
 let source: WebSocket
 
@@ -35,6 +38,8 @@ export function connectHMR(options: { path: string; assetPrefix: string }) {
 
     const socketUrl = `${getSocketUrl(options.assetPrefix)}${options.path}`
 
+    const parseMessage = createHmrMessageParser()
+
     function handleOnline() {
       logQueue.onSocketReady(source)
       reconnections = 0
@@ -49,7 +54,7 @@ export function connectHMR(options: { path: string; assetPrefix: string }) {
         return
       }
 
-      const message: HmrMessageSentToBrowser = JSON.parse(event.data)
+      const message = parseMessage(event.data)
 
       if (message.type === HMR_MESSAGE_SENT_TO_BROWSER.TURBOPACK_CONNECTED) {
         if (
