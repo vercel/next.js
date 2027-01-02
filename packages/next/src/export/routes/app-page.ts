@@ -263,9 +263,11 @@ export async function exportAppPage(
     }
 
     return {
-      // Filter the metadata if the environment does not have next support.
+      // The postponed state is already persisted in the .meta file.
+      // Avoid sending it back to the parent since it also contains
+      // the resume data cache, which is returned separately.
       metadata: hasNextSupport
-        ? meta
+        ? { ...meta, postponed: undefined }
         : {
             segmentPaths: meta.segmentPaths,
             prefetchHints: meta.prefetchHints,
