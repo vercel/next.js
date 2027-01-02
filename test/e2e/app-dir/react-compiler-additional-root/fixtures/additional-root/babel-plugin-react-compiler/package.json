@@ -1,0 +1,6 @@
+{
+  "name": "babel-plugin-react-compiler",
+  "version": "0.0.0-stub",
+  "private": true,
+  "main": "index.js"
+}

@@ -1,0 +1,4 @@
+# Install every package, including `next`, outside of the project, like pnpm's
+# global virtual store does. The directory is inside of the test's isolation
+# directory, so it's cleaned up with it.
+virtualStoreDir: ../virtual-store
