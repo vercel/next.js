@@ -3,6 +3,10 @@
 import type { HydrationOptions } from 'react-dom/client'
 import { isBailoutToCSRError } from '../../shared/lib/lazy-dynamic/bailout-to-csr'
 import isError from '../../lib/is-error'
+import {
+  HTTPAccessErrorStatus,
+  HTTP_ERROR_FALLBACK_ERROR_CODE,
+} from '../components/http-access-fallback/http-access-fallback'
 import { reportGlobalError } from './report-global-error'
 
 const recoverableErrors = new WeakSet<Error>()
@@ -24,18 +28,20 @@ export const onRecoverableError: HydrationOptions['onRecoverableError'] = (
   // Skip certain custom errors which are not expected to be reported on client
   if (isBailoutToCSRError(cause)) return
 
-  // Instant Navigation Testing API: suppress "server could not finish this
-  // Suspense boundary" errors (React error #419) during instant test mode.
-  // The static shell intentionally has incomplete Suspense boundaries — React
-  // correctly falls back to client rendering, which is expected.
-  if (isInstantTest) {
-    if (isError(cause)) {
-      if (process.env.NODE_ENV === 'production') {
-        if (cause.message.includes('#419')) return
-      } else {
-        if (cause.message.includes('could not finish this Suspense boundary'))
-          return
-      }
+  // A streamed notFound() intentionally leaves its Suspense boundary incomplete.
+  // React can report this as a recoverable error even when the 404 UI rendered.
+  // Instant Navigation tests also deliberately leave boundaries incomplete.
+  if (
+    isError(cause) &&
+    (isInstantTest ||
+      cause.digest ===
+        `${HTTP_ERROR_FALLBACK_ERROR_CODE};${HTTPAccessErrorStatus.NOT_FOUND}`)
+  ) {
+    if (process.env.NODE_ENV === 'production') {
+      if (cause.message.startsWith('Minified React error #419;')) return
+    } else {
+      if (cause.message.includes('could not finish this Suspense boundary'))
+        return
     }
   }
 
