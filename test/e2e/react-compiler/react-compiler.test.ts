@@ -1,5 +1,5 @@
 import { isReact18, nextTestSetup, FileRef, isNextDeploy } from 'e2e-utils'
-import { waitForRedbox, shouldUseTurbopack } from 'next-test-utils'
+import { waitForRedbox, shouldUseTurbopack, retry } from 'next-test-utils'
 import { join } from 'path'
 import stripAnsi from 'strip-ansi'
 
@@ -101,6 +101,72 @@ describe.each(['default', 'babelrc', 'rust'] as const)(
       expect(
         await browser.elementByCss('[data-testid="parent-commits"]').text()
       ).toEqual('Parent commits: 4')
+    })
+
+    it('should render correct values for value blocks inside try/catch', async () => {
+      const browser = await next.browser('/try-catch')
+
+      const expectedByStep = [
+        {
+          'logical-and': 'first',
+          'not-compiled-control': 'first',
+          'logical-or': 'fallback',
+          'throw-in-logical': 'false',
+          'optional-chain': 'ok',
+        },
+        {
+          'logical-and': 'false',
+          'not-compiled-control': 'false',
+          'logical-or': 'primary',
+          'throw-in-logical': 'caught: thrown in try',
+          'optional-chain': 'caught: getter threw',
+        },
+        {
+          'logical-and': 'second',
+          'not-compiled-control': 'second',
+          'logical-or': 'other',
+          'throw-in-logical': 'false',
+          'optional-chain': 'undefined',
+        },
+      ]
+
+      // Cycle through every step twice so cached values have to be invalidated
+      // and recomputed, including when returning to a previously seen input.
+      for (let step = 0; step < expectedByStep.length * 2; step++) {
+        await retry(async () => {
+          expect(
+            await browser.elementByCss('[data-testid="step"]').text()
+          ).toBe(String(step))
+        })
+        const expected = expectedByStep[step % expectedByStep.length]
+        const actual: Record<string, string> = {}
+        for (const id of Object.keys(expected)) {
+          actual[id] = await browser
+            .elementByCss(`[data-testid="${id}"]`)
+            .text()
+        }
+        expect({ step, ...actual }).toEqual({ step, ...expected })
+        await browser.elementByCss('button').click()
+      }
+
+      const staticRenders = JSON.parse(
+        await browser.eval('JSON.stringify(window.tryCatchStaticRenders)')
+      )
+      // The `'use no memo'` control proves the detector: without compilation the
+      // static child re-renders on every step.
+      expect(staticRenders['not-compiled-control']).toBeGreaterThan(1)
+      // Compiled probes memoize the static child, so it renders only once.
+      // The pinned Babel plugin bails out on value blocks inside try/catch, so
+      // only the Rust port is expected to memoize these probes. The rendered
+      // values above must be correct either way.
+      if (variant === 'rust') {
+        expect(staticRenders).toMatchObject({
+          'logical-and': 1,
+          'logical-or': 1,
+          'throw-in-logical': 1,
+          'optional-chain': 1,
+        })
+      }
     })
 
     it('should work with a library that uses the react-server condition', async () => {
