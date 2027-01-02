@@ -73,7 +73,7 @@ description: Helps with flags.
 # Good - specific files and concepts for matching
 description: >
   How to add or modify Next.js experimental feature flags end-to-end.
-  Use when editing config-shared.ts, config-schema.ts, define-env-plugin.ts.
+  Use when editing config-shared.ts, config-schema.ts, define-env.ts.
 ```
 
 ## Content Conventions
