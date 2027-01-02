@@ -389,3 +389,7 @@ export function HoverPrefetchLink({ href, children }) {
   )
 }
 ```
+
+#### With Partial Prefetching
+
+When [Partial Prefetching](#partial-prefetching) is enabled, keep the default for large lists of links. Links to the same route share one [App Shell](/docs/app/glossary#app-shell), and `prefetch={false}` turns that off too, so there may be nothing ready to show when the user clicks. To prefetch more when the user hovers, see [Hover-triggered prefetch](#hover-triggered-prefetch).

@@ -15,6 +15,7 @@ The `useLinkStatus` hook lets you track the **pending** state of a `<Link>`. Use
 
 - [Prefetching](/docs/app/getting-started/linking-and-navigating#prefetching) is disabled or in progress meaning navigation is blocked.
 - The destination route is dynamic **and** doesn't include a [`loading.js`](/docs/app/api-reference/file-conventions/loading) file that would allow an instant navigation.
+- The navigation only updates search params, which can keep the current page visible until the new content is ready. See [updating search params](/docs/app/api-reference/components/link#updating-search-params).
 
 ```tsx filename="app/hint.tsx" switcher
 'use client'

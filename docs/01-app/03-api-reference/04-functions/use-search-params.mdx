@@ -283,7 +283,7 @@ Instead, use the Page [`searchParams`](/docs/app/api-reference/file-conventions/
 
 ### Updating `searchParams`
 
-You can use [`useRouter`](/docs/app/api-reference/functions/use-router) or [`Link`](/docs/app/api-reference/components/link) to set new `searchParams`. After a navigation is performed, the current [`page.js`](/docs/app/api-reference/file-conventions/page) will receive an updated [`searchParams` prop](/docs/app/api-reference/file-conventions/page#searchparams-optional).
+You can use [`useRouter`](/docs/app/api-reference/functions/use-router) or [`Link`](/docs/app/api-reference/components/link) to set new `searchParams`. After a navigation is performed, the current [`page.js`](/docs/app/api-reference/file-conventions/page) will receive an updated [`searchParams` prop](/docs/app/api-reference/file-conventions/page#searchparams-optional). See [updating search params](/docs/app/api-reference/components/link#updating-search-params) for when to use each.
 
 ```tsx filename="app/example-client-component.tsx" switcher
 'use client'
@@ -382,6 +382,72 @@ export default function ExampleClientComponent() {
 ```
 
 > **Good to know**: If you use `typedRoutes`, concatenating `pathname + '?' + ...` produces a `string` that fails type checking. To keep the current pathname, pass a query-only template literal such as `` `?${createQueryString('sort', 'asc')}` `` directly to `router.push` or the `href` prop of `Link`.
+
+### Updating `searchParams` while typing
+
+To update results as the user types, keep the search field in sync with the URL using [`useOptimistic`](https://react.dev/reference/react/useOptimistic). The field shows what the user types immediately, while [`router.replace`](/docs/app/api-reference/functions/use-router) updates the URL in the same transition:
+
+```tsx filename="app/search/search-field.tsx" switcher
+'use client'
+
+import { useRouter } from 'next/navigation'
+import { startTransition, useOptimistic } from 'react'
+
+export function SearchField({ query }: { query: string }) {
+  const router = useRouter()
+  const [optimisticQuery, setOptimisticQuery] = useOptimistic(query)
+
+  return (
+    <input
+      type="search"
+      aria-label="Search"
+      value={optimisticQuery}
+      onChange={(event) => {
+        const nextQuery = event.target.value
+        startTransition(() => {
+          setOptimisticQuery(nextQuery)
+          router.replace(`/search?query=${encodeURIComponent(nextQuery)}`, {
+            scroll: false,
+          })
+        })
+      }}
+    />
+  )
+}
+```
+
+```jsx filename="app/search/search-field.js" switcher
+'use client'
+
+import { useRouter } from 'next/navigation'
+import { startTransition, useOptimistic } from 'react'
+
+export function SearchField({ query }) {
+  const router = useRouter()
+  const [optimisticQuery, setOptimisticQuery] = useOptimistic(query)
+
+  return (
+    <input
+      type="search"
+      aria-label="Search"
+      value={optimisticQuery}
+      onChange={(event) => {
+        const nextQuery = event.target.value
+        startTransition(() => {
+          setOptimisticQuery(nextQuery)
+          router.replace(`/search?query=${encodeURIComponent(nextQuery)}`, {
+            scroll: false,
+          })
+        })
+      }}
+    />
+  )
+}
+```
+
+The [page](/docs/app/api-reference/file-conventions/page#searchparams-optional) passes the current `query` search param to `SearchField`. When the query changes in another way, such as through a link or the browser's back button, the field updates with it. `router.replace` doesn't add a history entry for each keystroke.
+
+The page reads `searchParams` before it renders the field, so with [Cache Components](/docs/app/getting-started/caching) the field is not part of the static shell. To show it with its value on the first paint, see [preventing flash for search fields](/docs/app/guides/preventing-flash-before-hydration#search-fields).
 
 ## Version History
 

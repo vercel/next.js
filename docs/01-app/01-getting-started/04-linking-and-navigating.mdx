@@ -96,9 +96,11 @@ By skipping or partially prefetching dynamic routes, Next.js avoids unnecessary 
   height="748"
 />
 
-> **Good to know:** See the [Prefetching guide](/docs/app/guides/prefetching) for the full behavior, including how to control prefetching per link and how it changes when you adopt [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching). To include URL-dependent content in a link's prefetch, see [Optimizing prefetching](/docs/app/guides/optimizing-prefetching).
-
 To improve the navigation experience to dynamic routes, you can use [streaming](#streaming).
+
+With [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching) enabled, `<Link>` prefetches the route's [App Shell](/docs/app/glossary#app-shell) by default, for both static and dynamic routes. Links to the same route share one App Shell, so a long list of links to `/blog/[slug]` prefetches it once.
+
+See [Prefetching](/docs/app/guides/prefetching) for the full behavior, including how to control prefetching per link. To include URL-dependent content in a link's prefetch, see [Optimizing prefetching](/docs/app/guides/optimizing-prefetching).
 
 ### Streaming
 
@@ -267,7 +269,7 @@ You can "debounce" the hint by adding an initial animation delay (e.g. 100ms) an
 
 > **Good to know**: You can use other visual feedback patterns like a progress bar. View an example [here](https://github.com/vercel/react-transition-progress).
 
-A navigation that only updates search params can keep the current page visible until the new content is ready. See [pending feedback](/docs/app/guides/interactive-apps#step-3-filter-with-pending-feedback) for an example.
+A navigation that only updates search params can keep the current page visible until the new content is ready. See [updating search params](/docs/app/api-reference/components/link#updating-search-params) for how to show feedback with links and buttons.
 
 ### Disabling prefetching
 
@@ -334,6 +336,12 @@ function HoverPrefetchLink({ href, children }) {
 }
 ```
 
+#### With Partial Prefetching
+
+When [Partial Prefetching](/docs/app/guides/adopting-partial-prefetching) is enabled, keep the default for large lists of links. Links to the same route share one [App Shell](/docs/app/glossary#app-shell), and `prefetch={false}` turns that off too, so there may be nothing ready to show when the user clicks.
+
+To prefetch more when the user hovers, use `prefetch={active ? true : 'auto'}` in the example above. See [Hover-triggered prefetch](/docs/app/guides/prefetching#hover-triggered-prefetch).
+
 ### Hydration not completed
 
 `<Link>` is a Client Component and must be hydrated before it can prefetch routes. On the initial visit, large JavaScript bundles can delay hydration, preventing prefetching from starting right away.
@@ -351,11 +359,13 @@ Next.js allows you to use the native [`window.history.pushState`](https://develo
 
 Next.js integrates `pushState` and `replaceState` calls into the router, so components that render with [`usePathname`](/docs/app/api-reference/functions/use-pathname) or [`useSearchParams`](/docs/app/api-reference/functions/use-search-params) update when the URL changes. When an event handler is the only place a component needs the URL, read `window.location` in the handler instead of calling `usePathname` or `useSearchParams`. Both hooks affect [prerendering](/docs/app/api-reference/functions/use-search-params#prerendering).
 
+`pushState` and `replaceState` don't request new content from the server, so a page that reads the [`searchParams` prop](/docs/app/api-reference/file-conventions/page#searchparams-optional) keeps showing the content for the previous URL. When the server renders content that depends on the URL, such as filtered results, navigate with [`<Link>`](/docs/app/api-reference/components/link) or [`router.push`](/docs/app/api-reference/functions/use-router) instead. See [updating search params](/docs/app/api-reference/components/link#updating-search-params) for when to use each.
+
 > **Good to know**: `pushState` and `replaceState` update `window.location` synchronously, while Next.js schedules updates to `usePathname` and `useSearchParams` in a [React Transition](https://react.dev/reference/react/startTransition). Local state updates in the same event handler can appear on screen before these hooks reflect the new URL.
 
 #### `window.history.pushState`
 
-Use it to add a new entry to the browser's history stack. The user can navigate back to the previous state. For example, to sort a list of products:
+Use it to add a new entry to the browser's history stack. The user can navigate back to the previous state. For example, to sort a list of products that is already in the browser:
 
 ```tsx fileName="app/ui/sort-products.tsx" switcher
 'use client'
