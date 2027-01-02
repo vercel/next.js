@@ -139,7 +139,24 @@ if (typeof window !== 'undefined') {
   // execution context is restored by the browser.
   window.addEventListener('pageshow', () => {
     isPageUnloading = false
+    documentNavigationStartedAt = null
   })
+}
+
+// Set when the browser starts a document navigation (e.g. the user typed a URL,
+// or `location.assign` was called) while a request is in flight. Safari cancels
+// in-flight requests at that point, well before `pagehide`, and fails new ones
+// until the navigation either unloads the page or ends without unloading it
+// (e.g. a download or a 204 response). Cleared once a request succeeds.
+let documentNavigationStartedAt: number | null = null
+let requestsInFlight = 0
+
+// Give up waiting for a pending document navigation after this long, and fall
+// back to an MPA navigation as for any other failed request.
+const DOCUMENT_NAVIGATION_TIMEOUT_MS = 30_000
+
+function onBeforeUnload() {
+  documentNavigationStartedAt = Date.now()
 }
 
 /**
@@ -147,6 +164,26 @@ if (typeof window !== 'undefined') {
  * to decide what to render server-side.
  */
 export async function fetchServerResponse(
+  url: URL,
+  options: FetchServerResponseOptions
+): Promise<FetchServerResponseResult> {
+  // Only listen for `beforeunload` while a request is in flight, as
+  // recommended to keep the page eligible for the back/forward cache.
+  if (requestsInFlight++ === 0) {
+    window.addEventListener('beforeunload', onBeforeUnload)
+  }
+  try {
+    const result = await fetchServerResponseImpl(url, options)
+    documentNavigationStartedAt = null
+    return result
+  } finally {
+    if (--requestsInFlight === 0) {
+      window.removeEventListener('beforeunload', onBeforeUnload)
+    }
+  }
+}
+
+async function fetchServerResponseImpl(
   url: URL,
   options: FetchServerResponseOptions
 ): Promise<FetchServerResponseResult> {
@@ -311,6 +348,21 @@ export async function fetchServerResponse(
       // Rethrow so the caller treats it as canceled, rather than logging a
       // failure or falling back to an MPA navigation.
       throw err
+    }
+
+    if (documentNavigationStartedAt !== null && !isPageUnloading) {
+      const elapsed = Date.now() - documentNavigationStartedAt
+      if (elapsed < DOCUMENT_NAVIGATION_TIMEOUT_MS) {
+        // The request most likely failed because the browser is navigating
+        // the document away. Falling back to an MPA navigation would override
+        // that navigation, so retry with backoff instead: the retry succeeds
+        // if the navigation ends without unloading the page, and is discarded
+        // with the page otherwise.
+        await new Promise((resolve) =>
+          setTimeout(resolve, Math.min(Math.max(elapsed, 50), 1000))
+        )
+        return fetchServerResponse(originalUrl, options)
+      }
     }
 
     // If the fetch rejected due to a network error, wait for connectivity
