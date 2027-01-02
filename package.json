@@ -5,6 +5,7 @@
   "scripts": {
     "new-error": "turbo gen error",
     "new-test": "turbo gen test",
+    "changeset": "changeset",
     "pr-adopt": "node scripts/adopt-pr.js",
     "clean": "pnpm --filter \"./packages/**\" run clean && pnpm --filter \"./packages/**\" exec node ../../scripts/rm.mjs dist node_modules",
     "build": "turbo run build --remote-cache-timeout 60 --summarize true",
@@ -185,6 +186,8 @@
     "@babel/plugin-syntax-explicit-resource-management": "7.25.7",
     "@babel/plugin-transform-object-rest-spread": "7.25.9",
     "@babel/preset-react": "7.26.3",
+    "@changesets/changelog-github": "0.5.2",
+    "@changesets/cli": "2.29.8",
     "@cnc-tools/storm-sdk": "0.1.0",
     "@edge-runtime/jest-environment": "4.0.0",
     "@emnapi/wasi-threads": "2.1.0",

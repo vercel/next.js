@@ -1,0 +1,13 @@
+{
+  "$schema": "https://turborepo.org/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "benchmark": {
+      "dependsOn": ["@next-community/adapter-vercel#build", "next#prune:code"],
+      "cache": false
+    },
+    "typescript": {
+      "extends": false
+    }
+  }
+}

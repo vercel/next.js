@@ -1,0 +1,17 @@
+{
+  "name": "@next-community/adapter-benchmark",
+  "private": true,
+  "scripts": {
+    "generate": "node scripts/generate.mjs",
+    "build-application": "next build",
+    "benchmark": "node scripts/generate.mjs && next build"
+  },
+  "dependencies": {
+    "next": "workspace:*",
+    "react": "19.3.0-canary-a1612768-20261130",
+    "react-dom": "19.3.0-canary-a1612768-20261130"
+  },
+  "devDependencies": {
+    "@next-community/adapter-vercel": "workspace:*"
+  }
+}

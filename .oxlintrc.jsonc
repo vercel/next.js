@@ -478,6 +478,18 @@
       },
     },
     {
+      // adapter-vercel bundles its dependencies from devDependencies via esbuild.
+      "files": ["packages/adapter-vercel/**"],
+      "rules": {
+        "import-js/no-extraneous-dependencies": [
+          "error",
+          {
+            "devDependencies": true,
+          },
+        ],
+      },
+    },
+    {
       "files": ["packages/**/*.{ts,tsx}"],
       "rules": {
         "@next/internal/typechecked-require": "error",

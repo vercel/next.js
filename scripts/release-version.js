@@ -17,6 +17,14 @@ const VERSION_SOURCE_PATH = path.join(
 )
 
 /**
+ * Packages under `packages/*` that are versioned and published independently
+ * (via Changesets) rather than in lockstep with Next.js releases.
+ */
+const INDEPENDENTLY_VERSIONED_PACKAGES = new Set([
+  '@next-community/adapter-vercel',
+])
+
+/**
  * @returns {string} the current release version e.g. `16.4.0-canary.22`
  */
 function readReleaseVersion() {
@@ -29,4 +37,7 @@ function readReleaseVersion() {
   return version
 }
 
-module.exports = { readReleaseVersion }
+module.exports = {
+  INDEPENDENTLY_VERSIONED_PACKAGES,
+  readReleaseVersion,
+}

@@ -1,0 +1,3 @@
+app/**/generated/
+pages/**/generated/
+traced/
