@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 0, "column": 276}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/source_maps/merged-names/input/dep.js","turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/source_maps/merged-names/input/index.js"],"sourcesContent":["export function helper(value) {\n  return value * 2\n}\n","import { helper } from './dep.js'\n\nconst handleLogin = (value) => helper(value)\n\nconsole.log(handleLogin(1))\n"],"names":["helper","value","handleLogin","console","log"],"mappings":"gICIAG,QAAQC,GAAG,CDHFH,ACGGC,QDHK,ICGO"}},
+    {"offset": {"line": 0, "column": 419}, "map": {"version":3,"sources":[],"names":[],"mappings":"A"}}]
+}
