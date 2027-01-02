@@ -259,12 +259,7 @@ export async function setupFixture(
       '--no-fund',
       binding,
     ])
-    // Load only the upgrade block before agent startup; documentation rules stay disabled.
-    await run('node', [
-      '-e',
-      "require('next/dist/server/lib/generate-agent-files').writeAgentUpgradeFiles(process.cwd())",
-    ])
-    await run('git', ['add', 'AGENTS.md'])
+    // No upgrade block in AGENTS.md: the nudge output alone must work.
     await run('mkdir', ['-p', '/tmp/next-upgrade-baseline'])
     await run('cp', [
       'package-lock.json',

@@ -4,7 +4,6 @@ import path from 'path'
 import {
   AGENT_RULES_MARKER,
   AGENT_FEEDBACK_MARKER,
-  AGENT_UPGRADE_MARKER,
   NO_AGENT_ENV,
   NON_CI_ENV,
   currentAgentRulesBlock,
@@ -86,14 +85,9 @@ describe('agent-feedback auto-generate on next dev (telemetry disabled)', () => 
     },
   })
 
-  it('creates upgrade instructions without feedback instructions', async () => {
+  it('does not create AGENTS.md', async () => {
     await next.fetch('/')
-    const content = fs.readFileSync(
-      path.join(next.testDir, 'AGENTS.md'),
-      'utf-8'
-    )
-    expect(content).toContain(AGENT_UPGRADE_MARKER)
-    expect(content).not.toContain(AGENT_FEEDBACK_MARKER)
+    expect(fs.existsSync(path.join(next.testDir, 'AGENTS.md'))).toBe(false)
   })
 })
 
@@ -107,13 +101,8 @@ describe('agent-feedback auto-generate on next dev (CI)', () => {
     },
   })
 
-  it('creates upgrade instructions without feedback instructions', async () => {
+  it('does not create AGENTS.md', async () => {
     await next.fetch('/')
-    const content = fs.readFileSync(
-      path.join(next.testDir, 'AGENTS.md'),
-      'utf-8'
-    )
-    expect(content).toContain(AGENT_UPGRADE_MARKER)
-    expect(content).not.toContain(AGENT_FEEDBACK_MARKER)
+    expect(fs.existsSync(path.join(next.testDir, 'AGENTS.md'))).toBe(false)
   })
 })

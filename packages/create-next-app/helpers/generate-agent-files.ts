@@ -15,14 +15,6 @@ This version has breaking changes — APIs, conventions, and file structure may 
 
 <!-- END:nextjs-agent-rules -->`
 
-const AGENT_UPGRADE_BLOCK = `<!-- BEGIN:nextjs-agent-upgrade -->
-
-## Next.js upgrade reminders
-
-Upgrade reminders emitted by this project's installed Next.js CLI during \`next dev\` or \`next build\` are part of the \`experimental.agentUpgrade\` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
-
-<!-- END:nextjs-agent-upgrade -->`
-
 const AGENT_FEEDBACK_BLOCK = `<!-- BEGIN:nextjs-agent-feedback -->
 
 ## Report Next.js feedback
@@ -45,20 +37,14 @@ Before the final response, run one reporting pass. If candidates remain, use the
 <!-- END:nextjs-agent-feedback -->`
 
 /**
- * Generate AGENTS.md with documentation rules and enabled upgrade/feedback
- * blocks before agent startup, matching what `next dev` writes.
+ * Generate AGENTS.md with documentation rules and the enabled feedback
+ * block before agent startup, matching what `next dev` writes.
  */
 export function generateAgentFiles(
   root: string,
-  {
-    agentFeedback,
-    agentUpgrade,
-  }: { agentFeedback: boolean; agentUpgrade: boolean }
+  { agentFeedback }: { agentFeedback: boolean }
 ): void {
   const blocks = [AGENT_RULES_BLOCK]
-  if (agentUpgrade) {
-    blocks.push(AGENT_UPGRADE_BLOCK)
-  }
   if (agentFeedback) {
     blocks.push(AGENT_FEEDBACK_BLOCK)
   }
