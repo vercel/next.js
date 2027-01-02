@@ -455,6 +455,9 @@ xxhash-rust = { version = "0.8.12", features = ["xxh3"] }
 zstd = "0.13.2"
 unsize = "1.1.0"
 unty = "0.0.4"
+# Pinned to the no-ICU 1.0.0 backend to avoid linking a duplicate ICU 1.5 stack via `url`/`idna`.
+# See https://docs.rs/crate/idna_adapter/latest#:~:text=Turning%20off%20IDNA%20support
+idna_adapter = "=1.0.0"
 url = "2.2.2"
 urlencoding = "2.1.2"
 windows-sys = "0.60"

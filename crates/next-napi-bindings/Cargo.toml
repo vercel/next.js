@@ -28,6 +28,8 @@ ignored = [
     # we need to set features on these packages when building for WASM, but we don't directly use them
     "getrandom",
     "iana-time-zone",
+    # build-only version pin to avoid pulling ICU 1.5 via url/idna
+    "idna_adapter",
 ]
 
 [dependencies]
@@ -55,6 +57,7 @@ terminal_hyperlink = "0.1.0"
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 tracing-chrome = "0.7.2"
+idna_adapter = { workspace = true }
 url = { workspace = true }
 urlencoding = { workspace = true }
 regex = { workspace = true }
