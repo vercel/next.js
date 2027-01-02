@@ -117,6 +117,8 @@ Run the corresponding check before streaming starts to return a `404`, `403`, or
 
 For a `404`, you can check the slug in [Proxy](/docs/app/api-reference/file-conventions/proxy), then rewrite it to a not-found route or [return a `404` response](/docs/app/api-reference/file-conventions/proxy#producing-a-response). Keep Proxy checks fast, and avoid fetching full content there.
 
+On a fully static route with dynamic parameters under Cache Components, [`ensureStatic = 'navigation'`](/docs/app/api-reference/file-conventions/route-segment-config/ensureStatic#navigation) waits for the static prerender of an unlisted parameter before sending headers, so `notFound()` returns a `404` on the first request. Because `'navigation'` requires the entire route to be static, routes with uncached or runtime data still need Proxy for a request-time `404`.
+
 <details>
 <summary>When does streaming start?</summary>
 
@@ -124,7 +126,11 @@ Starting the stream sends the headers and fixes the status code.
 
 Without Cache Components, rendering a fallback from `loading.js` or `<Suspense>` starts streaming. If neither has started the response, Next.js can still return a `404`, `403`, or `401` when the corresponding interrupt runs.
 
-With Cache Components, an interrupt can preserve its status when it runs during prerendering, before the response begins. A request-time check inside the page runs after the shell is sent, even when the shell is empty and the route sets `instant = false`, so the status remains `200`.
+With Cache Components, an interrupt can preserve its status when it runs during prerendering, before the response begins:
+
+- **With [Partial Prefetching](/docs/app/guides/incremental-static-regeneration-cache-components#what-the-upgrade-produces):** The first request for a parameter value not returned by [`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params) serves the fallback shell with `200` and streams the not-found UI. If `notFound()` runs during the background ISR upgrade, Next.js caches the upgraded `404` response and serves `404` for subsequent requests to that URL.
+- **With [`ensureStatic = 'navigation'`](/docs/app/api-reference/file-conventions/route-segment-config/ensureStatic#navigation):** Next.js blocks on the static prerender instead of serving a fallback shell, so `notFound()` returns `404` on the first request.
+- **Request-time checks:** A check that depends on uncached or runtime data runs after the shell is sent, even when the shell is empty and the route sets `instant = false`, so the status remains `200`.
 
 </details>
 
