@@ -54,6 +54,7 @@ To learn more about configuring the behavior of the built-in [Image Optimization
 
 - [Akamai](#akamai)
 - [AWS CloudFront](#aws-cloudfront)
+- [bunny.net](#bunnynet)
 - [Cloudinary](#cloudinary)
 - [Cloudflare](#cloudflare)
 - [Contentful](#contentful)
@@ -87,6 +88,20 @@ export default function cloudfrontLoader({ src, width, quality }) {
   url.searchParams.set('format', 'auto')
   url.searchParams.set('width', width.toString())
   url.searchParams.set('quality', (quality || 75).toString())
+  return url.href
+}
+```
+
+### bunny.net
+
+```js
+// Docs: https://bunny.net/docs/optimizer/dynamic-images/overview
+export default function bunnyLoader({ src, width, quality }) {
+  const url = new URL(`https://example.b-cdn.net${src}`)
+  url.searchParams.set('width', width.toString())
+  if (quality) {
+    url.searchParams.set('quality', quality.toString())
+  }
   return url.href
 }
 ```
