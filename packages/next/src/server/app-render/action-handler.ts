@@ -9,6 +9,7 @@ import {
   RSC_HEADER,
   RSC_CONTENT_TYPE_HEADER,
   NEXT_ROUTER_STATE_TREE_HEADER,
+  NEXT_RSC_UNION_QUERY,
   ACTION_HEADER,
   NEXT_ACTION_NOT_FOUND_HEADER,
   NEXT_ROUTER_PREFETCH_HEADER,
@@ -80,6 +81,9 @@ import {
   ActionDidRevalidateStaticAndDynamic,
 } from '../../shared/lib/action-revalidation-kind'
 import { computeCacheBustingSearchParam } from '../../shared/lib/router/utils/cache-busting-search-param'
+import { pathHasPrefix } from '../../shared/lib/router/utils/path-has-prefix'
+import { removePathPrefix } from '../../shared/lib/router/utils/remove-path-prefix'
+import { isAbsoluteUrl } from '../../shared/lib/utils'
 
 const INLINE_ACTION_PREFIX = '$$RSC_SERVER_ACTION_'
 
@@ -428,10 +432,46 @@ function getRedirectFollowUrl(
   }
 
   if (host?.value === nextUrl.host && nextUrl.pathname.startsWith(basePath)) {
-    return new URL(`${origin}${nextUrl.pathname}${nextUrl.search}`)
+    return new URL(
+      `${origin}${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`
+    )
   }
 
   return null
+}
+
+function getActionRedirectPath(
+  url: URL,
+  basePath: string,
+  hash: string,
+  publicOrigin: string | null,
+  relativeTo?: string
+) {
+  if (!pathHasPrefix(url.pathname, basePath)) return null
+  // Preserve an explicit public origin, never the internal fetch origin.
+  let pathname = publicOrigin
+    ? publicOrigin + url.pathname
+    : removePathPrefix(url.pathname, basePath)
+  if (pathname.startsWith('//')) return null
+
+  if (basePath && relativeTo) {
+    // Let assignLocation resolve from the browser's app root. A proxy may
+    // hide the base path, and the client may not add it automatically.
+    const depth = relativeTo.split('/').filter(Boolean).length
+    pathname = (depth ? '../'.repeat(depth) : './') + pathname.slice(1)
+  }
+
+  // Remove the Flight cache key without re-encoding the other parameters.
+  const query = url.search
+    .slice(1)
+    .split('&')
+    .filter(
+      (pair) =>
+        pair !== NEXT_RSC_UNION_QUERY &&
+        !pair.startsWith(`${NEXT_RSC_UNION_QUERY}=`)
+    )
+    .join('&')
+  return pathname + (query ? '?' + query : '') + hash
 }
 
 const MAX_FOLLOWED_REDIRECTS = 5
@@ -523,6 +563,7 @@ async function createRedirectRenderResult(
       setCacheBustingSearchParamWithHash(fetchUrl, cacheBustingSearchParam)
 
       let url = fetchUrl
+      let hash = appRelativeRedirectUrl.hash
       let response: Response
       let followedRedirects = 0
       while (true) {
@@ -558,6 +599,9 @@ async function createRedirectRenderResult(
 
         // Since we aren't consuming the response body, we cancel it to avoid memory leaks
         response.body?.cancel()
+        // A Location without a fragment inherits the previous one, including
+        // when Next.js redirects just to restore the Flight cache key.
+        if (location.includes('#')) hash = nextUrl.hash
         url = nextUrl
         followedRedirects++
       }
@@ -571,6 +615,20 @@ async function createRedirectRenderResult(
         for (const [key, value] of response.headers) {
           if (!actionsForbiddenHeaders.includes(key)) {
             res.setHeader(key, value)
+          }
+        }
+
+        // The client also renders the streamed not-found boundary for a 404.
+        if (followedRedirects > 0 && (response.ok || response.status === 404)) {
+          const path = getActionRedirectPath(
+            url,
+            basePath,
+            hash,
+            isAbsoluteUrl(redirectUrl) ? appRelativeRedirectUrl.origin : null,
+            redirectUrl.startsWith('.') ? currentPathname : undefined
+          )
+          if (path !== null) {
+            res.setHeader('x-action-redirect', `${path};${redirectType}`)
           }
         }
 
