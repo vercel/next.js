@@ -14,15 +14,15 @@ function parseUrlForPages(urlprefix: string, directory: string) {
   })
   const res = []
   fsReadDirSyncCache[directory].forEach((dirent) => {
-    // TODO: this should account for all page extensions
-    // not just js(x) and ts(x)
-    if (/(\.(j|t)sx?)$/.test(dirent.name)) {
-      if (/^index(\.(j|t)sx?)$/.test(dirent.name)) {
+    // Account for custom `pageExtensions` such as `.page.tsx`, not just
+    // the default .js/.jsx/.ts/.tsx suffixes.
+    if (/(\.[^./]+)?\.(j|t)sx?$/.test(dirent.name)) {
+      if (/^index(\.[^./]+)?\.(j|t)sx?$/.test(dirent.name)) {
         res.push(
-          `${urlprefix}${dirent.name.replace(/^index(\.(j|t)sx?)$/, '')}`
+          `${urlprefix}${dirent.name.replace(/^index(\.[^./]+)?\.(j|t)sx?$/, '')}`
         )
       }
-      res.push(`${urlprefix}${dirent.name.replace(/(\.(j|t)sx?)$/, '')}`)
+      res.push(`${urlprefix}${dirent.name.replace(/(\.[^./]+)?\.(j|t)sx?$/, '')}`)
     } else {
       const dirPath = path.join(directory, dirent.name)
       if (dirent.isDirectory() && !dirent.isSymbolicLink()) {
@@ -42,13 +42,13 @@ function parseUrlForAppDir(urlprefix: string, directory: string) {
   })
   const res = []
   fsReadDirSyncCache[directory].forEach((dirent) => {
-    // TODO: this should account for all page extensions
-    // not just js(x) and ts(x)
-    if (/(\.(j|t)sx?)$/.test(dirent.name)) {
-      if (/^page(\.(j|t)sx?)$/.test(dirent.name)) {
-        res.push(`${urlprefix}${dirent.name.replace(/^page(\.(j|t)sx?)$/, '')}`)
-      } else if (!/^layout(\.(j|t)sx?)$/.test(dirent.name)) {
-        res.push(`${urlprefix}${dirent.name.replace(/(\.(j|t)sx?)$/, '')}`)
+    // Account for custom `pageExtensions` such as `.page.tsx`, not just
+    // the default .js/.jsx/.ts/.tsx suffixes.
+    if (/(\.[^./]+)?\.(j|t)sx?$/.test(dirent.name)) {
+      if (/^page(\.[^./]+)?\.(j|t)sx?$/.test(dirent.name)) {
+        res.push(`${urlprefix}${dirent.name.replace(/^page(\.[^./]+)?\.(j|t)sx?$/, '')}`)
+      } else if (!/^layout(\.[^./]+)?\.(j|t)sx?$/.test(dirent.name)) {
+        res.push(`${urlprefix}${dirent.name.replace(/(\.[^./]+)?\.(j|t)sx?$/, '')}`)
       }
     } else {
       const dirPath = path.join(directory, dirent.name)
