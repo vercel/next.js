@@ -88,6 +88,14 @@ With [Partial Prefetching](/docs/app/glossary#partial-prefetching) enabled via t
 - **The rest streams in.** Uncached data streams in after navigation, behind the shell's `<Suspense>` boundaries. A link can also resolve its URL data (`searchParams`, `params`) at prefetch time with [`prefetch={true}`](/docs/app/guides/optimizing-prefetching).
 - **Immediate invalidations clear prefetches.** Data invalidations from Server Actions (`updateTag`, `revalidatePath`, or immediate-expiry `revalidateTag`) clear prefetched routes. See [client cache behavior](/docs/app/api-reference/functions/cacheLife#client-cache-behavior) for the differences between revalidation APIs.
 
+<Image
+  alt="The Shell, Prefetch, and Navigation stages under Partial Prefetching, showing that static, cached, and session shell content renders in the default App Shell, cached URL data renders when prefetch={true} is set, and uncached dynamic data streams on navigation"
+  srcLight="/docs/light/partial-prefetching-model.png"
+  srcDark="/docs/dark/partial-prefetching-model.png"
+  width="1200"
+  height="550"
+/>
+
 See [Adopting Partial Prefetching](/docs/app/guides/adopting-partial-prefetching) for the behavior change and the recommended adoption path. See [Optimizing prefetching](/docs/app/guides/optimizing-prefetching) to resolve cached URL-specific content before navigation with `prefetch={true}`.
 
 ## Controlling prefetching
