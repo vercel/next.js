@@ -1,5 +1,6 @@
 'use client'
-import React, { use, useEffect } from 'react'
+import type React from 'react'
+import { Component, startTransition, use, useEffect } from 'react'
 import type { AppRouterInstance } from '../../shared/lib/app-router-context.shared-runtime'
 import { useRouter } from './navigation'
 import { getRedirectTypeFromError, getURLFromRedirectError } from './redirect'
@@ -24,7 +25,7 @@ function HandleRedirect({
   const router = useRouter()
 
   useEffect(() => {
-    React.startTransition(() => {
+    startTransition(() => {
       if (redirectType === 'push') {
         router.push(redirect, {})
       } else {
@@ -48,7 +49,7 @@ interface RedirectBoundaryState {
   handledRedirect: boolean
 }
 
-export class RedirectErrorBoundary extends React.Component<
+export class RedirectErrorBoundary extends Component<
   RedirectBoundaryProps,
   RedirectBoundaryState
 > {

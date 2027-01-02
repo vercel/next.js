@@ -5,8 +5,8 @@ function localTest(name: string, run: () => Promise<void>) {
   it(name, run)
 }
 
-// The other modes run both groups in a single fixture.
-// @force-gate dev && turbopack
+// Production and deploy run both groups in a single fixture.
+// @force-gate dev
 describe('Middleware Rewrite', () => {
   registerMiddlewareRewriteTests('navigation', localTest)
 })

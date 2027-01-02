@@ -1,0 +1,6 @@
+{
+  "name": "subpath-imports-dynamic-require-resolve",
+  "imports": {
+    "#foo/*": "./foo/*.js"
+  }
+}

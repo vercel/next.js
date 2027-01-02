@@ -161,11 +161,19 @@ use crate::{
 
 #[turbo_tasks::value(shared)]
 pub struct AnalyzeEcmascriptModuleResult {
-    references: Vec<ResolvedVc<Box<dyn ModuleReference>>>,
+    references: Box<[ResolvedVc<Box<dyn ModuleReference>>]>,
 
     pub esm_references: ResolvedVc<EsmAssetReferences>,
-    pub esm_local_references: ResolvedVc<EsmAssetReferences>,
-    pub esm_reexport_references: ResolvedVc<EsmAssetReferences>,
+    /// The ESM references of the module's locals, when they differ from `esm_references`. Read
+    /// through [`Self::esm_local_references`].
+    ///
+    /// Only modules with reexports are split into locals and a facade, so this and
+    /// `esm_reexport_references` are only populated for those. Most modules have no reexports, and
+    /// for them leaving these out saves two cells per module.
+    esm_local_references: Option<ResolvedVc<EsmAssetReferences>>,
+    /// The ESM references that are reexported, or `None` when there are none. Read through
+    /// [`Self::esm_reexport_references`].
+    esm_reexport_references: Option<ResolvedVc<EsmAssetReferences>>,
 
     pub code_generation: ResolvedVc<CodeGens>,
     pub async_module: ResolvedVc<OptionAsyncModule>,
@@ -179,7 +187,26 @@ pub struct AnalyzeEcmascriptModuleResult {
     /// its lexical scope by name. Such a module must not be merged with others.
     pub has_direct_eval: bool,
 
-    pub env_var_info: ResolvedVc<EnvVarInfo>,
+    /// `None` when the module accesses no environment variables, which is most modules. Read
+    /// through [`Self::env_var_info`].
+    env_var_info: Option<ResolvedVc<EnvVarInfo>>,
+}
+
+impl AnalyzeEcmascriptModuleResult {
+    /// The ESM references of the module's locals: all of them, except the reexports.
+    pub fn esm_local_references(&self) -> ResolvedVc<EsmAssetReferences> {
+        self.esm_local_references.unwrap_or(self.esm_references)
+    }
+
+    /// The ESM references that are reexported, or `None` when there are none.
+    pub fn esm_reexport_references(&self) -> Option<ResolvedVc<EsmAssetReferences>> {
+        self.esm_reexport_references
+    }
+
+    pub fn env_var_info(&self) -> Vc<EnvVarInfo> {
+        self.env_var_info
+            .map_or_else(EnvVarInfo::empty, |info| *info)
+    }
 }
 
 #[turbo_tasks::value_impl]
@@ -199,7 +226,7 @@ impl AnalyzeEcmascriptModuleResult {
     #[turbo_tasks::function]
     pub async fn local_references(&self) -> Result<Vc<ModuleReferences>> {
         Ok(Vc::cell(
-            self.esm_local_references
+            self.esm_local_references()
                 .await?
                 .iter()
                 .map(|r| ResolvedVc::upcast(*r))
@@ -537,6 +564,11 @@ impl AnalyzeEcmascriptModuleResultBuilder {
         track_reexport_references: bool,
         code_generation: ResolvedVc<CodeGens>,
     ) -> Vc<AnalyzeEcmascriptModuleResult> {
+        // The locals and reexports only differ from `esm_references` when there are reexports;
+        // without them the locals are all of `esm_references` and nothing is reexported.
+        let track_reexport_references =
+            track_reexport_references && !self.esm_reexport_references.is_empty();
+
         // esm_references_rewritten (and esm_references_synthetic) needs to be spliced in at the
         // correct index into esm_references and esm_local_references
         let mut esm_references = Vec::with_capacity(
@@ -585,24 +617,29 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             }
         }
 
-        let references: Vec<_> = self.references.into_iter().collect();
+        let env_var_info = (!self.env_var_info_runtime.is_empty() || self.env_var_info_runtime_all)
+            .then(|| {
+                EnvVarInfo {
+                    runtime: self.env_var_info_runtime.into(),
+                    runtime_all: self.env_var_info_runtime_all,
+                }
+                .resolved_cell()
+            });
 
         AnalyzeEcmascriptModuleResult::cell(AnalyzeEcmascriptModuleResult {
-            references,
-            esm_references: ResolvedVc::cell(esm_references),
-            esm_local_references: ResolvedVc::cell(esm_local_references.unwrap_or_default()),
-            esm_reexport_references: ResolvedVc::cell(esm_reexport_references.unwrap_or_default()),
+            references: self.references.into_iter().collect(),
+            esm_references: ResolvedVc::cell(esm_references.into_boxed_slice()),
+            esm_local_references: esm_local_references
+                .map(|references| ResolvedVc::cell(references.into_boxed_slice())),
+            esm_reexport_references: esm_reexport_references
+                .map(|references| ResolvedVc::cell(references.into_boxed_slice())),
             code_generation,
             async_module: self.async_module,
             successful: self.successful,
             source_map: self.source_map,
             cjs_static_exports: self.cjs_static_exports,
             has_direct_eval: self.has_direct_eval,
-            env_var_info: EnvVarInfo {
-                runtime: self.env_var_info_runtime.into(),
-                runtime_all: self.env_var_info_runtime_all,
-            }
-            .resolved_cell(),
+            env_var_info,
         })
     }
 }

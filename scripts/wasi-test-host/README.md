@@ -37,8 +37,8 @@ cargo test -p turbo-tasks-backend --lib --target wasm32-wasip1-threads
 ```
 
 Building for that target also needs a WASI C toolchain, because `lz4-sys` and `zstd-sys` have C build
-scripts — see the `test-next-napi-bindings-wasi` job in `.github/workflows/build_and_test.yml` for the
-wasi-sdk setup.
+scripts — see `scripts/setup-wasi-env.sh` and the `test-next-napi-bindings-wasi` case in
+`scripts/vercel-ci/run-rust-ci.sh` for the wasi-sdk setup.
 
 ## What it provides
 

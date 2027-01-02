@@ -5,7 +5,7 @@ import { expectTrace, setupCollector } from '../instrumentation-test-utils'
 // which is not supported in deploy mode.
 // @force-gate !deploy
 describe('opentelemetry with custom server', () => {
-  const { next } = nextTestSetup({
+  const { next, isTurbopack } = nextTestSetup({
     files: __dirname,
     skipStart: true,
     dependencies: require('./package.json').dependencies,
@@ -50,7 +50,13 @@ describe('opentelemetry with custom server', () => {
             spans: [
               {
                 attributes: {
-                  'next.clientComponentLoadCount': isNextDev ? 8 : 7,
+                  'next.clientComponentLoadCount': isNextDev
+                    ? isTurbopack
+                      ? 7
+                      : 8
+                    : isTurbopack
+                      ? 6
+                      : 7,
                   'next.span_type': 'NextNodeServer.clientComponentLoading',
                 },
                 kind: 0,
@@ -101,12 +107,13 @@ describe('opentelemetry with custom server', () => {
                     ],
                   },
                   {
-                    name: 'fetch GET https://example.vercel.sh/',
+                    name: `fetch GET http://localhost:${getCollector().port}/test-target`,
                     attributes: {
                       'http.method': 'GET',
-                      'http.url': 'https://example.vercel.sh/',
-                      'net.peer.name': 'example.vercel.sh',
-                      'next.span_name': 'fetch GET https://example.vercel.sh/',
+                      'http.url': `http://localhost:${getCollector().port}/test-target`,
+                      'net.peer.name': 'localhost',
+                      'net.peer.port': String(getCollector().port),
+                      'next.span_name': `fetch GET http://localhost:${getCollector().port}/test-target`,
                       'next.span_type': 'AppRender.fetch',
                     },
                     kind: 2,

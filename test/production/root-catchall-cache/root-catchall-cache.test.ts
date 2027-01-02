@@ -1,5 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
-import { waitFor } from 'next-test-utils'
+import { retry, waitFor } from 'next-test-utils'
 
 describe('Root Catch-all Cache', () => {
   // TODO(deploy-test-completion): Re-enable this suite in deploy mode.
@@ -30,12 +30,11 @@ describe('Root Catch-all Cache', () => {
         const newRandom = await getRandom('/')
         expect(random).toBe(newRandom)
       }
-      {
-        //new response
-        await waitFor(100)
+      //new response
+      await retry(async () => {
         const newRandom = await getRandom('/')
         expect(random).not.toBe(newRandom)
-      }
+      })
     })
   })
 })

@@ -98,6 +98,12 @@ There are two tiers:
   `@force-gate !deploy || vercel` to skip only other platforms, `!vercel` to
   skip only Vercel.
 
+  The static condition `onMiss` represents support for per-output cache-miss
+  scheduling. Set `NEXT_TEST_VERCEL_ON_MISS_ENABLED=1` in the test runner to
+  enable it; unset or `0` leaves it off. Use `vercel && adapter && onMiss`
+  for expectations specific to the Vercel adapter. This setting only selects
+  test expectations.
+
 - **lazy** — a predicate over the fixture's _resolved_ `next.config`
   (`cacheComponents`, `ppr`, `prefetchInlining`, `output`, …), read the first
   time a gate asks for it.

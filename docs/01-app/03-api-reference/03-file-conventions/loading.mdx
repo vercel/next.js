@@ -44,6 +44,7 @@ Loading UI components do not accept any parameters.
 - The Fallback UI is [prefetched](/docs/app/getting-started/linking-and-navigating#prefetching), making navigation immediate unless prefetching hasn't completed.
 - Navigation is interruptible, meaning changing routes does not need to wait for the content of the route to fully load before navigating to another route.
 - Shared layouts remain interactive while new route segments load.
+- A navigation that only updates search params can keep the current page visible until the new content is ready. To show a pending state, use [`useLinkStatus`](/docs/app/api-reference/functions/use-link-status) or a transition. See [pending feedback](/docs/app/guides/interactive-apps#step-3-filter-with-pending-feedback) for an example.
 
 ### Instant Loading States
 

@@ -62,7 +62,7 @@ impl NodePreGypConfigReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for NodePreGypConfigReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         resolve_node_pre_gyp_files(
             self.context_dir.clone(),
@@ -256,7 +256,7 @@ impl NodeGypBuildReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for NodeGypBuildReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         resolve_node_gyp_build_files(
             self.context_dir.clone(),
@@ -385,7 +385,7 @@ impl NodeBindingsReference {
 
 #[turbo_tasks::value_impl]
 impl ModuleReference for NodeBindingsReference {
-    #[turbo_tasks::function]
+    #[turbo_tasks::plain_function]
     async fn resolve_reference(&self) -> Result<Vc<ModuleResolveResult>> {
         resolve_node_bindings_files(
             self.context_dir.clone(),

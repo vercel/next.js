@@ -32,6 +32,9 @@ that build in an emulated page with `loadPage(import.meta.url)` from
 `tests/execution/turbopack/__helpers__/browser.js`, and checks the messages its workers post. The
 emulation covers only what the browser runtime and workers need. See the helper for its limits.
 
+Set `"supportModuleFederation": true` when a browser fixture needs the optional federation
+runtime state or external script loader. Ordinary chunk loading does not require it.
+
 A test that also sets `"diagnosticsOnly": true` runs nothing. Its browser build must report an
 error, and the issues are compared to the test's `issues/` directory. Such a test still needs an
 `input/index.js`, so that it is discovered.

@@ -1,6 +1,6 @@
 /* eslint-env jest */
 
-import { waitForNoRedbox, waitFor } from 'next-test-utils'
+import { waitForNoRedbox } from 'next-test-utils'
 import path from 'path'
 import { nextTestSetup } from 'e2e-utils'
 
@@ -21,7 +21,6 @@ describe('Client navigation with foreign history manipulation', () => {
     await browser.elementByCss('#about-link').click()
     await browser.waitForElementByCss('.nav-about')
     await browser.back()
-    await waitFor(1000)
     await waitForNoRedbox(browser)
   })
 
@@ -34,7 +33,6 @@ describe('Client navigation with foreign history manipulation', () => {
     await browser.elementByCss('#about-link').click()
     await browser.waitForElementByCss('.nav-about')
     await browser.back()
-    await waitFor(1000)
     await waitForNoRedbox(browser)
   })
 
@@ -45,7 +43,6 @@ describe('Client navigation with foreign history manipulation', () => {
     await browser.elementByCss('#about-link').click()
     await browser.waitForElementByCss('.nav-about')
     await browser.back()
-    await waitFor(1000)
     await waitForNoRedbox(browser)
   })
 })

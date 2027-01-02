@@ -26,6 +26,12 @@ pub enum CssModuleType {
     Default,
     /// The CSS is parsed as CSS modules.
     Module,
+    /// The CSS is already scoped by its producer (e.g. it only uses unique, hashed class names).
+    /// It is parsed like [`CssModuleType::Default`], so class names are not renamed, but it is
+    /// chunked like a CSS module ([`turbopack_core::module::StyleType::IsolatedStyle`]): it may be
+    /// placed in chunks that are also loaded by chunk groups that don't import it. The producer is
+    /// responsible for the stylesheet not affecting elements it doesn't own.
+    Isolated,
 }
 
 /// User-specified lightningcss feature flags (from `experimental.lightningCssFeatures`).

@@ -11,7 +11,9 @@ export function handler(request: NextRequest) {
   if (pathname === '/rewrite') {
     response = NextResponse.rewrite(new URL('/page', request.url))
   } else if (pathname === '/rewrite-external') {
-    response = NextResponse.rewrite('https://example.vercel.sh')
+    const externalOrigin =
+      process.env.TEST_EXTERNAL_ORIGIN || 'https://example.vercel.sh'
+    response = NextResponse.rewrite(externalOrigin)
   } else if (pathname === '/rewrite-static') {
     response = NextResponse.rewrite(new URL('/static', request.url))
   } else if (pathname === '/rewrite-isr') {

@@ -22,7 +22,7 @@ import { bold, yellow } from '../lib/picocolors'
 import { makeRe } from 'next/dist/compiled/picomatch'
 import { existsSync, promises as fs } from 'fs'
 import os from 'os'
-import { Worker } from '../lib/worker/index'
+import { ForkServer, Worker, type WorkerKillBudget } from '../lib/worker/index'
 import { defaultConfig, getNextConfigRuntime } from '../server/config-shared'
 import devalue from 'next/dist/compiled/devalue'
 import findUp from 'next/dist/compiled/find-up'
@@ -195,6 +195,12 @@ import { getStaticMetadataPrerenderPathname } from '../lib/metadata/get-metadata
 import { isStaticMetadataFile } from '../lib/metadata/is-metadata-route'
 import { createClientRouterFilter } from '../lib/create-client-router-filter'
 import { startTypeChecking } from './type-check'
+import {
+  createWorkerKillBudget,
+  getStaticWorkerMemoryOptions,
+  isStaticWorkerKillRecoveryEnabled,
+  recoverMemoryAfterWorkerKill,
+} from './static-worker-memory'
 import { removeStaleDevTypes } from '../lib/typescript/remove-stale-dev-types'
 import { generateInterceptionRoutesRewrites } from '../lib/generate-interception-routes-rewrites'
 
@@ -1242,12 +1248,37 @@ export function createStaticWorker(
       run: () => void
       clear: () => void
     }
+    /**
+     * Settles once Turbopack has released its memory (see
+     * `recoverMemoryAfterWorkerKill`). Defaults to already settled.
+     */
+    pendingShutdown?: Promise<unknown>
+    /**
+     * How many worker kills may still be recovered from. Share one between
+     * the static workers of a build. Defaults to a new budget.
+     */
+    workerKillBudget?: WorkerKillBudget
+    /** Spawn the worker processes through this fork server */
+    forkServer?: ForkServer
   }
 ): StaticWorker {
-  const { numberOfWorkers, debuggerPortOffset, progress } = options
+  const {
+    numberOfWorkers,
+    debuggerPortOffset,
+    progress,
+    pendingShutdown = Promise.resolve(),
+    workerKillBudget = createWorkerKillBudget(),
+    forkServer,
+  } = options
+  const memoryOptions = getStaticWorkerMemoryOptions({
+    enabled: isStaticWorkerKillRecoveryEnabled(config.experimental),
+    recover: () => recoverMemoryAfterWorkerKill({ pendingShutdown }),
+    budget: workerKillBudget,
+  })
   return new Worker(staticWorkerPath, {
     workerName: 'Next.js static worker',
     maxWorkers: numberOfWorkers,
+    forkServer,
     onActivity: () => {
       progress?.run()
     },
@@ -1260,6 +1291,7 @@ export function createStaticWorker(
     isolatedMemory: true,
     enableWorkerThreads: config.experimental.workerThreads,
     exposedMethods: staticWorkerExposedMethods,
+    workerKillRecovery: memoryOptions.workerKillRecovery,
     ...(config.experimental.staticGenerationAdaptive
       ? {
           // Pin each adaptive scheduler slot to one worker, so a slot's
@@ -1272,6 +1304,7 @@ export function createStaticWorker(
       : undefined),
     forkOptions: {
       env: {
+        ...memoryOptions.env,
         ...(process.env.NEXT_CPU_PROF
           ? {
               NEXT_CPU_PROF: '1',
@@ -1300,7 +1333,12 @@ async function writeFullyStaticExport(
   configOutDir: string,
   nextBuildSpan: Span,
   appDirOnly: boolean,
-  bundler: Bundler
+  bundler: Bundler,
+  staticWorkerOptions: {
+    pendingShutdown: Promise<unknown>
+    workerKillBudget: WorkerKillBudget
+    forkServer: ForkServer | undefined
+  }
   // TODO: Reusing the worker seems to break finding if it's `.html` or a JS page.
   // Because writeFullyStaticExport is called after `exportApp` has been called before
   // worker: StaticWorker | undefined
@@ -1319,6 +1357,7 @@ async function writeFullyStaticExport(
       numWorkers: getNumberOfWorkers(config),
       appDirOnly,
       bundler,
+      ...staticWorkerOptions,
     },
     nextBuildSpan
     // worker
@@ -1369,7 +1408,7 @@ export default async function build(
   let loadedConfig: NextConfigComplete | undefined
   let pendingUpgradeNudge: Promise<void> | undefined
   let staticWorker: StaticWorker
-
+  let staticWorkerForkServer: ForkServer | undefined
   // Turbopack compile warnings are deferred until after static generation.
   let deferredTurbopackWarnings: string[] | undefined
   const flushTurbopackWarnings = () => {
@@ -1974,7 +2013,6 @@ export default async function build(
             routeTypesManifest,
             path.join(distDir, 'types', 'root-params.d.ts')
           )
-
           // The TypeScript CLI type check includes every file in tsconfig,
           // so types left behind by a stopped `next dev` would fail it after
           // routes are moved or deleted. `next dev` writes below the
@@ -2186,10 +2224,38 @@ export default async function build(
       })
 
       let shutdownPromise = Promise.resolve()
+      // Static workers killed (possibly by the OOM killer) during this build
+      // share one recovery budget, across all static worker pools.
+      const workerKillBudget = createWorkerKillBudget()
       if (!isGenerateMode) {
         if (bundler === Bundler.Turbopack) {
           if (config.experimental.goRoutes) {
             await ensureGoSdk(goSdkOptions(dir, distDir, config))
+          }
+          // Turbopack compiles in this process, so its heap is large once
+          // the static workers are spawned. Forking it then is slow: the
+          // kernel copies and later tears down its page tables, and the
+          // copy-on-write faults it causes slow down the threads that are
+          // still running (e.g. Turbopack persisting its cache). Start a small
+          // fork server now, while this process is still small, to spawn
+          // the static workers later. The workers are still spawned on
+          // demand, at the same time as before.
+          //
+          // Not needed on Windows, which doesn't fork processes, for `compile`
+          // mode, which doesn't use the static worker, or for worker threads,
+          // which aren't forked. Skipped with
+          // `memoryBasedWorkersCount` and `runAfterProductionCompile` to keep
+          // their memory and environment behavior exactly as before.
+          if (
+            process.platform !== 'win32' &&
+            !isCompileMode &&
+            !config.experimental.workerThreads &&
+            !config.experimental.memoryBasedWorkersCount &&
+            !config.compiler?.runAfterProductionCompile
+          ) {
+            staticWorkerForkServer = nextBuildSpan
+              .traceChild('start-static-worker-fork-server')
+              .traceFn(() => ForkServer.start())
           }
           const {
             duration: compilerDuration,
@@ -2657,6 +2723,9 @@ export default async function build(
         // Port offset 0: export-page workers get the first debugger port after
         // the parent process (base + 1 + 0).
         debuggerPortOffset: 0,
+        pendingShutdown: shutdownPromise,
+        workerKillBudget,
+        forkServer: staticWorkerForkServer,
       })
 
       const analysisBegin = process.hrtime()
@@ -5211,7 +5280,12 @@ export default async function build(
               configOutDir,
               nextBuildSpan,
               appDirOnly,
-              bundler
+              bundler,
+              {
+                pendingShutdown: shutdownPromise,
+                workerKillBudget,
+                forkServer: staticWorkerForkServer,
+              }
               // staticWorker
             )
           })
@@ -5374,9 +5448,15 @@ export default async function build(
     }
     throw e
   } finally {
-    // @ts-expect-error Existence of staticWorker is checked here intentionally.
-    if (staticWorker) {
-      await staticWorker.shutdown()
+    try {
+      // @ts-expect-error Existence of staticWorker is checked here intentionally.
+      if (staticWorker) {
+        await staticWorker.shutdown()
+      }
+    } finally {
+      // After the static worker: workers spawned by the fork server rely on it
+      // to report their exit.
+      staticWorkerForkServer?.shutdown()
     }
     // Ensure we wait for lockfile patching if present
     await lockfilePatchPromise.cur

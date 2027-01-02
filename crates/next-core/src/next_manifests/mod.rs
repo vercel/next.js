@@ -20,7 +20,18 @@ use turbopack_core::{
     output::{OutputAsset, OutputAssets, OutputAssetsReference, OutputAssetsWithReferenced},
 };
 
-use crate::next_config::RouteHas;
+use crate::{mode::NextMode, next_config::RouteHas};
+
+/// Serializes a manifest that is written to the output directory. It's formatted in development,
+/// where it's easier to read when debugging, and compact for production builds to keep the build
+/// output small.
+pub fn manifest_to_string<T: Serialize + ?Sized>(manifest: &T, mode: NextMode) -> Result<String> {
+    Ok(if mode.is_development() {
+        serde_json::to_string_pretty(manifest)?
+    } else {
+        serde_json::to_string(manifest)?
+    })
+}
 
 #[derive(Serialize, Default, Debug)]
 pub struct PagesManifest {
@@ -50,6 +61,8 @@ pub struct BuildManifest {
     pub pages_chunk_group_bootstrap_params: OrderedAutoMap<RcStr, RcJsonRawValue>,
     /// The `globalThis[...]` chunk-loading global the runtime drains.
     pub chunk_loading_global: RcStr,
+    /// Determines how the manifest is serialized (see [`manifest_to_string`]).
+    pub mode: NextMode,
 }
 
 #[turbo_tasks::value_impl]
@@ -238,7 +251,7 @@ impl Asset for BuildManifest {
         };
 
         Ok(AssetContent::file(
-            FileContent::Content(File::from(serde_json::to_string_pretty(&manifest)?)).cell(),
+            FileContent::Content(File::from(manifest_to_string(&manifest, self.mode)?)).cell(),
         ))
     }
 }
@@ -250,6 +263,8 @@ pub struct ClientBuildManifest {
     pub client_relative_path: FileSystemPath,
 
     pub pages: OrderedAutoMap<RcStr, ResolvedVc<Box<dyn OutputAsset>>>,
+    /// Determines how the manifest is serialized (see [`manifest_to_string`]).
+    pub mode: NextMode,
 }
 
 #[turbo_tasks::value_impl]
@@ -295,7 +310,7 @@ impl Asset for ClientBuildManifest {
             .collect();
 
         Ok(AssetContent::file(
-            FileContent::Content(File::from(serde_json::to_string_pretty(&manifest)?)).cell(),
+            FileContent::Content(File::from(manifest_to_string(&manifest, self.mode)?)).cell(),
         ))
     }
 }

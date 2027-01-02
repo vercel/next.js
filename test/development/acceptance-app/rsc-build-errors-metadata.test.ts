@@ -18,7 +18,7 @@ runRscBuildErrorsTests(({ next }) => {
       '// export const metadata',
       'export const metadata'
     )
-    await session.patch(pageFile, uncomment)
+    await session.write(pageFile, uncomment)
     await session.waitForRedbox()
     expect(await session.getRedboxSource()).toInclude(
       'You are attempting to export "metadata" from a component marked with "use client", which is disallowed.'
@@ -33,7 +33,7 @@ runRscBuildErrorsTests(({ next }) => {
       '// export async function generateMetadata',
       'export async function generateMetadata'
     )
-    await session.patch(pageFile, uncomment)
+    await session.write(pageFile, uncomment)
     await session.waitForRedbox()
     expect(await session.getRedboxSource()).toInclude(
       'You are attempting to export "generateMetadata" from a component marked with "use client", which is disallowed.'
@@ -58,7 +58,7 @@ runRscBuildErrorsTests(({ next }) => {
       'export async function generateMetadata'
     )
 
-    await session.patch(pageFile, uncomment)
+    await session.write(pageFile, uncomment)
     await session.waitForRedbox()
     expect(await session.getRedboxSource()).toInclude(
       '"metadata" and "generateMetadata" cannot be exported at the same time, please keep one of them.'
@@ -87,7 +87,7 @@ runRscBuildErrorsTests(({ next }) => {
       '/metadata/mutate'
     )
     const { session } = sandbox
-    await session.patch(pagePath, content)
+    await session.write(pagePath, content)
 
     await session.waitForRedbox()
 

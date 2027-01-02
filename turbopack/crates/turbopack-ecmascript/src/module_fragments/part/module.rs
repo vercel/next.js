@@ -7,7 +7,7 @@ use turbopack_core::{
         MergeableModules, MergeableModulesExposed,
     },
     ident::AssetIdent,
-    module::{Module, ModuleSideEffects},
+    module::{ExportBindings, Module, ModuleSideEffects},
     module_graph::ModuleGraph,
     output::OutputAssetsWithReferenced,
     reference::ModuleReferences,
@@ -28,8 +28,11 @@ use crate::{
     },
     parse::ParseResult,
     references::{
-        FollowExportsResult, analyze_ecmascript_module, async_module::OptionAsyncModule,
-        esm::FoundExportType, exports::compute_ecmascript_module_exports, follow_reexports,
+        FollowExportsResult, analyze_ecmascript_module,
+        async_module::OptionAsyncModule,
+        esm::{FoundExportType, export::esm_export_bindings},
+        exports::compute_ecmascript_module_exports,
+        follow_reexports,
     },
     rename::module::EcmascriptModuleRenameModule,
 };
@@ -62,7 +65,7 @@ impl EcmascriptAnalyzable for EcmascriptModulePartAsset {
 
     #[turbo_tasks::function]
     async fn env_var_info(self: Vc<Self>) -> Result<Vc<EnvVarInfo>> {
-        Ok(*self.analyze().await?.env_var_info)
+        Ok(self.analyze().await?.env_var_info())
     }
 
     #[turbo_tasks::function]
@@ -99,7 +102,7 @@ impl EcmascriptAnalyzable for EcmascriptModulePartAsset {
             specified_module_type: module_type_result.module_type,
             chunking_context,
             references: analyze.references().to_resolved().await?,
-            esm_references: analyze_ref.esm_references,
+            esm_references: Some(analyze_ref.esm_references),
             part_references: vec![],
             code_generation: analyze_ref.code_generation,
             async_module: analyze_ref.async_module,
@@ -326,6 +329,12 @@ impl Module for EcmascriptModulePartAsset {
         let analyze = analyze_ecmascript_module(*self.full_module, Some(self.part.clone()));
 
         Ok(analyze.references())
+    }
+
+    /// See `esm_export_bindings`.
+    #[turbo_tasks::function]
+    async fn export_bindings(self: Vc<Self>) -> Result<Vc<ExportBindings>> {
+        Ok(esm_export_bindings(self.get_exports()).await?.cell())
     }
 
     #[turbo_tasks::function]

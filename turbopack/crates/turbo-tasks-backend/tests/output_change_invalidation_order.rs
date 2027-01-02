@@ -110,7 +110,7 @@ fn make_holder_operation() -> Vc<Holder> {
 /// state change changes its output (not only a cell) and invalidates its output dependents.
 #[turbo_tasks::function]
 async fn source(holder: Vc<Holder>) -> Result<Vc<u32>> {
-    Ok(value(*holder.await?.state.get()))
+    Ok(value(holder.await?.state.get()))
 }
 
 #[turbo_tasks::function]

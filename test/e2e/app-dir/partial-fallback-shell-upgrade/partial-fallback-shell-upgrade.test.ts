@@ -2,7 +2,7 @@ import cheerio from 'cheerio'
 import { randomUUID } from 'crypto'
 import { nextTestSetup } from 'e2e-utils'
 import { splitResponseWithPPRSentinel } from 'e2e-utils/ppr'
-import { retry, waitFor } from 'next-test-utils'
+import { gate, retry, waitFor } from 'next-test-utils'
 import path from 'path'
 
 type NextInstance = ReturnType<typeof nextTestSetup>['next']
@@ -284,8 +284,21 @@ describe('partial-fallback-shell-upgrade - partialPrefetching disabled', () => {
     )
   })
 
+  async function fetchPrerenderedHTML(pathname: string) {
+    let result = await fetchSplitHTML(pathname)
+    if (await gate((c) => c.vercel && c.adapter && c.onMiss)) {
+      // A cold request renders dynamically. Inspect the separately generated
+      // shell once it is cached, rather than the first response's HTML.
+      await retry(async () => {
+        result = await fetchSplitHTML(pathname)
+        expect(result.response.headers.get('x-vercel-cache')).toBe('HIT')
+      })
+    }
+    return result
+  }
+
   it('shares an on-demand shell across params without generateStaticParams', async () => {
-    const firstResult = await fetchSplitHTML('/blocking/c/foo')
+    const firstResult = await fetchPrerenderedHTML('/blocking/c/foo')
     const renderedAt = firstResult.static$('#one').attr('data-rendered-at')
 
     expect(firstResult.static$('#one').text()).toBe('c')
@@ -319,7 +332,7 @@ describe('partial-fallback-shell-upgrade - partialPrefetching disabled', () => {
 
   it('keeps params without generateStaticParams dynamic after explicit revalidation of an on-demand shell', async () => {
     const pathname = '/blocking/d/foo'
-    const firstResult = await fetchSplitHTML(pathname)
+    const firstResult = await fetchPrerenderedHTML(pathname)
     const firstRenderedAt = firstResult.static$('#one').attr('data-rendered-at')
     expect(firstRenderedAt).toMatch(/^\d+(?:\.\d+)?$/)
 
@@ -479,7 +492,7 @@ describe('partial-fallback-shell-upgrade - partialPrefetching disabled', () => {
 
     let sharedRenderedAt: string | undefined
     for (const [pathname, two, three] of siblings) {
-      const result = await fetchSplitHTML(pathname)
+      const result = await fetchPrerenderedHTML(pathname)
 
       expect(result.response.status).toBe(200)
       expect(result.static$('#one').text()).toBe('c')

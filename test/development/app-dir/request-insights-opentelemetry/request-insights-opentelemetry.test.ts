@@ -3,15 +3,17 @@ import { retry, toggleDevToolsIndicatorPopover } from 'next-test-utils'
 import type { RequestInsightsSnapshot } from 'next/dist/shared/lib/request-insights'
 
 // 1.x reports the parent as `parentSpanId`, 2.x as `parentSpanContext`.
-describe.each([
+const sdks = [
   ['1.x', '1.30.1'],
   ['2.x', '2.12.0'],
-])('request insights with OpenTelemetry SDK %s', (_, sdkVersion) => {
+] as const
+
+describe.each(sdks)('request insights with OpenTelemetry SDK %s', (_, sdk) => {
   const { next } = nextTestSetup({
     files: __dirname,
     dependencies: {
       '@opentelemetry/api': '1.9.0',
-      '@opentelemetry/sdk-trace-node': sdkVersion,
+      '@opentelemetry/sdk-trace-node': sdk,
     },
   })
 
@@ -169,3 +171,47 @@ describe.each([
     })
   })
 })
+
+describe.each(sdks)(
+  'request insights validation with OpenTelemetry SDK %s',
+  (_, sdk) => {
+    const { next } = nextTestSetup({
+      files: __dirname,
+      env: { TEST_VALIDATE_ROOT: '1' },
+      dependencies: {
+        '@opentelemetry/api': '1.9.0',
+        '@opentelemetry/sdk-trace-node': sdk,
+      },
+    })
+
+    it('exports the validation root with Request Insights enabled', async () => {
+      const response = await next.fetch('/')
+      expect(response.status).toBe(200)
+      expect(await response.text()).toContain('hello world')
+
+      await retry(async () => {
+        const { requests } = (await next
+          .fetch('/_next/development/request-insights')
+          .then((response) => response.json())) as RequestInsightsSnapshot
+        const validation = requests.find(
+          (request) =>
+            request.route === '/' && request.kind === 'instant-insights'
+        )
+        const root = validation?.spans.find(
+          (span) => span.name === 'Instant Insights' && !span.parentSpanId
+        )
+        expect(root).toBeDefined()
+        expect(next.cliOutput).toContain(
+          'test: exported validation span ' +
+            JSON.stringify({
+              name: 'validate route (app) /',
+              route: '/',
+              traceId: root?.traceId,
+              spanId: root?.spanId,
+              parentSpanId: null,
+            })
+        )
+      })
+    })
+  }
+)

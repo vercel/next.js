@@ -44,6 +44,21 @@ Module._load = function (request, parent, isMain) {
 
   let replacement
   if (filename.endsWith('/next/dist/lib/worker/index.js')) {
+    // Workers can also be spawned through the fork server, which reports
+    // their pid once its helper process has spawned them.
+    const spawn = exports.ForkServer.prototype.spawn
+    exports.ForkServer.prototype.spawn = function (modulePath, options) {
+      const worker = spawn.call(this, modulePath, options)
+      const pool = options?.env?.OBSERVED_STATIC_WORKER_POOL
+      if (pool !== undefined) {
+        const setPid = worker._setPid
+        worker._setPid = function (pid) {
+          record({ kind: 'spawn', pool: Number(pool), pid })
+          return setPid.call(this, pid)
+        }
+      }
+      return worker
+    }
     replacement = {
       ...exports,
       Worker: class extends exports.Worker {

@@ -15,7 +15,7 @@ export function runOpenTelemetryRequestTests({
   useDirectEntrypointHandler?: boolean
 }) {
   const {
-    next: { next, skipped, isNextDev },
+    next: { next, skipped, isNextDev, isTurbopack },
     getCollector,
   } = setupOpenTelemetry({
     useDirectEntrypointHandler,
@@ -117,7 +117,13 @@ export function runOpenTelemetryRequestTests({
                   spans: [
                     {
                       attributes: {
-                        'next.clientComponentLoadCount': isNextDev ? 8 : 7,
+                        'next.clientComponentLoadCount': isNextDev
+                          ? isTurbopack
+                            ? 7
+                            : 8
+                          : isTurbopack
+                            ? 6
+                            : 7,
                         'next.span_type':
                           'NextNodeServer.clientComponentLoading',
                       },
@@ -171,13 +177,13 @@ export function runOpenTelemetryRequestTests({
                           ],
                         },
                         {
-                          name: 'fetch GET https://example.vercel.sh/',
+                          name: `fetch GET http://localhost:${getCollector().port}/test-target`,
                           attributes: {
                             'http.method': 'GET',
-                            'http.url': 'https://example.vercel.sh/',
-                            'net.peer.name': 'example.vercel.sh',
-                            'next.span_name':
-                              'fetch GET https://example.vercel.sh/',
+                            'http.url': `http://localhost:${getCollector().port}/test-target`,
+                            'net.peer.name': 'localhost',
+                            'net.peer.port': String(getCollector().port),
+                            'next.span_name': `fetch GET http://localhost:${getCollector().port}/test-target`,
                             'next.span_type': 'AppRender.fetch',
                           },
                           kind: 2,
@@ -323,15 +329,15 @@ export function runOpenTelemetryRequestTests({
                             ],
                           },
                           {
-                            name: 'fetch GET https://example.vercel.sh/',
+                            name: `fetch GET http://localhost:${getCollector().port}/test-target`,
                             kind: 2,
                             attributes: {
-                              'next.span_name':
-                                'fetch GET https://example.vercel.sh/',
+                              'next.span_name': `fetch GET http://localhost:${getCollector().port}/test-target`,
                               'next.span_type': 'AppRender.fetch',
-                              'http.url': 'https://example.vercel.sh/',
+                              'http.url': `http://localhost:${getCollector().port}/test-target`,
                               'http.method': 'GET',
-                              'net.peer.name': 'example.vercel.sh',
+                              'net.peer.name': 'localhost',
+                              'net.peer.port': String(getCollector().port),
                             },
                             status: { code: 0 },
                           },
@@ -817,7 +823,13 @@ export function runOpenTelemetryRequestTests({
                   spans: [
                     {
                       attributes: {
-                        'next.clientComponentLoadCount': isNextDev ? 12 : 10,
+                        'next.clientComponentLoadCount': isNextDev
+                          ? isTurbopack
+                            ? 10
+                            : 12
+                          : isTurbopack
+                            ? 8
+                            : 10,
                         'next.span_type':
                           'NextNodeServer.clientComponentLoading',
                       },
@@ -950,7 +962,13 @@ export function runOpenTelemetryRequestTests({
                   spans: [
                     {
                       attributes: {
-                        'next.clientComponentLoadCount': isNextDev ? 9 : 8,
+                        'next.clientComponentLoadCount': isNextDev
+                          ? isTurbopack
+                            ? 8
+                            : 9
+                          : isTurbopack
+                            ? 7
+                            : 8,
                         'next.span_type':
                           'NextNodeServer.clientComponentLoading',
                       },

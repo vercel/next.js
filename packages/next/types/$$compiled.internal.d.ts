@@ -487,10 +487,6 @@ declare module 'next/dist/compiled/commander' {
   export * from 'commander'
 }
 
-declare module 'next/dist/compiled/node-html-parser' {
-  export * from 'node-html-parser'
-}
-
 declare module 'next/dist/compiled/@mswjs/interceptors/ClientRequest' {
   export * from '@mswjs/interceptors/ClientRequest'
 }
@@ -762,10 +758,6 @@ declare module 'next/dist/compiled/tar' {
   export * from 'tar'
 }
 
-declare module 'next/dist/compiled/terser' {
-  import * as m from 'terser'
-  export = m
-}
 declare module 'next/dist/compiled/semver' {
   import m from 'semver'
   export = m
@@ -795,7 +787,6 @@ declare module 'next/dist/compiled/web-vitals' {
   import * as m from 'web-vitals'
   export = m
 }
-declare module 'next/dist/compiled/web-vitals-attribution' {}
 
 declare module 'next/dist/compiled/write-file-atomic' {
   function writeFileAtomicSync(
@@ -874,10 +865,6 @@ declare module 'next/dist/compiled/anser' {
 declare module 'next/dist/compiled/safe-stable-stringify' {
   import * as m from 'safe-stable-stringify'
   export = m
-}
-
-declare module 'next/dist/compiled/css.escape' {
-  export = CSS.escape
 }
 
 declare module 'next/dist/compiled/data-uri-to-buffer' {

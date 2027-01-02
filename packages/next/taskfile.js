@@ -24,6 +24,7 @@ export async function next__polyfill_module(task, opts) {
   await task
     .source(relative(__dirname, require.resolve('@next/polyfill-module')))
     .target('dist/build/polyfills')
+    .target('dist/esm/build/polyfills')
 }
 
 export async function browser_polyfills(task, opts) {
@@ -168,8 +169,6 @@ const externals = {
   '/baseline-browser-mapping(/.*)/': 'baseline-browser-mapping$1',
 
   postcss: 'postcss',
-  // Ensure latest version is used
-  'postcss-safe-parser': 'next/dist/compiled/postcss-safe-parser',
 
   // sass-loader
   // (also responsible for these dependencies in package.json)
@@ -184,17 +183,6 @@ const externals = {
 
   punycode: 'punycode/',
   // TODO: Add @swc/helpers to externals once @vercel/ncc switch to swc-loader
-}
-externals['node-html-parser'] = 'next/dist/compiled/node-html-parser'
-export async function ncc_node_html_parser(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('node-html-parser')))
-    .ncc({
-      packageName: 'node-html-parser',
-      externals,
-      target: 'es5',
-    })
-    .target('src/compiled/node-html-parser')
 }
 
 externals['@vercel/routing-utils'] = 'next/dist/compiled/@vercel/routing-utils'
@@ -278,7 +266,25 @@ export async function capsize_metrics() {
     'dist/server/capsize-font-metrics.json'
   )
 
-  await writeJson(outputPathDist, entireMetricsCollection, { spaces: 2 })
+  // Both `src/server/font-utils.ts` and Turbopack's
+  // `crates/next-core/src/next_font/google/font_fallback.rs` only read these
+  // six top-level metrics; omit unused metadata and `variants`.
+  const trimmedMetrics = {}
+  for (const [
+    key,
+    { category, ascent, descent, lineGap, unitsPerEm, xWidthAvg },
+  ] of Object.entries(entireMetricsCollection)) {
+    trimmedMetrics[key] = {
+      category,
+      ascent,
+      descent,
+      lineGap,
+      unitsPerEm,
+      xWidthAvg,
+    }
+  }
+
+  await writeJson(outputPathDist, trimmedMetrics)
 }
 
 externals['@babel/runtime'] = 'next/dist/compiled/@babel/runtime'
@@ -447,15 +453,6 @@ export async function ncc_node_data_uri_to_buffer(task, opts) {
     .target('src/compiled/data-uri-to-buffer')
 }
 
-externals['css.escape'] = 'next/dist/compiled/css.escape'
-externals['next/dist/compiled/css.escape'] = 'next/dist/compiled/css.escape'
-export async function ncc_node_cssescape(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('css.escape')))
-    .ncc({ packageName: 'css.escape', externals })
-    .target('src/compiled/css.escape')
-}
-
 externals['shell-quote'] = 'next/dist/compiled/shell-quote'
 externals['next/dist/compiled/shell-quote'] = 'next/dist/compiled/shell-quote'
 export async function ncc_node_shell_quote(task, opts) {
@@ -542,40 +539,6 @@ export async function ncc_edge_runtime_primitives() {
   )
 }
 
-externals['@edge-runtime/ponyfill'] =
-  'next/dist/compiled/@edge-runtime/ponyfill'
-export async function ncc_edge_runtime_ponyfill(task, opts) {
-  const indexFile = await fs.readFile(
-    require.resolve('@edge-runtime/ponyfill/src/index.js'),
-    'utf8'
-  )
-  const dest = 'src/compiled/@edge-runtime/ponyfill'
-  await fs.mkdir(dest, { recursive: true })
-  await fs.writeFile(
-    join(dest, 'index.js'),
-    indexFile.replace(
-      `require('@edge-runtime/primitives')`,
-      `require(${JSON.stringify(externals['@edge-runtime/primitives'])})`
-    )
-  )
-  await fs.cp(
-    require.resolve('@edge-runtime/ponyfill/src/index.d.ts'),
-    join(dest, 'index.d.ts')
-  )
-
-  const pkg = await readJson(
-    require.resolve('@edge-runtime/ponyfill/package.json')
-  )
-
-  await writeJson(join(dest, 'package.json'), {
-    name: '@edge-runtime/ponyfill',
-    version: pkg.version,
-    main: './index.js',
-    types: './index.d.ts',
-    license: pkg.license,
-  })
-}
-
 externals['edge-runtime'] = 'next/dist/compiled/edge-runtime'
 export async function ncc_edge_runtime(task, opts) {
   const vmPath = resolveFrom(
@@ -627,7 +590,11 @@ export async function ncc_next_font(task, opts) {
   for (const file of files) {
     const outputFile = join(destDir, file)
     await fs.mkdir(dirname(outputFile), { recursive: true })
-    await fs.cp(join(srcDir, file), outputFile)
+    if (file === 'dist/google/font-data.json') {
+      await writeJson(outputFile, await readJson(join(srcDir, file)))
+    } else {
+      await fs.cp(join(srcDir, file), outputFile)
+    }
   }
 
   await writeJson(join(destDir, 'package.json'), {
@@ -1419,12 +1386,6 @@ export async function ncc_postcss_flexbugs_fixes(task, opts) {
     .ncc({ packageName: 'postcss-flexbugs-fixes', externals })
     .target('src/compiled/postcss-flexbugs-fixes')
 }
-export async function ncc_postcss_safe_parser(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('postcss-safe-parser')))
-    .ncc({ packageName: 'postcss-safe-parser', externals })
-    .target('src/compiled/postcss-safe-parser')
-}
 externals['postcss-preset-env'] = 'next/dist/compiled/postcss-preset-env'
 export async function ncc_postcss_preset_env(task, opts) {
   await task
@@ -1541,18 +1502,27 @@ export async function copy_vendor_react(task_) {
     // Override the `react`, `react-dom` and `scheduler`'s package names to avoid
     // "The name `react` was looked up in the Haste module map" warnings.
     // TODO-APP: remove unused fields from package.json and unused files
-    function overridePackageName(source) {
+    function overridePackageName(source, removedExports = []) {
       const json = JSON.parse(source)
       // avoid infinite suffix addition in case the package name already has the suffix
       // e.g. if we install from src/compiled instead of npm registry.
       if (!json.name.endsWith(`-${channel}`)) {
         json.name = json.name + '-' + channel
       }
+      let exportsField = json.exports
+      if (exportsField && removedExports.length > 0) {
+        exportsField = { ...exportsField }
+        for (const key of removedExports) {
+          delete exportsField[key]
+        }
+      }
       return JSON.stringify(
         {
           name: json.name,
+          // Keep the version of the package that client imports resolve to.
+          version: json.version,
           main: json.main,
-          exports: json.exports,
+          exports: exportsField,
           dependencies: json.dependencies,
           peerDependencies: json.peerDependencies,
           browser: json.browser,
@@ -1638,7 +1608,9 @@ export async function copy_vendor_react(task_) {
         // eslint-disable-next-line require-yield
         .run({ every: true }, function* (file) {
           if (file.base === 'package.json') {
-            file.data = overridePackageName(file.data.toString())
+            file.data = overridePackageName(file.data.toString(), [
+              './unstable_testing',
+            ])
           }
         })
         .target(`src/compiled/react-dom${packageSuffix}`)
@@ -1712,7 +1684,37 @@ export async function copy_vendor_react(task_) {
       return statement.expression
     }
 
-    // Remove unused files
+    // Remove unused files from vendored react, react-dom, and scheduler
+    const schedulerCompiledDir = join(
+      __dirname,
+      `src/compiled/scheduler${packageSuffix}`
+    )
+    for (const item of [
+      'index.native.js',
+      'unstable_mock.js',
+      'unstable_post_task.js',
+      'cjs/scheduler.native.development.js',
+      'cjs/scheduler.native.production.js',
+      'cjs/scheduler-unstable_mock.development.js',
+      'cjs/scheduler-unstable_mock.production.js',
+      'cjs/scheduler-unstable_post_task.development.js',
+      'cjs/scheduler-unstable_post_task.production.js',
+    ]) {
+      yield rmrf(join(schedulerCompiledDir, item))
+    }
+
+    const reactCompiledDir = join(
+      __dirname,
+      `src/compiled/react${packageSuffix}`
+    )
+    for (const item of [
+      'cjs/react-jsx-runtime.profiling.js',
+      'cjs/react-jsx-dev-runtime.profiling.js',
+      'cjs/react-compiler-runtime.profiling.js',
+    ]) {
+      yield rmrf(join(reactCompiledDir, item))
+    }
+
     const reactDomCompiledDir = join(
       __dirname,
       `src/compiled/react-dom${packageSuffix}`
@@ -1721,11 +1723,16 @@ export async function copy_vendor_react(task_) {
       'static.js',
       'static.browser.js',
       'unstable_testing.js',
+      'unstable_testing.react-server.js',
       'test-utils.js',
       'server.bun.js',
+      'cjs/react-dom-unstable_testing.development.js',
+      'cjs/react-dom-unstable_testing.production.js',
       'cjs/react-dom-server.bun.development.js',
+      'cjs/react-dom-server.bun.production.js',
       'cjs/react-dom-server.bun.production.min.js',
       'cjs/react-dom-test-utils.development.js',
+      'cjs/react-dom-test-utils.production.js',
       'cjs/react-dom-test-utils.production.min.js',
       // `unstable_server-external-runtime.js` is deliberately kept. It is the
       // standalone browser runtime that applies Fizz's instruction set when
@@ -1788,11 +1795,27 @@ export async function copy_vendor_react(task_) {
 
             file.data = recast.print(ast).code
           } else if (file.base === 'package.json') {
-            file.data = overridePackageName(file.data)
+            file.data = overridePackageName(file.data, [
+              './plugin',
+              './node-register',
+            ])
           }
         })
         .target(`src/compiled/react-server-dom-webpack${packageSuffix}`)
     )
+
+    const reactServerDomWebpackCompiledDir = join(
+      __dirname,
+      `src/compiled/react-server-dom-webpack${packageSuffix}`
+    )
+    for (const item of [
+      'plugin.js',
+      'node-register.js',
+      'cjs/react-server-dom-webpack-plugin.js',
+      'cjs/react-server-dom-webpack-node-register.js',
+    ]) {
+      yield rmrf(join(reactServerDomWebpackCompiledDir, item))
+    }
 
     // react-server-dom-turbopack
     // Currently, this `next` and `experimental` channels are always in sync so
@@ -1910,17 +1933,6 @@ export async function ncc_sass_loader(task, opts) {
     .target('src/compiled/sass-loader')
 }
 externals['schema-utils'] = 'MISSING_VERSION schema-utils version not specified'
-externals['schema-utils2'] = 'next/dist/compiled/schema-utils2'
-export async function ncc_schema_utils2(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('schema-utils2')))
-    .ncc({
-      packageName: 'schema-utils',
-      bundleName: 'schema-utils2',
-      externals,
-    })
-    .target('src/compiled/schema-utils2')
-}
 externals['schema-utils3'] = 'next/dist/compiled/schema-utils3'
 export async function ncc_schema_utils3(task, opts) {
   await task
@@ -2049,13 +2061,6 @@ export async function ncc_tar(task, opts) {
     .target('src/compiled/tar')
 }
 
-externals['terser'] = 'next/dist/compiled/terser'
-export async function ncc_terser(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('terser')))
-    .ncc({ packageName: 'terser', externals })
-    .target('src/compiled/terser')
-}
 externals['text-table'] = 'next/dist/compiled/text-table'
 export async function ncc_text_table(task, opts) {
   await task
@@ -2108,33 +2113,7 @@ export async function ncc_web_vitals(task, opts) {
     .ncc({ packageName: 'web-vitals', externals, target: 'es5', esm: false })
     .target('src/compiled/web-vitals')
 }
-externals['web-vitals-attribution'] =
-  'next/dist/compiled/web-vitals-attribution'
-export async function ncc_web_vitals_attribution(task, opts) {
-  await task
-    .source(
-      relative(
-        __dirname,
-        resolve(require.resolve('web-vitals'), '../web-vitals.attribution.js')
-      )
-    )
-    .ncc({
-      packageName: 'web-vitals',
-      bundleName: 'web-vitals-attribution',
-      externals,
-      target: 'es5',
-      esm: false,
-    })
-    .target('src/compiled/web-vitals-attribution')
-}
 externals['webpack-sources'] = 'error webpack-sources version not specified'
-externals['webpack-sources1'] = 'next/dist/compiled/webpack-sources1'
-export async function ncc_webpack_sources1(task, opts) {
-  await task
-    .source(relative(__dirname, require.resolve('webpack-sources1')))
-    .ncc({ packageName: 'webpack-sources1', externals, target: 'es5' })
-    .target('src/compiled/webpack-sources1')
-}
 externals['webpack-sources3'] = 'next/dist/compiled/webpack-sources3'
 export async function ncc_webpack_sources3(task, opts) {
   await task
@@ -2167,7 +2146,6 @@ export async function ncc_mini_css_extract_plugin(task, opts) {
         ...externals,
         './index': './index.js',
         'schema-utils': externals['schema-utils3'],
-        'webpack-sources': externals['webpack-sources1'],
       },
     })
     .target('src/compiled/mini-css-extract-plugin')
@@ -2356,7 +2334,6 @@ export async function ncc(task, opts) {
     .parallel(
       [
         'ncc_safe_stable_stringify',
-        'ncc_node_html_parser',
         'ncc_napirs_triples',
         'ncc_p_limit',
         'ncc_p_queue',
@@ -2368,7 +2345,6 @@ export async function ncc(task, opts) {
         'ncc_node_anser',
         'ncc_node_stacktrace_parser',
         'ncc_node_data_uri_to_buffer',
-        'ncc_node_cssescape',
         'ncc_node_shell_quote',
         'ncc_acorn',
         'ncc_async_retry',
@@ -2429,7 +2405,6 @@ export async function ncc(task, opts) {
         'ncc_neo_async',
         'ncc_ora',
         'ncc_path_to_regexp',
-        'ncc_postcss_safe_parser',
         'ncc_postcss_flexbugs_fixes',
         'ncc_postcss_preset_env',
         'ncc_postcss_scss',
@@ -2439,7 +2414,6 @@ export async function ncc(task, opts) {
         'ncc_postcss_modules_values',
         'ncc_postcss_value_parser',
         'ncc_icss_utils',
-        'ncc_schema_utils2',
         'ncc_schema_utils3',
         'ncc_semver',
         'ncc_send',
@@ -2455,14 +2429,11 @@ export async function ncc(task, opts) {
         'ncc_vercel_blob',
         'ncc_nft',
         'ncc_tar',
-        'ncc_terser',
         'ncc_text_table',
         'ncc_unistore',
         'ncc_watchpack',
         'ncc_web_vitals',
-        'ncc_web_vitals_attribution',
         'ncc_webpack_bundle5',
-        'ncc_webpack_sources1',
         'ncc_webpack_sources3',
         'ncc_write_file_atomic',
         'ncc_ws',
@@ -2489,7 +2460,6 @@ export async function ncc(task, opts) {
       'ncc_sass_loader',
       'ncc_edge_runtime_cookies',
       'ncc_edge_runtime_primitives',
-      'ncc_edge_runtime_ponyfill',
       'ncc_edge_runtime',
       'ncc_busboy',
       'ncc_mswjs_interceptors',
@@ -2604,7 +2574,7 @@ export async function switchyard(task, opts) {
         'dist/server/switchyard',
         targets.binaryName.replace('{os}', os).replace('{arch}', arch)
       ),
-      '.',
+      './bootstrap',
     ],
     {
       cwd: switchyardDir,
@@ -2634,7 +2604,7 @@ export async function bin(task, opts) {
 
 export async function cli(task, opts) {
   await task
-    .source('src/cli/**/*.+(js|ts|tsx)')
+    .source('src/cli/**/!(*.test).+(js|ts|tsx)')
     .swc('server', { dev: opts.dev })
     .target('dist/cli')
 }
@@ -2884,21 +2854,21 @@ export async function pages_esm(task, opts) {
 
 export async function telemetry(task, opts) {
   await task
-    .source('src/telemetry/**/*.+(js|ts|tsx)')
+    .source('src/telemetry/**/!(*.test).+(js|ts|tsx)')
     .swc('server', { dev: opts.dev })
     .target('dist/telemetry')
 }
 
 export async function trace(task, opts) {
   await task
-    .source('src/trace/**/*.+(js|ts|tsx)')
+    .source('src/trace/**/!(*.test).+(js|ts|tsx)')
     .swc('server', { dev: opts.dev })
     .target('dist/trace')
 }
 
 export async function diagnostics(task, opts) {
   await task
-    .source('src/diagnostics/**/*.+(js|ts|tsx)')
+    .source('src/diagnostics/**/!(*.test).+(js|ts|tsx)')
     .swc('server', { dev: opts.dev })
     .target('dist/diagnostics')
 }

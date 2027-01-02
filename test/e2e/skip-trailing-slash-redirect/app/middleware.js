@@ -43,16 +43,19 @@ export default function handler(req) {
     )
   }
 
+  const externalOrigin =
+    process.env.TEST_EXTERNAL_ORIGIN || 'https://example.vercel.sh'
+
   if (req.nextUrl.pathname.startsWith('/_next/data/missing-id')) {
     console.log(`missing-id rewrite: ${req.nextUrl.toString()}`)
-    return NextResponse.rewrite('https://example.vercel.sh')
+    return NextResponse.rewrite(externalOrigin)
   }
 
   if (
     req.nextUrl.pathname.startsWith('/_next/data') &&
     req.nextUrl.pathname.endsWith('/valid.json')
   ) {
-    return NextResponse.rewrite('https://example.vercel.sh')
+    return NextResponse.rewrite(externalOrigin)
   }
 
   if (req.nextUrl.pathname.endsWith('/rsc-valid')) {

@@ -97,6 +97,20 @@ export interface RequestMeta {
   middlewareCookie?: string[]
 
   /**
+   * Precomputed `Vary` header for direct App Route invocations, applied when
+   * the response is sent so the buffered fast path can pass it directly to
+   * `writeHead()` without pre-populating Node's outgoing header map.
+   */
+  defaultVaryHeader?: string
+
+  /**
+   * Deferred compression middleware installer for direct App Route invocations.
+   * Small buffered responses below the 1024-byte compression threshold skip
+   * wrapping `res` and emit `Vary: Accept-Encoding` directly in `writeHead()`.
+   */
+  applyCompression?: (req: IncomingMessage, res: ServerResponse) => void
+
+  /**
    * The match on the request for a given route.
    */
   match?: RouteMatch

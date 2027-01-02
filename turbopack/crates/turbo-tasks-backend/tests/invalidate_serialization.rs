@@ -26,7 +26,7 @@ fn create_state(initial: u32) -> Vc<Step> {
 }
 
 /// 1. Run `create_state`, then snapshot and evict it, so it loses its restored Meta and Data.
-/// 2. `state.set` calls `invalidate_serialization` on `create_state`, which only restores Data.
+/// 2. `state.set` calls `mutate_interior` on `create_state`, which only restores Data.
 /// 3. Snapshot again. If Meta was (wrongly) marked modified while unrestored, the empty in-memory
 ///    Meta overwrites the persisted one (losing e.g. the task output).
 /// 4. Reading `create_state` again restores Meta from disk and must not re-execute it.
@@ -70,7 +70,7 @@ async fn invalidate_serialization_does_not_persist_unrestored_meta() {
     let TestSnapshotOutcome { had_new_data, .. } = tt.backend().snapshot_and_evict_for_testing(&tt);
     assert!(
         had_new_data,
-        "invalidate_serialization must persist create_state's Data"
+        "mutating the state must persist create_state's Data"
     );
 
     let result = turbo_tasks::run_once(tt.clone(), async move {
@@ -80,8 +80,7 @@ async fn invalidate_serialization_does_not_persist_unrestored_meta() {
         assert_eq!(
             CREATE_STATE_EXECUTIONS.load(Ordering::SeqCst),
             1,
-            "create_state must not re-execute: its persisted Meta must survive \
-             invalidate_serialization"
+            "create_state must not re-execute: its persisted Meta must survive mutating the state"
         );
         anyhow::Ok(())
     })

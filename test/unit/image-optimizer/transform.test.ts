@@ -370,6 +370,37 @@ describe('imageOptimizerTransform', () => {
     expect(result.contentType).toBe('image/jpeg')
   })
 
+  it('passes through an avif source over a quarter of maxInputPixels', async () => {
+    // One pixel row over 67,108,864 / 4 = 4,096 x 4,096, and under 600 bytes.
+    // 8-bit 4:2:0 keeps the encode at ~250 MB above baseline RSS (10- or
+    // 12-bit needs ~600 MB). The pixel limit rejects it before libheif
+    // decodes it.
+    const buffer = await getSharp(
+      1,
+      false
+    )({
+      create: { width: 4096, height: 4097, channels: 3, background: '#000' },
+    })
+      .avif({ bitdepth: 8, chromaSubsampling: '4:2:0', effort: 0 })
+      .toBuffer()
+
+    const result = await imageOptimizerTransform(
+      {
+        buffer,
+        contentType: undefined,
+        cacheControl: null,
+        etag: 'source-etag',
+      },
+      { href: '/huge.avif', width: 64, quality: 75, mimeType: 'image/webp' },
+      transformOptions
+    )
+
+    expect(result.optimized).toBe(false)
+    expect(result.buffer).toBe(buffer)
+    expect(result.contentType).toBe('image/avif')
+    expect(String(result.error)).toContain('exceeds pixel limit')
+  })
+
   it('generates blur placeholders in development', async () => {
     const result = await transformInDevelopment('test.png')
     expect(result.contentType).toBe('image/svg+xml')

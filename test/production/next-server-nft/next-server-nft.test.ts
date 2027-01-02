@@ -159,6 +159,7 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/build/swc/loaderWorkerPool.js",
            "/node_modules/next/dist/build/swc/options.js",
            "/node_modules/next/dist/build/swc/types.js",
+           "/node_modules/next/dist/build/swc/wasm-import-specifier.js",
            "/node_modules/next/dist/build/utils.js",
            "/node_modules/next/dist/client/*",
            "/node_modules/next/dist/compiled/@edge-runtime/cookies/index.js",
@@ -357,7 +358,11 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/lib/wait.js",
            "/node_modules/next/dist/lib/warn-missing-react-dependencies.js",
            "/node_modules/next/dist/lib/with-promise-cache.js",
+           "/node_modules/next/dist/lib/worker/fork-server-child.js",
+           "/node_modules/next/dist/lib/worker/fork-server.js",
            "/node_modules/next/dist/lib/worker/index.js",
+           "/node_modules/next/dist/lib/worker/json-line-channel.js",
+           "/node_modules/next/dist/lib/worker/oom-score.js",
            "/node_modules/next/dist/lib/worker/types.js",
            "/node_modules/next/dist/lib/worker/worker-child-common.js",
            "/node_modules/next/dist/lib/worker/worker-pool.js",
@@ -391,6 +396,22 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/styled-jsx/*",
          ]
         `)
+      })
+
+      it('should exclude declaration files (.d.ts, .d.cts, .d.mts) from next-server.js.nft.json', async () => {
+        const rawTrace = await next.readJSON('.next/next-server.js.nft.json')
+        const files = rawTrace.files as string[]
+
+        expect(
+          files.some((file) =>
+            file.replace(/\\/g, '/').includes('/node_modules/sharp/')
+          )
+        ).toBe(true)
+
+        const declarationFiles = files.filter((file) =>
+          /\.d\.[cm]?ts$/.test(file)
+        )
+        expect(declarationFiles).toEqual([])
       })
     })
 
@@ -470,9 +491,12 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/server/lib/router-utils/instrumentation-node-extensions.js",
            "/node_modules/next/dist/server/lib/trace/constants.js",
            "/node_modules/next/dist/server/lib/trace/local-span-recorder-registry.js",
+           "/node_modules/next/dist/server/lib/trace/otel-api.js",
            "/node_modules/next/dist/server/lib/trace/tracer.js",
            "/node_modules/next/dist/server/load-manifest.external.js",
            "/node_modules/next/dist/server/node-environment-extensions/console-dim.external.js",
+           "/node_modules/next/dist/server/node-environment-extensions/fast-response-helpers.external.js",
+           "/node_modules/next/dist/server/node-environment-extensions/fast-response.external.js",
            "/node_modules/next/dist/server/node-environment-extensions/fast-set-immediate.external.js",
            "/node_modules/next/dist/server/node-environment-extensions/unhandled-rejection.external.js",
            "/node_modules/next/dist/server/normalizers/built/app/app-pathname-normalizer.js",
@@ -683,14 +707,18 @@ async function readNormalizedNFT(next, name) {
            "/node_modules/next/dist/server/lib/third-party-package.js",
            "/node_modules/next/dist/server/lib/trace/constants.js",
            "/node_modules/next/dist/server/lib/trace/local-span-recorder-registry.js",
+           "/node_modules/next/dist/server/lib/trace/otel-api.js",
            "/node_modules/next/dist/server/lib/trace/tracer.js",
            "/node_modules/next/dist/server/load-manifest.external.js",
+           "/node_modules/next/dist/server/native-server-response.js",
            "/node_modules/next/dist/server/node-environment-baseline.js",
            "/node_modules/next/dist/server/node-environment-extensions/console-dim.external.js",
            "/node_modules/next/dist/server/node-environment-extensions/console-exit.js",
            "/node_modules/next/dist/server/node-environment-extensions/console-file.js",
            "/node_modules/next/dist/server/node-environment-extensions/date.js",
            "/node_modules/next/dist/server/node-environment-extensions/error-inspect.js",
+           "/node_modules/next/dist/server/node-environment-extensions/fast-response-helpers.external.js",
+           "/node_modules/next/dist/server/node-environment-extensions/fast-response.external.js",
            "/node_modules/next/dist/server/node-environment-extensions/fast-set-immediate.external.js",
            "/node_modules/next/dist/server/node-environment-extensions/io-utils.js",
            "/node_modules/next/dist/server/node-environment-extensions/node-crypto.js",

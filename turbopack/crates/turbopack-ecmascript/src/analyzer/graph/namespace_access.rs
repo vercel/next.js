@@ -17,7 +17,7 @@ use turbo_tasks::NonLocalValue;
 /// expression can be captured in a local.
 #[derive(Hash, Clone, Copy, Debug, PartialEq, Eq, NonLocalValue, Encode, Decode)]
 pub enum NamespaceAccess {
-    /// A plain read. It only needs the export's value.
+    /// A plain read. It can use a captured local.
     Read,
     /// `ns.f()`, which calls `f` with `ns` as the receiver. Namespace access may be required to
     /// preserve `this` semantics.
@@ -25,7 +25,7 @@ pub enum NamespaceAccess {
     /// `ns.f = …` and similar (e.g. `delete ns.f`). These are valid syntax, but writing to or
     /// deleting an export of a module namespace object throws at runtime. The write must not be
     /// redirected to a captured local or wrapped as a callee, so that it still reaches the module
-    /// object and throws.
+    /// object and throws, rather than silently writing to a local.
     ///
     /// This only decides how the access is rewritten when it goes through the exporting module's
     /// namespace object. When the export is a local binding of a module merged by scope hoisting,
@@ -74,8 +74,8 @@ impl NamespaceAccess {
             // An expression in a pattern is a write target: destructuring assignments like
             // `[ns.a] = v`, `({ k: ns.a } = o)` and `[...ns.a] = v`, and `for (ns.a of xs)`.
             | Some(AstParentNodeRef::Pat(_, PatField::Expr)) => NamespaceAccess::Write,
-            // `delete ns.a`: `delete <identifier>` is a syntax error in strict code, so the operand
-            // must not be replaced by a captured local. Every other unary operator reads.
+            // `delete ns.a`: `delete <identifier>` is a syntax error in strict code, so a captured
+            // operand would break the whole chunk. Every other unary operator reads.
             Some(AstParentNodeRef::UnaryExpr(unary, UnaryExprField::Arg))
                 if unary.op == UnaryOp::Delete =>
             {

@@ -8,8 +8,8 @@ import * as Log from './next-after-app/utils/log'
 
 type Runtime = 'nodejs' | 'edge'
 
-function setupNextAfterTests(runtime: Runtime, skipStart = false) {
-  const { next } = nextTestSetup({
+export function setupNextAfterTests(runtime: Runtime, skipStart = false) {
+  const { next, isNextDev, isTurbopack, isRspack } = nextTestSetup({
     files: join(__dirname, 'next-after-app'),
     skipStart,
   })
@@ -36,11 +36,21 @@ function setupNextAfterTests(runtime: Runtime, skipStart = false) {
     ignorePreviousLogs()
   })
 
-  return { next, pathPrefix, getLogs, resetLogIsolation }
+  return {
+    next,
+    pathPrefix,
+    getLogs,
+    resetLogIsolation,
+    isNextDev,
+    isTurbopack,
+    isRspack,
+  }
 }
 
 export function registerNextAfterTests(runtime: Runtime) {
-  const { next, pathPrefix, getLogs } = setupNextAfterTests(runtime)
+  const context = setupNextAfterTests(runtime)
+  const { next, pathPrefix, getLogs, isNextDev, isTurbopack, isRspack } =
+    context
 
   it('runs in dynamic pages', async () => {
     const response = await next.fetch(pathPrefix + '/123/dynamic')
@@ -120,95 +130,9 @@ export function registerNextAfterTests(runtime: Runtime) {
     })
   })
 
-  describe('interrupted RSC renders', () => {
-    // This is currently broken with Turbopack.
-    // https://github.com/vercel/next.js/pull/75989
-
-    it('runs callbacks if redirect() was called', async () => {
-      await next.browser(pathPrefix + '/interrupted/calls-redirect')
-
-      await retry(() => {
-        expect(getLogs()).toContainEqual({
-          source: '[page] /interrupted/calls-redirect',
-        })
-        expect(getLogs()).toContainEqual({
-          source: '[page] /interrupted/redirect-target',
-        })
-      })
-    })
-
-    it('runs callbacks if notFound() was called', async () => {
-      await next.browser(pathPrefix + '/interrupted/calls-not-found')
-      expect(getLogs()).toContainEqual({
-        source: '[page] /interrupted/calls-not-found',
-      })
-    })
-
-    it('runs callbacks if a user error was thrown in the RSC render', async () => {
-      await next.browser(pathPrefix + '/interrupted/throws-error')
-      expect(getLogs()).toContainEqual({
-        source: '[page] /interrupted/throws-error',
-      })
-    })
-
-    it('runs callbacks if a request is aborted before the page finishes streaming', async () => {
-      const abortController = new AbortController()
-      const res = await next.fetch(
-        pathPrefix + '/interrupted/incomplete-stream/hang',
-        { signal: abortController.signal }
-      )
-      expect(res.status).toBe(200)
-
-      const textDecoder = new TextDecoder()
-      for await (const rawChunk of res.body) {
-        const chunk =
-          typeof rawChunk === 'string' ? rawChunk : textDecoder.decode(rawChunk)
-        // we found the loading fallback for the part that hangs forever, so we know we won't progress any further
-        if (chunk.includes('Loading...')) {
-          break
-        }
-      }
-      abortController.abort()
-
-      await retry(() => {
-        expect(getLogs()).toContainEqual({
-          source: '[page] /interrupted/incomplete-stream/hang',
-        })
-      })
-    })
-
-    it('runs callbacks if the browser disconnects before the page finishes streaming', async () => {
-      // `next.browser()` always waits for the `load` event, which we don't want here.
-      // (because the page hangs forever while streaming and will thus never fire `load`)
-      // but we can't easily bypass that, so go to a dummy page first
-      const browser = await next.browser(
-        pathPrefix + '/interrupted/incomplete-stream/start'
-      )
-      expect(await browser.elementByCss('h1').text()).toEqual('Start')
-
-      // navigate to a page that hangs forever while streaming...
-      // NOTE: this needs to be a soft navigation (using Link), playwright seems to hang otherwise
-      await browser.elementByCss('a').click()
-      await retry(async () => {
-        expect(await browser.hasElementByCssSelector('#loading-fallback')).toBe(
-          true
-        )
-      })
-
-      // ...but navigate away before streaming is finished (it hangs forever, so it will never finish)
-      await browser.get(
-        new URL(pathPrefix + '/interrupted/incomplete-stream/end', next.url)
-          .href
-      )
-      expect(await browser.elementByCss('h1').text()).toEqual('End')
-
-      await retry(async () => {
-        expect(getLogs()).toContainEqual({
-          source: '[page] /interrupted/incomplete-stream/hang',
-        })
-      })
-    })
-  })
+  if (runtime !== 'edge' || !isNextDev || isTurbopack || isRspack) {
+    registerInterruptedRenderTests(context)
+  }
 
   it('runs in middleware', async () => {
     const requestId = `${Date.now()}`
@@ -349,6 +273,102 @@ export function registerNextAfterTests(runtime: Runtime) {
     } finally {
       await browser.eval('document.cookie = "testCookie=;path=/;max-age=-1"')
     }
+  })
+}
+
+export function registerInterruptedRenderTests({
+  next,
+  pathPrefix,
+  getLogs,
+}: ReturnType<typeof setupNextAfterTests>) {
+  describe('interrupted RSC renders', () => {
+    // This is currently broken with Turbopack.
+    // https://github.com/vercel/next.js/pull/75989
+
+    it('runs callbacks if redirect() was called', async () => {
+      await next.browser(pathPrefix + '/interrupted/calls-redirect')
+
+      await retry(() => {
+        expect(getLogs()).toContainEqual({
+          source: '[page] /interrupted/calls-redirect',
+        })
+        expect(getLogs()).toContainEqual({
+          source: '[page] /interrupted/redirect-target',
+        })
+      })
+    })
+
+    it('runs callbacks if notFound() was called', async () => {
+      await next.browser(pathPrefix + '/interrupted/calls-not-found')
+      expect(getLogs()).toContainEqual({
+        source: '[page] /interrupted/calls-not-found',
+      })
+    })
+
+    it('runs callbacks if a user error was thrown in the RSC render', async () => {
+      await next.browser(pathPrefix + '/interrupted/throws-error')
+      expect(getLogs()).toContainEqual({
+        source: '[page] /interrupted/throws-error',
+      })
+    })
+
+    it('runs callbacks if a request is aborted before the page finishes streaming', async () => {
+      const abortController = new AbortController()
+      const res = await next.fetch(
+        pathPrefix + '/interrupted/incomplete-stream/hang',
+        { signal: abortController.signal }
+      )
+      expect(res.status).toBe(200)
+
+      const textDecoder = new TextDecoder()
+      for await (const rawChunk of res.body) {
+        const chunk =
+          typeof rawChunk === 'string' ? rawChunk : textDecoder.decode(rawChunk)
+        // we found the loading fallback for the part that hangs forever, so we know we won't progress any further
+        if (chunk.includes('Loading...')) {
+          break
+        }
+      }
+      abortController.abort()
+
+      await retry(() => {
+        expect(getLogs()).toContainEqual({
+          source: '[page] /interrupted/incomplete-stream/hang',
+        })
+      })
+    })
+
+    it('runs callbacks if the browser disconnects before the page finishes streaming', async () => {
+      // `next.browser()` always waits for the `load` event, which we don't want here.
+      // (because the page hangs forever while streaming and will thus never fire `load`)
+      // but we can't easily bypass that, so go to a dummy page first
+      const browser = await next.browser(
+        pathPrefix + '/interrupted/incomplete-stream/start'
+      )
+      expect(await browser.elementByCss('h1').text()).toEqual('Start')
+
+      // navigate to a page that hangs forever while streaming...
+      // NOTE: this needs to be a soft navigation (using Link), playwright seems to hang otherwise
+      await browser.elementByCss('a').click()
+      await retry(async () => {
+        expect(await browser.hasElementByCssSelector('#loading-fallback')).toBe(
+          true
+        )
+      })
+
+      // ...but navigate away before streaming is finished (it hangs forever, so it will never finish)
+      await browser.get(
+        new URL(pathPrefix + '/interrupted/incomplete-stream/end', next.url)
+          .href
+      )
+      expect(await browser.elementByCss('h1').text()).toEqual('End')
+
+      await retry(async () => {
+        expect(getLogs()).toContainEqual({
+          source: '[page] /interrupted/incomplete-stream/hang',
+        })
+      })
+    })
   })
 }
 

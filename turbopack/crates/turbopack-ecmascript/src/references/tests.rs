@@ -150,7 +150,7 @@ async fn fixture_op(input: RcStr, source: RcStr, analyze_mode: AnalyzeMode) -> a
         )
         .await?;
         let analysis = analyze_ecmascript_module(*module, None).await?;
-        let env_var_info = analysis.env_var_info.await?;
+        let env_var_info = analysis.env_var_info().await?;
 
         let (runtime_read, runtime_existence): (Vec<_>, Vec<_>) =
             env_var_info.runtime.iter().partition_map(|(name, mode)| {

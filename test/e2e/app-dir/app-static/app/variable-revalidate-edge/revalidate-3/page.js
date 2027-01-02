@@ -5,9 +5,12 @@ export const dynamic = 'force-static'
 
 export default function Page() {
   const getData = cache(() =>
-    fetch('https://next-data-api-endpoint.vercel.app/api/random?page', {
-      next: { revalidate: 3 },
-    }).then((res) => res.text())
+    fetch(
+      'https://next-data-api-endpoint.vercel.app/api/random?app-static-edge-revalidate-3',
+      {
+        next: { revalidate: 3 },
+      }
+    ).then((res) => res.text())
   )
   const dataPromise = getData()
   const data = use(dataPromise)

@@ -261,6 +261,119 @@ describe('runAdaptiveStaticGeneration', () => {
     )
   })
 
+  describe('workers killed from outside the pool', () => {
+    /**
+     * Kills slot 0's first step that hands out pages, then records every
+     * step that hands out pages, and whether the orchestrator had already
+     * learned about the kill.
+     */
+    function runWithKill(
+      workers: FakeWorker[],
+      onWorkerKilled: () => Promise<boolean>,
+      overrides: Partial<Parameters<typeof runAdaptiveStaticGeneration>[0]> = {}
+    ) {
+      let killed = false
+      let afterKill = false
+      const submits: Array<{ slot: number; afterKill: boolean }> = []
+      const result = run(workers, exportPaths(60), {
+        onWorkerKilled: () => {
+          afterKill = true
+          return onWorkerKilled()
+        },
+        callStep(slot, input) {
+          if (input.submit.length > 0) {
+            if (!killed && slot === 0) {
+              killed = true
+              return Promise.reject(new WorkerExitError(null, 'SIGKILL'))
+            }
+            submits.push({ slot, afterKill })
+          }
+          return workers[slot].step(input)
+        },
+        ...overrides,
+      })
+      return { ...result, submits }
+    }
+
+    it('hands out no pages until the recovery settles, then retries the lost ones', async () => {
+      const workers = [new FakeWorker(0), new FakeWorker(1)]
+      const recovery = createPromiseWithResolvers<boolean>()
+      const onWorkerKilled = jest.fn(() => recovery.promise)
+      const { promise, submits } = runWithKill(workers, onWorkerKilled)
+
+      await sleep(20)
+      expect(onWorkerKilled).toHaveBeenCalledTimes(1)
+      const handedOutWhileRecovering = submits.filter((s) => s.afterKill)
+      expect(handedOutWhileRecovering).toEqual([])
+
+      recovery.resolve(true)
+      const results = await promise
+      expect(results.map((r) => r.path)).toEqual(
+        exportPaths(60).map((p) => p.path)
+      )
+      expect(onWorkerKilled).toHaveBeenCalledTimes(1)
+    })
+
+    it('runs one slot fewer after a kill until the cooldown passes', async () => {
+      const paused = runWithKill(
+        [new FakeWorker(0), new FakeWorker(1), new FakeWorker(2)],
+        () => Promise.resolve(true),
+        { now: () => 0 }
+      )
+      await paused.promise
+      expect(paused.submits.filter((s) => s.afterKill && s.slot === 2)).toEqual(
+        []
+      )
+      expect(paused.submits.some((s) => s.afterKill && s.slot === 1)).toBe(true)
+
+      let clock = 0
+      const restored = runWithKill(
+        [new FakeWorker(0), new FakeWorker(1), new FakeWorker(2)],
+        async () => {
+          clock += 60_000
+          return true
+        },
+        { now: () => clock }
+      )
+      await restored.promise
+      expect(restored.submits.some((s) => s.afterKill && s.slot === 2)).toBe(
+        true
+      )
+    })
+
+    it('fails the build when the recovery gives up', async () => {
+      const { promise } = runWithKill(
+        [new FakeWorker(0), new FakeWorker(1)],
+        () => Promise.resolve(false)
+      )
+      await expect(promise).rejects.toThrow(
+        'build workers kept getting killed from outside the build, possibly for running out of memory'
+      )
+    })
+
+    it('treats a worker the pool killed itself like any other crash', async () => {
+      const onWorkerKilled = jest.fn(() => Promise.resolve(true))
+      const worker = new FakeWorker(0)
+      let first = true
+      const { promise } = run([worker], exportPaths(10), {
+        onWorkerKilled,
+        callStep(_slot, input) {
+          if (first && input.submit.length > 0) {
+            first = false
+            return Promise.reject(
+              new WorkerExitError(null, 'SIGKILL', undefined, {
+                killedByPool: true,
+              })
+            )
+          }
+          return worker.step(input)
+        },
+      })
+      expect(await promise).toHaveLength(10)
+      expect(onWorkerKilled).not.toHaveBeenCalled()
+    })
+  })
+
   it('spreads a run of slow pages across workers', async () => {
     // Preserve the relative render times regardless of the host's timer
     // resolution or how long the test process is descheduled.
@@ -446,6 +559,7 @@ describe('runAdaptiveStaticGeneration', () => {
   })
 
   it('retries pages from a crashed worker one at a time', async () => {
+    jest.useFakeTimers()
     let crashed = false
     const crashOnce = (path: string, worker: FakeWorker) => {
       if (path === '/p/7' && !crashed) {
@@ -458,6 +572,7 @@ describe('runAdaptiveStaticGeneration', () => {
       new FakeWorker(1, { onPageStart: crashOnce, renderMs: () => 3 }),
     ]
     const { promise, logs } = run(workers, exportPaths(30))
+    await jest.runAllTimersAsync()
     const results = await promise
     expect(results.map((r) => r.path)).toEqual(
       exportPaths(30).map((p) => p.path)
@@ -485,6 +600,7 @@ describe('runAdaptiveStaticGeneration', () => {
   })
 
   it('fails the build when a page keeps crashing workers', async () => {
+    jest.useFakeTimers()
     const alwaysCrash = (path: string, worker: FakeWorker) => {
       if (path === '/p/3') setTimeout(() => worker.restart(), 0)
     }
@@ -493,12 +609,21 @@ describe('runAdaptiveStaticGeneration', () => {
       new FakeWorker(1, { onPageStart: alwaysCrash }),
     ]
     const { promise } = run(workers, exportPaths(10))
-    await expect(promise).rejects.toThrow(
+    const [outcome] = await Promise.all([
+      promise.then(
+        () => null,
+        (err: unknown) => err
+      ),
+      jest.runAllTimersAsync(),
+    ])
+    expect(outcome).toBeInstanceOf(Error)
+    expect((outcome as Error).message).toBe(
       'Static generation failed: rendering "/p/3" crashed the build worker 3 times.'
     )
   })
 
   it('escapes control characters in paths when recovering from a crash', async () => {
+    jest.useFakeTimers()
     let crashed = false
     const crashOnce = (path: string, worker: FakeWorker) => {
       if (path === '/p/0\nforged' && !crashed) {
@@ -511,6 +636,7 @@ describe('runAdaptiveStaticGeneration', () => {
     paths[0].path = '/p/0\nforged'
     const { promise, logs } = run(workers, paths)
 
+    await jest.runAllTimersAsync()
     expect(await promise).toHaveLength(3)
     const recovery = logs.find((line) => line.includes('crashed build worker'))
     expect(recovery).toContain('/p/0\\nforged')

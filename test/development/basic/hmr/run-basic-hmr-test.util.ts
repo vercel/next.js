@@ -14,39 +14,46 @@ export function runBasicHmrTest(nextConfig: {
     files: __dirname,
     nextConfig,
     patchFileDelay: 500,
-    forcedPort: 'random',
   })
   const { basePath } = nextConfig
 
   it('should have correct router.isReady for auto-export page', async () => {
     let browser = await next.browser(basePath + '/auto-export-is-ready')
 
-    expect(await browser.elementByCss('#ready').text()).toBe('yes')
-    expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({})
+    await retry(async () => {
+      expect(await browser.elementByCss('#ready').text()).toBe('yes')
+      expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual(
+        {}
+      )
+    })
 
     browser = await next.browser(basePath + '/auto-export-is-ready?hello=world')
 
     await retry(async () => {
       expect(await browser.elementByCss('#ready').text()).toBe('yes')
-    })
-    expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({
-      hello: 'world',
+      expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({
+        hello: 'world',
+      })
     })
   })
 
   it('should have correct router.isReady for getStaticProps page', async () => {
     let browser = await next.browser(basePath + '/gsp-is-ready')
 
-    expect(await browser.elementByCss('#ready').text()).toBe('yes')
-    expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({})
+    await retry(async () => {
+      expect(await browser.elementByCss('#ready').text()).toBe('yes')
+      expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual(
+        {}
+      )
+    })
 
     browser = await next.browser(basePath + '/gsp-is-ready?hello=world')
 
     await retry(async () => {
       expect(await browser.elementByCss('#ready').text()).toBe('yes')
-    })
-    expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({
-      hello: 'world',
+      expect(JSON.parse(await browser.elementByCss('#query').text())).toEqual({
+        hello: 'world',
+      })
     })
   })
   ;(isTurbopack ? it : it.skip)(
@@ -64,16 +71,14 @@ export function runBasicHmrTest(nextConfig: {
         }
       )
 
-      let compileTimeStr
+      let matches: RegExpMatchArray | null = null
       await retry(async () => {
-        compileTimeStr = next.cliOutput.substring(outputLength)
-        expect(compileTimeStr).toMatch(/Compiled.*?/i)
-      })
+        const compileTimeStr = next.cliOutput.substring(outputLength)
+        matches = compileTimeStr.match(/Compiled.*? in ([\d.]+)\s?(s|ms)/i)
+        expect(matches).not.toBeNull()
+      }, 10_000)
 
-      const matches = [
-        ...compileTimeStr.match(/Compiled.*? in ([\d.]{1,})\s?(?:s|ms)/i),
-      ]
-      const [, compileTime, timeUnit] = matches
+      const [, compileTime, timeUnit] = matches!
 
       let compileTimeMs = parseFloat(compileTime)
       if (timeUnit === 's') {
@@ -91,18 +96,24 @@ export function runBasicHmrTest(nextConfig: {
       )
     })
 
-    await next.stop()
+    const prevForcedPort = next.forcedPort
+    next.forcedPort = next.appPort
+    try {
+      await next.stop()
 
-    let reloadPromise = new Promise((resolve) => {
-      browser.on('request', (req) => {
-        if (req.url().endsWith('/hmr/about')) {
-          resolve(req.url())
-        }
+      let reloadPromise = new Promise((resolve) => {
+        browser.on('request', (req) => {
+          if (req.url().endsWith('/hmr/about')) {
+            resolve(req.url())
+          }
+        })
       })
-    })
 
-    await next.start()
+      await next.start()
 
-    await reloadPromise
+      await reloadPromise
+    } finally {
+      next.forcedPort = prevForcedPort
+    }
   })
 }

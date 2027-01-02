@@ -21,6 +21,7 @@ mod update_cell;
 mod update_collectible;
 use std::{
     fmt::{Debug, Display, Formatter},
+    marker::PhantomData,
     ops::DerefMut,
     sync::{Arc, OnceLock},
 };
@@ -132,6 +133,51 @@ impl TaskLockCounter {
     }
 }
 
+thread_local! {
+    /// Set while this thread runs an interior mutation; see [`InteriorMutationScope`].
+    #[cfg(debug_assertions)]
+    static IN_INTERIOR_MUTATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks the current thread as running an `InteriorMutator::mutate` closure, so that debug builds
+/// can catch the closure calling back into the backend.
+///
+/// The closure usually holds the lock of the interior state (e.g. of a `State`). Encoding a task
+/// takes that lock while holding the task's lock, so taking task locks in the closure could
+/// deadlock.
+///
+/// The flag is thread-local, so the scope is `!Send`: it must be dropped on the thread that
+/// entered it.
+pub(crate) struct InteriorMutationScope(PhantomData<*const ()>);
+
+impl InteriorMutationScope {
+    pub(crate) fn enter() -> Self {
+        #[cfg(debug_assertions)]
+        IN_INTERIOR_MUTATION.with(|flag| {
+            assert!(!flag.get(), "interior mutations must not nest");
+            flag.set(true);
+        });
+        Self(PhantomData)
+    }
+
+    fn debug_assert_not_inside() {
+        #[cfg(debug_assertions)]
+        assert!(
+            !IN_INTERIOR_MUTATION.with(|flag| flag.get()),
+            "turbo-tasks was called from inside an `InteriorMutator::mutate` closure (such as a \
+             `State` update), which must not call back into turbo-tasks: it could deadlock \
+             against a snapshot that encodes the changed value. Do that work before or after."
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for InteriorMutationScope {
+    fn drop(&mut self) {
+        IN_INTERIOR_MUTATION.with(|flag| flag.set(false));
+    }
+}
+
 /// Execution environment for graph operations.
 ///
 /// Provides task locking, batched restoration from the backing storage, and scheduling. Operations
@@ -153,6 +199,7 @@ pub struct ExecuteContext<'e> {
 
 impl<'e> ExecuteContext<'e> {
     pub(super) fn new(turbo_tasks: &'e TurboTasks<TurboTasksBackend>) -> Self {
+        InteriorMutationScope::debug_assert_not_inside();
         Self {
             turbo_tasks,
             gc_collectible: None,
@@ -1967,17 +2014,6 @@ impl<'a> TaskGuard<'a> {
 
     pub fn id(&self) -> TaskId {
         self.task_id
-    }
-
-    pub fn invalidate_serialization(&mut self) {
-        // TODO this causes race conditions, since we never know when a value is changed. We can't
-        // "snapshot" the value correctly.
-        // Serialization invalidation is about cell data (e.g. a `State` mutated in place), so only
-        // the Data category is marked modified. Tracking Meta here would be wrong: callers only
-        // restore Data, and persisting an unrestored Meta would overwrite the stored Meta with an
-        // empty one. `track_modification` skips transient tasks and checks the access category.
-        // Unconditional track (no mutation to detect a no-op against): always mark dirty.
-        let _ = self.track_modification(SpecificTaskDataCategory::Data, "invalidate_serialization");
     }
 
     /// Determine which tasks to prefetch for a task.

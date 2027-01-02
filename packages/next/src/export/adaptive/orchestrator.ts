@@ -11,7 +11,10 @@
  * between chunks. Workers report live metrics with every step result; the
  * orchestrator uses them to size the next chunk, to prefer workers with
  * headroom and to keep total worker memory under the machine budget. Pages
- * lost in a worker crash are retried one at a time.
+ * lost in a worker crash are retried one at a time. When a worker was killed
+ * from outside the pool, possibly by the OOM killer, the orchestrator also
+ * waits for memory to recover (`onWorkerKilled`) and runs fewer workers for a
+ * while.
  *
  * The worker calls and resource measurements are injected so the scheduler
  * can be tested with fake workers.
@@ -19,7 +22,7 @@
 import type { ExportPagesResult, ExportPathEntry } from '../types'
 import { formatLoggedExportPath } from '../utils'
 import type { StaticGenerationPhase } from '../static-generation-profile'
-import { WorkerExitError } from '../../lib/worker'
+import { WorkerExitError, isExternalWorkerKill } from '../../lib/worker'
 import type {
   AdaptiveSessionInput,
   AdaptiveStepInput,
@@ -98,6 +101,14 @@ export type AdaptiveOrchestratorOptions = {
   ) => Promise<AdaptiveStepResult>
   /** Times a page may be retried after crashing a worker. */
   maxCrashRetries?: number
+  /**
+   * Called when a worker was killed from outside the pool, possibly by the
+   * OOM killer, before its pages are retried. No new pages are handed out
+   * until it settles, and fewer slots run for a while afterwards. Resolves to
+   * false when the build should give up instead. Without it, such a kill is
+   * retried like any other crash.
+   */
+  onWorkerKilled?: () => Promise<boolean>
   log?: (message: string) => void
   /** Clock for how long memory stays high; defaults to `Date.now`. */
   now?: () => number
@@ -111,6 +122,11 @@ const MACHINE_LOW_WATER = 0.8
 const MACHINE_RAW_SHARE = 0.95
 const MAX_CONSECUTIVE_STEP_ERRORS = 5
 const MAX_WORKER_EXITS_PER_MINUTE = 10
+/**
+ * After a worker was killed from outside the pool, one slot fewer runs; each
+ * time this long passes without another such kill, one slot is restored.
+ */
+const KILLED_WORKER_COOLDOWN_MS = 60_000
 /** Warn about RSS near the machine limit once it stays there this long. */
 const RSS_WARNING_AFTER_MS = 5000
 const MEMORY_HINT =
@@ -141,6 +157,7 @@ export function runAdaptiveStaticGeneration(
     memory,
     callStep,
     maxCrashRetries = 2,
+    onWorkerKilled,
     log = () => {},
     now = Date.now,
   } = options
@@ -180,6 +197,12 @@ export function runAdaptiveStaticGeneration(
 
   /** Allocated worker memory is over the machine budget (with hysteresis). */
   let machineSaturated = false
+  /** Only slots below this index take new pages (see `onWorkerKilled`). */
+  let activeSlotLimit = numSlots
+  /** When a worker was last killed, or a slot last restored after that. */
+  let slotLimitChangedAt = 0
+  /** `onWorkerKilled` calls that haven't settled yet. */
+  let pendingKillRecoveries = 0
   /** Each memory warning is logged at most once per run (phase). */
   let warnedBudget = false
   let warnedRss = false
@@ -510,6 +533,33 @@ export function runAdaptiveStaticGeneration(
       slot.workerId = undefined
       slot.status = undefined
       slot.initialMemory = undefined
+
+      if (onWorkerKilled && isExternalWorkerKill(err)) {
+        // Possibly the OOM killer. Let memory recover before handing out
+        // more pages, and run fewer workers for a while.
+        activeSlotLimit = Math.max(1, activeSlotLimit - 1)
+        slotLimitChangedAt = now()
+        pendingKillRecoveries++
+        onWorkerKilled().then(
+          (recovered) => {
+            pendingKillRecoveries--
+            if (!recovered) {
+              fail(
+                new StaticGenerationCrashError(
+                  `Static generation failed: build workers kept getting killed from outside the build, possibly for running out of memory. ${MEMORY_HINT}`
+                )
+              )
+              return
+            }
+            pump()
+          },
+          (recoveryError) => {
+            pendingKillRecoveries--
+            fail(recoveryError)
+          }
+        )
+        return
+      }
       pump()
     }
 
@@ -559,6 +609,15 @@ export function runAdaptiveStaticGeneration(
         return
       }
 
+      if (
+        activeSlotLimit < numSlots &&
+        pendingKillRecoveries === 0 &&
+        now() - slotLimitChangedAt >= KILLED_WORKER_COOLDOWN_MS
+      ) {
+        activeSlotLimit++
+        slotLimitChangedAt = now()
+      }
+
       // Machine-wide memory budget. Allocated memory drives the hysteresis
       // and limits idle workers to one page while it is over budget.
       const { allocated, rss, reserved } = getWorkerMemory()
@@ -595,12 +654,17 @@ export function runAdaptiveStaticGeneration(
         // right away; wait for it to free up instead.
         const noCapacity =
           slot.status !== undefined && slot.status.capacity <= 0
+        // While recovering from a killed worker, and on slots paused after
+        // one, workers only finish the pages they have.
+        const paused =
+          pendingKillRecoveries > 0 || slot.index >= activeSlotLimit
         const holdBack =
-          pending > 0 &&
-          (holdBackBusy ||
-            slot.status?.saturated === true ||
-            headIsolated ||
-            noCapacity)
+          paused ||
+          (pending > 0 &&
+            (holdBackBusy ||
+              slot.status?.saturated === true ||
+              headIsolated ||
+              noCapacity))
         const chunk = pendingCount() > 0 && !holdBack ? takeChunk(slot) : []
 
         if (chunk.length > 0) {
@@ -608,14 +672,18 @@ export function runAdaptiveStaticGeneration(
         } else if (pending > 0) {
           // Waiting for capacity only helps if we could then send pages.
           const wait =
-            pendingCount() > 0 && !holdBackBusy && !headIsolated
+            pendingCount() > 0 && !holdBackBusy && !headIsolated && !paused
               ? 'capacity'
               : 'drained'
           send(slot, [], { wait })
         }
       }
 
-      if (!slots.some((slot) => slot.busy) && remaining > 0) {
+      if (
+        !slots.some((slot) => slot.busy) &&
+        remaining > 0 &&
+        pendingKillRecoveries === 0
+      ) {
         fail(
           new Error(
             `Invariant: adaptive static generation stalled with ${remaining} page(s) left and ${pendingCount()} queued`

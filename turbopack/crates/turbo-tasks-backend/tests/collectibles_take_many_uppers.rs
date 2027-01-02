@@ -76,7 +76,7 @@ async fn emit_one(index: u32, count: u32) -> Result<()> {
 /// Emits `count` collectibles from separate child tasks.
 #[turbo_tasks::function(operation, root)]
 async fn child_operation(input: ResolvedVc<ChangingInput>) -> Result<Vc<u32>> {
-    let count = *input.await?.state.get();
+    let count = input.await?.state.get();
     for index in 0..count {
         emit_one(index, count).await?;
     }

@@ -1,6 +1,8 @@
 'use client'
+'use turbopack: no side effects'
 
-import React, { useContext } from 'react'
+import * as React from 'react'
+import { useContext } from 'react'
 
 export type ServerInsertedHTMLHook = (callbacks: () => React.ReactNode) => void
 

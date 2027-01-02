@@ -17,7 +17,10 @@ import { deepFreeze } from '../shared/lib/deep-freeze'
 import type { FallbackRouteParam } from '../build/static-paths/types'
 import type { MemoryEvictionMode, TurbopackGcOptions } from '../build/swc/types'
 import type { CacheLife } from './use-cache/cache-life'
-import { DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS } from '../shared/lib/image-optimizer-constants'
+import {
+  DEFAULT_IMG_OPT_MAX_INPUT_PIXELS,
+  DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS,
+} from '../shared/lib/image-optimizer-constants'
 
 /**
  * The `cacheLife` profiles after config normalization. `config.ts` always
@@ -319,6 +322,44 @@ export interface TurbopackOptions {
   chunkLoadingGlobal?: string
 }
 
+export type TurbopackModuleFederationRemoteConfig =
+  | string
+  | string[]
+  | {
+      external: string | string[]
+      shareScope?: string
+    }
+
+export type TurbopackModuleFederationSharedConfig =
+  | string
+  | {
+      eager?: boolean
+      import?: string | false
+      shareKey?: string
+      shareScope?: string
+      version?: string
+    }
+
+export interface TurbopackModuleFederationOptions {
+  /** Name used when registering this host's shared providers. */
+  name?: string
+  /**
+   * Browser script remotes. A bare `globalName@url` array entry uses `globalName`
+   * as its alias. Entries with the same alias and share scope are tried in order.
+   */
+  remotes?:
+    | Record<string, TurbopackModuleFederationRemoteConfig>
+    | Array<string | Record<string, TurbopackModuleFederationRemoteConfig>>
+  /** Local modules provided to browser remotes through share scopes. */
+  shared?:
+    | Record<string, TurbopackModuleFederationSharedConfig>
+    | Array<string | Record<string, TurbopackModuleFederationSharedConfig>>
+  /** Default share scope. */
+  shareScope?: string
+  /** Remote transport. Only `script` is currently supported. */
+  remoteType?: 'script'
+}
+
 export interface WebpackConfigContext {
   /** Next.js root directory */
   dir: string
@@ -532,9 +573,7 @@ export interface ExperimentalConfig {
    */
   agentUpgrade?: 'security' | 'latest' | 'experimental-future' | false
   /**
-   * Adds managed instructions to AGENTS.md that let AI coding agents prepare
-   * anonymized Next.js feedback for user review. Written by `next dev` when
-   * enabled. Requires telemetry and does not run in CI.
+   * @deprecated Use the top-level `agentFeedback` option instead.
    */
   agentFeedback?: boolean
   /**
@@ -949,6 +988,16 @@ export interface ExperimentalConfig {
    * true. Only applies to production builds; has no effect in development mode.
    */
   turbopackSharedRuntime?: boolean
+
+  /**
+   * Enables a webpack-compatible Module Federation host for Turbopack browser bundles.
+   * Static remote imports are not supported in server-rendered code. Dynamically
+   * import the remote specifier directly in `useEffect`, or use `next/dynamic`
+   * with `{ ssr: false }` for a component that imports the remote statically.
+   *
+   * @experimental
+   */
+  turbopackModuleFederation?: TurbopackModuleFederationOptions
 
   /**
    * (`next --turbopack` only) These options change the assumptions Turbopack makes when
@@ -1770,6 +1819,7 @@ export interface ExperimentalConfig {
    * code intelligence and project context to AI assistants.
    *
    * @default true
+   * @deprecated use top-level `mcpServer` instead
    */
   mcpServer?: boolean
 
@@ -2335,6 +2385,15 @@ export interface NextConfig {
   cacheComponents?: boolean
 
   /**
+   * Enable the Model Context Protocol (MCP) server for AI-assisted development.
+   * When enabled, Next.js will expose an MCP server at `/_next/mcp` that provides
+   * code intelligence and project context to AI assistants.
+   *
+   * @default true
+   */
+  mcpServer?: boolean
+
+  /**
    * Opts the whole app into Partial Prefetching: `<Link prefetch={true}>`
    * prefetches only the static parts of a route, never its dynamic data.
    * When `true`, the default segment-level `prefetch` becomes
@@ -2374,6 +2433,15 @@ export interface NextConfig {
    * @default true
    */
   agentRules?: boolean
+
+  /**
+   * Adds managed instructions to AGENTS.md that let AI coding agents prepare
+   * anonymized Next.js feedback for user review. Written by `next dev` when
+   * enabled. Requires telemetry and does not run in CI.
+   *
+   * @default false
+   */
+  agentFeedback?: boolean
 
   /**
    * Options for deprecated features that are still available for backwards
@@ -2507,6 +2575,7 @@ export const defaultConfig = Object.freeze({
   allowedDevOrigins: undefined,
   enablePrerenderSourceMaps: true,
   cacheComponents: false,
+  mcpServer: true,
   cacheLife: {
     default: {
       stale: undefined, // defaults to staleTimes.static
@@ -2550,10 +2619,10 @@ export const defaultConfig = Object.freeze({
     static: process.env.NEXT_STATIC_CACHE_HANDLER_PATH,
   },
   adapterPath: process.env.NEXT_ADAPTER_PATH || undefined,
+  agentFeedback: false,
   deprecated: {} as DeprecatedConfig,
   experimental: {
     agentUpgrade: 'security',
-    agentFeedback: false,
     coldCacheBadge: false,
     devValidationWorker: true,
     useSkewCookie: false,
@@ -2589,7 +2658,7 @@ export const defaultConfig = Object.freeze({
     imgOptConcurrency: null,
     imgOptOperationCache: null,
     imgOptTimeoutInSeconds: DEFAULT_IMG_OPT_TIMEOUT_IN_SECONDS,
-    imgOptMaxInputPixels: 268_402_689, // https://sharp.pixelplumbing.com/api-constructor#:~:text=%5Boptions.limitInputPixels%5D
+    imgOptMaxInputPixels: DEFAULT_IMG_OPT_MAX_INPUT_PIXELS,
     imgOptSequentialRead: null,
     imgOptMozjpeg: true,
     imgOptSafeMode: false,
@@ -2655,7 +2724,6 @@ export const defaultConfig = Object.freeze({
     disableResumeDataCacheCompression: false,
     proxyClientMaxBodySize: 10_485_760, // 10MB
     hideLogsAfterAbort: false,
-    mcpServer: true,
     exposeRuntimeErrorsToHMR: false,
     turbopackLazyDynamicImports: true,
     turbopackLazyDynamicImportsSSR: true,
@@ -2722,6 +2790,7 @@ export interface NextConfigRuntime {
   cacheComponents: NextConfigComplete['cacheComponents']
   partialPrefetching: NextConfigComplete['partialPrefetching']
   agentRules: NextConfigComplete['agentRules']
+  agentFeedback: NextConfigComplete['agentFeedback']
   htmlLimitedBots: NextConfigComplete['htmlLimitedBots']
   assetPrefix: NextConfigComplete['assetPrefix']
   output?: NextConfigComplete['output']
@@ -2751,7 +2820,6 @@ export interface NextConfigRuntime {
     NextConfigComplete['experimental'],
     | 'goRoutes'
     | 'taint'
-    | 'agentFeedback'
     | 'serverActions'
     | 'staleTimes'
     | 'dynamicOnHover'
@@ -2825,7 +2893,6 @@ export function getNextConfigRuntime(
 
   const experimental = {
     taint: ex.taint,
-    agentFeedback: ex.agentFeedback,
     serverActions: ex.serverActions,
     staleTimes: ex.staleTimes,
     dynamicOnHover: ex.dynamicOnHover,
@@ -2894,6 +2961,7 @@ export function getNextConfigRuntime(
     cacheComponents: config.cacheComponents,
     partialPrefetching: config.partialPrefetching,
     agentRules: config.agentRules,
+    agentFeedback: config.agentFeedback,
     htmlLimitedBots: config.htmlLimitedBots,
     assetPrefix: config.assetPrefix,
     output: config.output,
