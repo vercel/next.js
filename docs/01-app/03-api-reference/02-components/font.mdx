@@ -167,7 +167,77 @@ Used in `next/font/google`
 
 Examples:
 
-- `axes: ['slnt']`: An array with value `slnt` for the `Inter` variable font which has `slnt` as additional `axes` as shown [here](https://fonts.google.com/variablefonts?vfquery=inter#font-families). You can find the possible `axes` values for your font by using the filter on the [Google variable fonts page](https://fonts.google.com/variablefonts#font-families) and looking for axes other than `wght`
+- `axes: ['opsz']`: An array with value `opsz` for the `Inter` variable font which has `opsz` as additional `axes` as shown [here](https://fonts.google.com/variablefonts?vfquery=inter#font-families). You can find the possible `axes` values for your font by using the filter on the [Google variable fonts page](https://fonts.google.com/variablefonts#font-families) and looking for axes other than `wght`
+
+Pass an array of axis names to `axes` to load the full range of each selected axis, then set specific values in CSS. Use `axes` with the default weight or with `weight: 'variable'`.
+
+For example, [Bricolage Grotesque](https://fonts.google.com/specimen/Bricolage+Grotesque) has a width axis (`wdth`) ranging from 75 to 100:
+
+```tsx filename="components/headings.tsx" switcher
+import { Bricolage_Grotesque } from 'next/font/google'
+import styles from './headings.module.css'
+
+const bricolage = Bricolage_Grotesque({
+  subsets: ['latin'],
+  axes: ['wdth'],
+  variable: '--font-bricolage',
+})
+
+export default function Headings() {
+  return (
+    <div className={bricolage.variable}>
+      <h2 className={styles.heading}>A heading with the default width</h2>
+      <h2 className={`${styles.heading} ${styles.narrow}`}>
+        A narrower heading
+      </h2>
+      <h2 className={`${styles.heading} ${styles.stretch}`}>
+        Another narrower heading
+      </h2>
+    </div>
+  )
+}
+```
+
+```jsx filename="components/headings.js" switcher
+import { Bricolage_Grotesque } from 'next/font/google'
+import styles from './headings.module.css'
+
+const bricolage = Bricolage_Grotesque({
+  subsets: ['latin'],
+  axes: ['wdth'],
+  variable: '--font-bricolage',
+})
+
+export default function Headings() {
+  return (
+    <div className={bricolage.variable}>
+      <h2 className={styles.heading}>A heading with the default width</h2>
+      <h2 className={`${styles.heading} ${styles.narrow}`}>
+        A narrower heading
+      </h2>
+      <h2 className={`${styles.heading} ${styles.stretch}`}>
+        Another narrower heading
+      </h2>
+    </div>
+  )
+}
+```
+
+```css filename="components/headings.module.css"
+.heading {
+  font-family: var(--font-bricolage);
+}
+
+.narrow {
+  font-variation-settings: 'wdth' 80;
+}
+
+.stretch {
+  font-stretch: 90%;
+}
+```
+
+Use [`font-variation-settings`](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/font-variation-settings) to set any additional axis. For the width axis, you can also use [`font-stretch`](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/font-stretch) with a percentage value.
 
 ### `display`
 
