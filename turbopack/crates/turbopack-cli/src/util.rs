@@ -15,6 +15,7 @@ use turbo_tasks_backend::TurboTasksBackend;
 use turbo_tasks_fs::{
     DiskFileSystem, DiskFileSystemMap, DiskWatcherConfig, FileSystem, canonicalize_to_rcstr,
 };
+use turbopack_core::chunk::ChunkingConfig;
 use turbopack_trace_utils::exit::ExitHandler;
 
 use crate::go::GoBuild;
@@ -54,6 +55,25 @@ pub fn normalize_dirs(
         project_dir,
         root_dir,
     })
+}
+
+/// The chunking config for JS in development and for build-time JS evaluation. Shared code is
+/// split by chunk groups to avoid duplication, the chunks are further split into app code and
+/// vendor packages, and small chunks are merged. The sizes are of unminified chunk items. Requests
+/// are cheap in development, since chunks are served locally and uncompressed.
+pub fn dev_ecmascript_chunking_config() -> ChunkingConfig {
+    ChunkingConfig {
+        min_chunk_size: 10_000,
+        max_chunk_count_per_group: 60,
+        max_merge_chunk_size: 100_000,
+        max_chunk_size: 1_000_000,
+        request_cost: Some(10_000),
+        generate_component_chunks: false,
+        split_shared: true,
+        split_vendor_packages: true,
+        merge_small: true,
+        ..Default::default()
+    }
 }
 
 pub fn normalize_entries(entries: &Option<Vec<String>>) -> Vec<RcStr> {

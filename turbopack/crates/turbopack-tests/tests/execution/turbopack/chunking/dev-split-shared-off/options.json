@@ -1,0 +1,7 @@
+{
+  "devChunking": true,
+  "splitShared": false,
+  "scopeHoisting": false,
+  "minChunkSize": 1000,
+  "maxChunkSize": 5000
+}

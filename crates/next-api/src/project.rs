@@ -31,7 +31,7 @@ use next_core::{
     },
     next_config::{
         DIST_PROFILES_DIR_NAME, ModuleIds as ModuleIdStrategyConfig, NextConfig, OutputType,
-        TurbopackPluginRuntimeStrategy,
+        TurbopackPluginRuntimeStrategy, dev_ecmascript_chunking_config,
     },
     next_edge::context::EdgeChunkingContextOptions,
     next_server::{
@@ -113,8 +113,9 @@ use turbopack_core::{
     },
     virtual_source::VirtualSource,
 };
-use turbopack_ecmascript::async_chunk::proxy::{
-    activation_key_from_chunk_path, lazy_compilation_state,
+use turbopack_ecmascript::{
+    async_chunk::proxy::{activation_key_from_chunk_path, lazy_compilation_state},
+    chunk::EcmascriptChunkType,
 };
 #[cfg(all(feature = "process_pool", not(target_family = "wasm")))]
 use turbopack_node::child_process_backend;
@@ -1632,6 +1633,12 @@ impl Project {
             // builds its own module graph but they all emit the same `[turbopack]_runtime.js`, so
             // no single graph can decide which optional runtime features to drop.
             .shared_runtime_chunk(true)
+            // Build-time code is not minified, and the chunks are only read from local disk, so
+            // the development chunking config fits in all modes.
+            .chunking_config(
+                Vc::<EcmascriptChunkType>::default().to_resolved().await?,
+                dev_ecmascript_chunking_config(),
+            )
             .build(),
         );
 

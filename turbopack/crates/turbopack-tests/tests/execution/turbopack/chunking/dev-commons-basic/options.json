@@ -1,0 +1,4 @@
+{
+  "devChunking": true,
+  "scopeHoisting": false
+}

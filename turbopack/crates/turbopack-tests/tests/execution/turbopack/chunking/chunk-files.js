@@ -2,6 +2,19 @@ const fs = require('fs')
 const path = require('path')
 
 export function readChunkModules(values, maxChunkSize) {
+  const chunks = chunkModules(values)
+  for (const chunk of chunks) {
+    // The limit estimates inner module code, not file bytes. Allow framing for
+    // module identifiers, factory wrappers and the source-map comment. Strict
+    // membership assertions in each test also guard against oversized groups.
+    expect(chunk.size).toBeLessThanOrEqual(maxChunkSize + 1024)
+  }
+  return chunks
+}
+
+/// Returns the emitted chunks that contain at least one of the payload `values`, with the names
+/// of the payloads they contain.
+export function chunkModules(values) {
   // Derive markers from runtime exports rather than repeating the strings in the
   // assertions' source (which would put them in another emitted chunk).
   const markers = Object.entries(values).map(([name, value]) => [
@@ -33,11 +46,10 @@ export function readChunkModules(values, maxChunkSize) {
   expect([...new Set(chunks.flatMap((chunk) => chunk.modules))].sort()).toEqual(
     Object.keys(values).sort()
   )
-  for (const chunk of chunks) {
-    // The limit estimates inner module code, not file bytes. Allow framing for
-    // module identifiers, factory wrappers and the source-map comment. Strict
-    // membership assertions in each test also guard against oversized groups.
-    expect(chunk.size).toBeLessThanOrEqual(maxChunkSize + 1024)
-  }
   return chunks
+}
+
+/// Returns how many emitted chunks contain the payload `value`.
+export function countChunksContaining(value) {
+  return chunkModules({ value }).length
 }
