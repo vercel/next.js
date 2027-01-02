@@ -1,6 +1,7 @@
 import fs from 'fs'
 import nodePath from 'path'
 import { bold, cyan } from '../lib/picocolors'
+import { wasmLockfileBindings } from './lockfile-wasm'
 import * as Log from './output/log'
 import { getBindingsSync } from './swc'
 
@@ -12,6 +13,11 @@ import type {
 
 const RETRY_DELAY_MS = 10
 const MAX_RETRY_MS = 1000
+
+type LockfileBindings = Pick<
+  Binding,
+  'lockfileTryAcquireSync' | 'lockfileUnlock' | 'lockfileUnlockSync'
+>
 
 class LockfileError extends Error {
   transient: boolean
@@ -85,8 +91,8 @@ export interface AcquireWithRetriesOrExitOptions extends TryAcquireOptions {
  * On POSIX platforms, this uses `flock()` via `std::fs::File::try_lock`:
  * https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock
  *
- * On WASM, a dummy implementation is used which always "succeeds" in acquiring
- * the lock.
+ * The WASM bindings can't lock files, so with them the same OS lock is taken
+ * from JavaScript instead. See `./lockfile-wasm`.
  *
  * This provides a more idiomatic wrapper around the lockfile APIs exposed on
  * the native bindings object.
@@ -101,16 +107,17 @@ export interface AcquireWithRetriesOrExitOptions extends TryAcquireOptions {
  */
 export class Lockfile {
   /**
-   * The underlying `Lockfile` object returned by the native bindings.
+   * The underlying `Lockfile` object returned by the native bindings, or by
+   * their replacement on WASM.
    *
-   * This can be `undefined` on WASM or when filesystem locking is unsupported.
+   * This can be `undefined` when filesystem locking is unsupported.
    */
-  private bindings: Binding
+  private bindings: LockfileBindings
   private nativeLockfile: NativeLockfile | undefined
   private listener: NodeJS.ExitListener | undefined
 
   private constructor(
-    bindings: Binding,
+    bindings: LockfileBindings,
     nativeLockfile: NativeLockfile | undefined
   ) {
     this.bindings = bindings
@@ -131,43 +138,40 @@ export class Lockfile {
     path: string,
     { unlockOnExit = true, content }: TryAcquireOptions = {}
   ): Lockfile | undefined {
-    const bindings = getBindingsSync()
-    if (bindings.isWasm) {
-      Log.info(
-        `Skipping creating a lockfile at ${cyan(path)} because we're using WASM bindings`
-      )
-      return new Lockfile(bindings, undefined)
+    const loadedBindings = getBindingsSync()
+    const bindings = loadedBindings.isWasm
+      ? wasmLockfileBindings
+      : loadedBindings
+    const result = bindings.lockfileTryAcquireSync(path, content)
+    if (result.type === 'error') {
+      const error = new LockfileError(result.error)
+      if (result.error.unsupported) {
+        Log.warn(
+          `Skipping creating a lockfile at ${cyan(path)} because filesystem locking is unsupported (${error.message}). Avoid running multiple Next.js processes with the same build directory.`
+        )
+        return new Lockfile(bindings, undefined)
+      }
+      throw error
+    }
+    if (result.type === 'acquired') {
+      const jsLockfile = new Lockfile(bindings, result.lockfile)
+      if (unlockOnExit) {
+        const exitListener = () => {
+          // Best-Effort: If we don't do this, the operating system will
+          // release the lock for us. This gives an opportunity to delete the
+          // unlocked lockfile (which is not otherwise deleted on POSIX), or to
+          // empty it on WASM.
+          //
+          // This must be synchronous because `process.on('exit', ...)` is
+          // synchronous.
+          jsLockfile.unlockSync()
+        }
+        process.on('exit', exitListener)
+        jsLockfile.listener = exitListener
+      }
+      return jsLockfile
     } else {
-      const result = bindings.lockfileTryAcquireSync(path, content)
-      if (result.type === 'error') {
-        const error = new LockfileError(result.error)
-        if (result.error.unsupported) {
-          Log.warn(
-            `Skipping creating a lockfile at ${cyan(path)} because filesystem locking is unsupported (${error.message}). Avoid running multiple Next.js processes with the same build directory.`
-          )
-          return new Lockfile(bindings, undefined)
-        }
-        throw error
-      }
-      if (result.type === 'acquired') {
-        const jsLockfile = new Lockfile(bindings, result.lockfile)
-        if (unlockOnExit) {
-          const exitListener = () => {
-            // Best-Effort: If we don't do this, the operating system will
-            // release the lock for us. This gives an opportunity to delete the
-            // unlocked lockfile (which is not otherwise deleted on POSIX).
-            //
-            // This must be synchronous because `process.on('exit', ...)` is
-            // synchronous.
-            jsLockfile.unlockSync()
-          }
-          process.on('exit', exitListener)
-          jsLockfile.listener = exitListener
-        }
-        return jsLockfile
-      } else {
-        return undefined
-      }
+      return undefined
     }
   }
 
