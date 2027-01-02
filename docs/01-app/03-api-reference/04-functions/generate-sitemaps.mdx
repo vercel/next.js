@@ -72,6 +72,15 @@ export default async function sitemap(props) {
 }
 ```
 
+### Sitemap file location
+
+According to the [Sitemaps protocol](https://www.sitemaps.org/protocol.html#location), a sitemap is limited to URLs in the directory containing the sitemap file and its subdirectories, using the same protocol and host. For example, `/product/sitemap/1.xml` covers URLs under `/product/sitemap/`, so the `/product/...` URLs in the example above fall outside this scope. Exporting `generateSitemaps` from `app/sitemap.ts` serves the files at `/sitemap/[id].xml`, which similarly covers only URLs under `/sitemap/`.
+
+To include URLs from other directories, you have two options:
+
+- Serve the generated sitemaps from the root of your site using [rewrites](/docs/app/api-reference/config/next-config-js/rewrites). For example, map `/product-sitemap-:id.xml` to `/product/sitemap/:id.xml`, and publish the root-level URLs to search engines, such as through [`robots.txt`](/docs/app/api-reference/file-conventions/metadata/robots). Sitemaps served from the root can include any URL on the same host and protocol.
+- Submit the generated sitemaps through [Google Search Console](https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap#general-guidelines). Google allows sitemaps submitted this way to include URLs outside the sitemap's directory. For other search engines, check their documentation.
+
 ## Version History
 
 | Version   | Changes                                                                                                                                              |
