@@ -1,4 +1,5 @@
 import fs from 'fs-extra'
+import { readdir } from 'fs/promises'
 import os from 'os'
 import path from 'path'
 import { ChildProcess } from 'child_process'
@@ -10,11 +11,33 @@ import {
   killApp,
 } from 'next-test-utils'
 
-// The App Router runtime bundle loads the React Flight bindings for the active
-// bundler from sidecar files next to it, through relative requires. This
-// verifies that file tracing includes them and that a self-hosted standalone
-// server can render from the traced files alone. It reads build output and
-// runs the standalone server, both of which are specific to self-hosting.
+// The React Flight sidecar files in `next/dist/compiled/next-server`.
+const FLIGHT_SIDECAR =
+  /^flight-(?:turbopack|webpack)-(?:server|client)(?:-experimental)?\.runtime\.(?:dev|prod)\.js$/
+
+async function listFiles(
+  dir: string,
+  include: (file: string) => boolean
+): Promise<string[]> {
+  const result: string[] = []
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const file = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      result.push(...(await listFiles(file, include)))
+    } else if (include(file)) {
+      result.push(file)
+    }
+  }
+  return result
+}
+
+// The App Router runtime bundle loads the React Flight bindings from sidecar
+// files next to it. `app-page/module.compiled.js`, compiled by the app's
+// bundler, passes the runtime loaders for the active bundler's sidecars only.
+// This verifies that file tracing includes exactly those, and that a
+// self-hosted standalone server can render from the traced files alone. It
+// reads build output and runs the standalone server, both of which are
+// specific to self-hosting.
 describe('flight-sidecar-trace', () => {
   const { next } = nextTestSetup({
     files: __dirname,
@@ -67,21 +90,57 @@ describe('flight-sidecar-trace', () => {
     }
   })
 
-  it('traces the Flight sidecars of the active bundler', async () => {
-    const trace = await next.readJSON('.next/server/app/page.js.nft.json')
-    const sidecars = trace.files
-      .map((file: string) => path.posix.basename(file.replace(/\\/g, '/')))
-      .filter((file: string) => file.startsWith('flight-'))
+  it('traces only the stable production Flight sidecars of the active bundler', async () => {
+    const distDir = path.join(next.testDir, '.next')
+    // The app uses the stable React channel.
+    const expected = [
+      `flight-${bundler}-client.runtime.prod.js`,
+      `flight-${bundler}-server.runtime.prod.js`,
+    ]
 
-    for (const kind of ['server', 'client']) {
-      expect(sidecars).toContainEqual(
-        expect.stringMatching(
-          new RegExp(
-            `^flight-${bundler}-${kind}(-experimental)?\\.runtime\\.prod\\.js$`
-          )
-        )
-      )
+    // Every trace of the build (routes, next-server and next-minimal-server)
+    // and the standalone output, which is assembled from the traces. Entries
+    // are `<where>: <sidecar file name>`.
+    const found: string[] = []
+    for (const traceFile of await listFiles(distDir, (file) =>
+      file.endsWith('.nft.json')
+    )) {
+      const { files } = await fs.readJSON(traceFile)
+      const where = path.relative(distDir, traceFile).replace(/\\/g, '/')
+      for (const file of files as string[]) {
+        const name = path.posix.basename(file.replace(/\\/g, '/'))
+        if (FLIGHT_SIDECAR.test(name)) {
+          found.push(`${where}: ${name}`)
+        }
+      }
     }
+    for (const file of await listFiles(
+      path.join(standaloneDir, 'app'),
+      (file) => FLIGHT_SIDECAR.test(path.basename(file))
+    )) {
+      found.push(`standalone: ${path.basename(file)}`)
+    }
+
+    const name = (entry: string) => entry.slice(entry.lastIndexOf(' ') + 1)
+    expect(found.filter((entry) => !expected.includes(name(entry)))).toEqual([])
+    expect(
+      [
+        ...new Set(
+          found.filter((entry) => entry.startsWith('standalone: ')).map(name)
+        ),
+      ].sort()
+    ).toEqual(expected)
+    expect(
+      [
+        ...new Set(
+          found
+            .filter((entry) =>
+              entry.startsWith('server/app/page.js.nft.json: ')
+            )
+            .map(name)
+        ),
+      ].sort()
+    ).toEqual(expected)
   })
 
   it('renders server and client components from the standalone output', async () => {
