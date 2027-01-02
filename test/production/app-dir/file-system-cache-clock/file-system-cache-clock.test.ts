@@ -100,10 +100,7 @@ describe('file-system-cache-clock', () => {
         kind: RouteKind.APP_PAGE,
         sourceRoute: '/static/[slug]/page',
       })
-      return fs.readFile(
-        join(next.testDir, '.next/server', `${key}.html`),
-        'utf8'
-      )
+      return next.readFile(await next.getRuntimeCacheFilePath(key, '.html'))
     }
 
     async function revalidate() {

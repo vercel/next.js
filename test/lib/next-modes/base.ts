@@ -26,8 +26,10 @@ import type { Span } from 'next/dist/trace'
 import { normalizePagePath } from 'next/dist/shared/lib/page-path/normalize-page-path'
 import {
   getRouteCacheKey,
+  ROUTE_CACHE_DIRECTORY,
   type ResponseCacheOwner,
 } from 'next/dist/server/lib/route-cache-key'
+import { isRouteCacheBuildDirectory } from 'next/dist/server/lib/route-cache-build-directory'
 import webdriver from '../next-webdriver'
 import {
   renderViaHTTP,
@@ -1095,19 +1097,44 @@ export class NextInstance {
     }: {
       router?: 'app' | 'pages'
       distDir?: string
-      /** Supply the source for an entry generated only at runtime. */
+      /** Supply the source for an artifact of an adapter build. */
       route?: ResponseCacheOwner
     } = {}
   ): string {
     pathname = `/${pathname.replace(/^\/+/, '')}`
-    // Build artifacts retain their historical layout. A caller supplies an
-    // owner only when it is intentionally addressing a scoped runtime entry.
+    // Build artifacts retain their historical layout, unless the build uses an
+    // adapter. See getRuntimeCacheFilePath() for entries written at runtime.
     const cacheKey = route ? getRouteCacheKey(pathname, route) : undefined
     const filename = normalizePagePath(pathname)
     return path.join(
       distDir,
       'server',
       `${cacheKey ?? `/${router}${filename}`}${extension}`
+    )
+  }
+
+  /**
+   * Locates an entry the running server wrote to its file system cache. Each
+   * build has its own directory for them.
+   */
+  public async getRuntimeCacheFilePath(
+    key: string,
+    extension: string
+  ): Promise<string> {
+    const root = `/${ROUTE_CACHE_DIRECTORY}/`
+    const routeCacheDir = path.join(this.distDir, 'server', root)
+    const buildDirectories = (
+      await fs.readdir(path.join(this.testDir, routeCacheDir))
+    ).filter(isRouteCacheBuildDirectory)
+    if (buildDirectories.length !== 1) {
+      throw new Error(
+        `Expected the cache of one build in ${routeCacheDir}, found ${buildDirectories.length}`
+      )
+    }
+    return path.join(
+      routeCacheDir,
+      buildDirectories[0],
+      `${key.slice(root.length)}${extension}`
     )
   }
 

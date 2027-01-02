@@ -201,12 +201,11 @@ describe('router-server-fast-path', () => {
         'utf8'
       )
     ) as { routeCache: { key: string } }
-    const promotedHtmlPath = path.join(
-      next.testDir,
-      '.next',
-      'server',
-      `${buildMeta.routeCache.key}.html`
-    )
+    const getPromotedHtmlPath = async () =>
+      path.join(
+        next.testDir,
+        await next.getRuntimeCacheFilePath(buildMeta.routeCache.key, '.html')
+      )
 
     type ObservedRscResponse = {
       status: number
@@ -355,7 +354,7 @@ describe('router-server-fast-path', () => {
     // Neither flow should hit FileSystemCache or promote the build seed.
     await verifyPrefetchedLinkNavigation('build-v1', { expectFastPath: true })
     await verifyDirectLinkNavigation('build-v1', { expectFastPath: true })
-    await expect(fs.access(promotedHtmlPath)).rejects.toThrow()
+    await expect(getPromotedHtmlPath().then(fs.access)).rejects.toThrow()
 
     // Non-router HTTP protocol edge cases (missing/bad _rsc 307 redirect,
     // non-'1' RSC header HTML fallback, HEAD)
@@ -409,6 +408,7 @@ describe('router-server-fast-path', () => {
     const promoteRes = await rawGet(next.url, '/static-page?promote=1')
     expect(promoteRes.status).toBe(200)
 
+    const promotedHtmlPath = await getPromotedHtmlPath()
     const promotedHtml = await fs.readFile(promotedHtmlPath, 'utf8')
     expect(extractToken(promotedHtml)).toBe('build-v1')
 

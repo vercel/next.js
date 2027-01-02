@@ -16,6 +16,8 @@ import type { RouteMatch } from '../route-matches/route-match'
 import { RouteKind } from '../route-kind'
 import { denormalizePagePath } from '../../shared/lib/page-path/denormalize-page-path'
 import { getResponseCacheOwner, isRouteCacheOwner } from './route-cache-key'
+import { getRouteCacheBuildDirectory } from './route-cache-build-directory'
+import { nodeFs } from './node-fs-methods'
 import { formatHostname } from './format-hostname'
 import { createProductionRouteMatcher } from './router-utils/production-route-matcher'
 import loadConfig, { type ConfiguredExperimentalFeature } from '../config'
@@ -41,6 +43,7 @@ import { DecodeError } from '../../shared/lib/utils'
 import { InvalidGoProxyRequestError } from './native-proxy-matcher'
 import { deobfuscateText } from '../../shared/lib/magic-identifier'
 import { findPagesDir } from '../../lib/find-pages-dir'
+import { removeStaleRouteCaches } from './remove-stale-route-caches'
 import { setupFsCheck } from './router-utils/filesystem'
 import { proxyRequest } from './router-utils/proxy-request'
 import { isAbortError, streamToNodeResponse } from '../pipe-readable'
@@ -1186,6 +1189,14 @@ export async function initialize(opts: {
       development?.service
     ),
     isWrappedByNextServer: true,
+  }
+
+  if (!opts.dev && !opts.minimalMode) {
+    const serverDistDir = path.join(opts.dir, config.distDir, 'server')
+    const buildDirectory = getRouteCacheBuildDirectory(serverDistDir, nodeFs)
+    if (buildDirectory && config.experimental.isrFlushToDisk) {
+      void removeStaleRouteCaches(serverDistDir, buildDirectory)
+    }
   }
 
   // Only bypass resolveRoutes when no routing rule can affect the result.

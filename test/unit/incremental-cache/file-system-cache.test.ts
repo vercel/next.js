@@ -200,6 +200,132 @@ describe('FileSystemCache (isrMemory 0)', () => {
   })
 })
 
+describe('FileSystemCache runtime entries of different builds', () => {
+  let root: string
+
+  beforeEach(async () => {
+    root = await fs.mkdtemp(join(tmpdir(), 'next-route-build-'))
+  })
+
+  afterEach(async () => {
+    await fs.rm(root, { recursive: true, force: true })
+  })
+
+  const owner = { kind: RouteKind.PAGES, sourceRoute: '/posts/[slug]' }
+  const key = getRouteCacheKey('/posts/first', owner)
+  const getContext = {
+    kind: IncrementalCacheKind.PAGES,
+    isFallback: false,
+  } as const
+
+  // The directory of a build is fixed for a running server, so each server
+  // gets its own copy of the output.
+  async function deploy(
+    name: string,
+    build: { id: string; time: number },
+    previous?: string
+  ) {
+    const distDir = join(root, name)
+    if (previous) {
+      await fs.cp(join(root, previous), distDir, { recursive: true })
+    }
+    await fs.mkdir(join(distDir, 'server'), { recursive: true })
+    await fs.writeFile(join(distDir, 'BUILD_ID'), build.id)
+    await fs.utimes(join(distDir, 'BUILD_ID'), build.time, build.time)
+    return distDir
+  }
+
+  const build1 = { id: 'build-1', time: 1000 }
+  const build2 = { id: 'build-2', time: 2000 }
+
+  function createCache(distDir: string) {
+    return new FileSystemCache({
+      _requestHeaders: {},
+      flushToDisk: true,
+      fs: nodeFs,
+      serverDistDir: join(distDir, 'server'),
+      revalidatedTags: [],
+      maxMemoryCacheSize: 0,
+    })
+  }
+
+  const write = (distDir: string, html: string) =>
+    createCache(distDir).set(
+      key,
+      {
+        kind: CachedRouteKind.PAGES,
+        html,
+        pageData: {},
+        headers: undefined,
+        status: undefined,
+      },
+      { isFallback: false }
+    )
+
+  const read = async (distDir: string) => {
+    const entry = await createCache(distDir).get(key, getContext)
+    return entry?.value?.kind === CachedRouteKind.PAGES
+      ? entry.value.html
+      : null
+  }
+
+  async function writeFiles(distDir: string, meta: object) {
+    const base = join(distDir, 'server', key)
+    await fs.mkdir(join(base, '..'), { recursive: true })
+    await fs.writeFile(`${base}.html`, 'file at the response key')
+    await fs.writeFile(`${base}.json`, '{}')
+    await fs.writeFile(
+      `${base}.meta`,
+      JSON.stringify({ routeCache: { key, owner, isFallback: false }, ...meta })
+    )
+  }
+
+  it('reads the entries of its own build only', async () => {
+    const first = await deploy('first', build1)
+    await write(first, 'first')
+    expect(await read(await deploy('restarted', build1, 'first'))).toBe('first')
+
+    const second = await deploy('second', build2, 'first')
+    expect(await read(second)).toBeNull()
+    await write(second, 'second')
+    expect(await read(second)).toBe('second')
+
+    const rolledBack = await deploy('rolled-back', build1, 'second')
+    expect(await read(rolledBack)).toBe('first')
+  })
+
+  it.each([
+    ['the same build ID', { ...build1, time: build2.time }],
+    ['the same build time', { ...build1, id: build2.id }],
+  ])('separates builds with %s', async (_name, otherBuild) => {
+    await write(await deploy('first', build1), 'first')
+    expect(await read(await deploy('second', otherBuild, 'first'))).toBeNull()
+  })
+
+  it('keeps a running server on its own entries after the output was replaced', async () => {
+    const distDir = await deploy('first', build1)
+    await write(distDir, 'first')
+    await deploy('first', build2)
+    await write(distDir, 'written by the old server')
+    expect(await read(distDir)).toBe('written by the old server')
+    expect(await read(await deploy('second', build2, 'first'))).toBeNull()
+  })
+
+  it('reads a build seed stored at the response key', async () => {
+    const distDir = await deploy('adapter', build1)
+    await writeFiles(distDir, {})
+    expect(await read(distDir)).toBe('file at the response key')
+    await write(distDir, 'runtime')
+    expect(await read(distDir)).toBe('runtime')
+  })
+
+  it('ignores runtime entries stored at the response key', async () => {
+    const distDir = await deploy('upgraded', build2)
+    await writeFiles(distDir, { routeCacheLastModified: 1 })
+    expect(await read(distDir)).toBeNull()
+  })
+})
+
 describe('FileSystemCache route-scoped build seeds', () => {
   let serverDistDir: string
 

@@ -1,4 +1,8 @@
 import { getRouteCacheKey, ROUTE_CACHE_DIRECTORY } from '../route-cache-key'
+import {
+  getRouteCacheBuildDirectory,
+  getRuntimeRouteCacheKey,
+} from '../route-cache-build-directory'
 import type { RouteMetadata } from '../../../export/routes/types'
 import type { CacheHandler, CacheHandlerContext, CacheHandlerValue } from '.'
 import type { CacheFs } from '../../../shared/lib/utils'
@@ -75,6 +79,13 @@ export default class FileSystemCache implements CacheHandler {
   }
 
   public resetRequestCache(): void {}
+
+  private getRuntimeKey(key: string) {
+    return getRuntimeRouteCacheKey(
+      key,
+      getRouteCacheBuildDirectory(this.serverDistDir, this.fs)
+    )
+  }
 
   private getSeedReadState(key: string) {
     return FileSystemCache.seedReads.get(`${this.serverDistDir}:${key}`)
@@ -172,28 +183,34 @@ export default class FileSystemCache implements CacheHandler {
       key.startsWith(`/${ROUTE_CACHE_DIRECTORY}/`) &&
       process.env.NEXT_RUNTIME !== 'edge'
     ) {
+      const runtimeKey = this.getRuntimeKey(key)
+      readKey = runtimeKey
       const primaryPath = this.getFilePath(
-        kind === IncrementalCacheKind.APP_ROUTE ? `${key}.body` : `${key}.html`,
+        kind === IncrementalCacheKind.APP_ROUTE
+          ? `${runtimeKey}.body`
+          : `${runtimeKey}.html`,
         kind
       )
-      if (!this.fs.existsSync(primaryPath)) {
-        const marker = key.indexOf('/$/')
-        if (marker !== -1) {
-          const legacyKey = key.slice(marker + 2)
-          const legacyMetaPath = this.getFilePath(
-            `${legacyKey}${NEXT_META_SUFFIX}`,
-            kind
-          )
+      const namespaceEnd = key.indexOf('/$/')
+      if (!this.fs.existsSync(primaryPath) && namespaceEnd !== -1) {
+        // The build writes its seeds to their public filename, or to the
+        // response key when it uses an adapter. Servers without a directory
+        // per build also promoted seeds to the response key, with a timestamp.
+        for (const seedKey of [key.slice(namespaceEnd + 2), key]) {
+          if (seedKey === runtimeKey) continue
           try {
             const meta = JSON.parse(
-              this.fs.readFileSync(legacyMetaPath, 'utf8')
+              this.fs.readFileSync(
+                this.getFilePath(`${seedKey}${NEXT_META_SUFFIX}`, kind),
+                'utf8'
+              )
             ) as RouteMetadata
-            const namespaceEnd = key.indexOf('/$/')
             const ownerKey = meta.routeCache
               ? getRouteCacheKey('/', meta.routeCache.owner)
               : undefined
             if (
               meta.routeCache?.key === key &&
+              meta.routeCacheLastModified === undefined &&
               (meta.routeCache.isFallback === Boolean(ctx.isFallback) ||
                 // PPR also reads fallback shells through ordinary response and
                 // navigation resume-data lookups, which set isFallback: false.
@@ -203,8 +220,9 @@ export default class FileSystemCache implements CacheHandler {
               ownerKey?.slice(0, ownerKey.indexOf('/$/')) ===
                 key.slice(0, namespaceEnd)
             ) {
-              readKey = legacyKey
+              readKey = seedKey
               seedRead = this.beginSeedRead(key)
+              break
             }
           } catch {}
         }
@@ -458,7 +476,7 @@ export default class FileSystemCache implements CacheHandler {
       try {
         if (state.version === version) {
           await this.promoteSeed(
-            key,
+            this.getRuntimeKey(key),
             readKey,
             data,
             ctx as GetIncrementalResponseCacheHandlerContext,
@@ -642,6 +660,7 @@ export default class FileSystemCache implements CacheHandler {
     if (!this.flushToDisk || !data) return
 
     await seedState?.promotion
+    const runtimeKey = this.getRuntimeKey(key)
 
     // Create a new writer that will prepare to write all the files to disk
     // after their containing directory is created.
@@ -649,7 +668,7 @@ export default class FileSystemCache implements CacheHandler {
 
     if (data.kind === CachedRouteKind.APP_ROUTE) {
       const filePath = this.getFilePath(
-        `${key}.body`,
+        `${runtimeKey}.body`,
         IncrementalCacheKind.APP_ROUTE
       )
 
@@ -675,7 +694,7 @@ export default class FileSystemCache implements CacheHandler {
     ) {
       const isAppPath = data.kind === CachedRouteKind.APP_PAGE
       const htmlPath = this.getFilePath(
-        `${key}.html`,
+        `${runtimeKey}.html`,
         isAppPath ? IncrementalCacheKind.APP_PAGE : IncrementalCacheKind.PAGES
       )
 
@@ -691,7 +710,7 @@ export default class FileSystemCache implements CacheHandler {
       ) {
         writer.append(
           this.getFilePath(
-            `${key}${isAppPath ? RSC_SUFFIX : NEXT_DATA_SUFFIX}`,
+            `${runtimeKey}${isAppPath ? RSC_SUFFIX : NEXT_DATA_SUFFIX}`,
             isAppPath
               ? IncrementalCacheKind.APP_PAGE
               : IncrementalCacheKind.PAGES
