@@ -312,7 +312,7 @@ export default eslintConfig
 
 If you would like to use ESLint with [lint-staged](https://github.com/okonet/lint-staged) to run the linter on staged git files, add the following to the `.lintstagedrc.js` file in the root of your project:
 
-```js filename=".lintstagedrc.js"
+```js filename=".lintstagedrc.cjs"
 const path = require('path')
 
 const buildEslintCommand = (filenames) =>
