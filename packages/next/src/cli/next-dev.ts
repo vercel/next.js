@@ -568,12 +568,6 @@ const nextDev = async (
           ...(humanUpgrade ? getPromptOutputEnv() : undefined),
           ...(isTurbopack ? { TURBOPACK: process.env.TURBOPACK } : undefined),
           __NEXT_DEV_SERVER: '1',
-          // A short-lived check often exits before the first idle snapshot.
-          // Ask only its worker to persist on shutdown. The CLI still bounds
-          // how long it will wait for that worker.
-          ...(startedByCheck && isTurbopack
-            ? { __NEXT_DEV_WAIT_FOR_TURBOPACK_SHUTDOWN: '1' }
-            : undefined),
           NEXT_PRIVATE_START_TIME: process.env.NEXT_PRIVATE_START_TIME,
           NEXT_PRIVATE_WORKER: '1',
           NEXT_PRIVATE_UPGRADE_PROMPT:
