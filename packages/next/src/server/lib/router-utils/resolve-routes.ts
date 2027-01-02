@@ -9,18 +9,13 @@ import type { UnwrapPromise } from '../../../lib/coalesced-function'
 import type { NextUrlWithParsedQuery } from '../../request-meta'
 
 import path from 'node:path'
-import setupDebug from 'next/dist/compiled/debug'
 import { getCloneableBody } from '../../body-streams'
-import { filterReqHeaders, ipcForbiddenHeaders } from '../server-ipc/utils'
 import { stringifyQuery } from '../../server-route-utils'
 import { getRequestOrigin } from './request-origin'
-import { toNodeOutgoingHttpHeaders } from '../../web/utils'
+import { getProxyOutcome } from './proxy-outcome'
 import { runProxy } from './run-proxy'
 import { getHostname } from '../../../shared/lib/get-hostname'
-import {
-  getRedirectStatus,
-  allowedStatusCodes,
-} from '../../../lib/redirect-status'
+import { getRedirectStatus } from '../../../lib/redirect-status'
 import { normalizeRepeatedSlashes } from '../../../shared/lib/utils'
 import { getRelativeURL } from '../../../shared/lib/router/utils/relativize-url'
 import { addPathPrefix } from '../../../shared/lib/router/utils/add-path-prefix'
@@ -45,8 +40,6 @@ import {
   NEXT_REWRITTEN_QUERY_HEADER,
   RSC_HEADER,
 } from '../../../client/components/app-router-headers'
-
-const debug = setupDebug('next:router-server:resolve-routes')
 
 export function getResolveRoutes(
   fsChecker: UnwrapPromise<
@@ -621,81 +614,11 @@ export function getResolveRoutes(
               return { parsedUrl, resHeaders, finished: true }
             }
 
-            const middlewareHeaders = toNodeOutgoingHttpHeaders(
-              middlewareRes.headers
-            ) as Record<string, string | string[] | undefined>
-
-            debug('middleware res', middlewareRes.status, middlewareHeaders)
-
-            if (middlewareHeaders['x-middleware-override-headers']) {
-              const overriddenHeaders: Set<string> = new Set()
-              let overrideHeaders: string | string[] =
-                middlewareHeaders['x-middleware-override-headers']
-
-              if (typeof overrideHeaders === 'string') {
-                overrideHeaders = overrideHeaders.split(',')
-              }
-
-              for (const key of overrideHeaders) {
-                overriddenHeaders.add(key.trim())
-              }
-              delete middlewareHeaders['x-middleware-override-headers']
-
-              // Delete headers.
-              for (const key of Object.keys(req.headers)) {
-                if (!overriddenHeaders.has(key)) {
-                  delete req.headers[key]
-                }
-              }
-
-              // Update or add headers.
-              for (const key of overriddenHeaders.keys()) {
-                const valueKey = 'x-middleware-request-' + key
-                const newValue = middlewareHeaders[valueKey]
-                const oldValue = req.headers[key]
-
-                if (oldValue !== newValue) {
-                  req.headers[key] = newValue === null ? undefined : newValue
-                }
-                delete middlewareHeaders[valueKey]
-              }
-            }
-
-            if (
-              !middlewareHeaders['x-middleware-rewrite'] &&
-              !middlewareHeaders['x-middleware-next'] &&
-              !middlewareHeaders['location']
-            ) {
-              middlewareHeaders['x-middleware-refresh'] = '1'
-            }
-            delete middlewareHeaders['x-middleware-next']
-
-            for (const [key, value] of Object.entries({
-              ...filterReqHeaders(middlewareHeaders, ipcForbiddenHeaders),
-            })) {
-              if (
-                [
-                  'content-length',
-                  'x-middleware-rewrite',
-                  'x-middleware-redirect',
-                  'x-middleware-refresh',
-                ].includes(key)
-              ) {
-                continue
-              }
-
-              // for set-cookie, the header shouldn't be added to the response
-              // as it's only needed for the request to the middleware function.
-              if (key === 'x-middleware-set-cookie') {
-                req.headers[key] = value
-                continue
-              }
-
-              if (value) {
-                resHeaders[key] = value
-                req.headers[key] = value
-              }
-            }
+            const { remove, request, response, rewrite, action } =
+              getProxyOutcome(middlewareRes, req.headers)
+            for (const key of remove) delete req.headers[key]
+            Object.assign(req.headers, request)
+            Object.assign(resHeaders, response)
 
             // Proxy request-header overrides may restore the original length
             // after the body was truncated. Forward the exact replay length so
@@ -709,13 +632,12 @@ export function getResolveRoutes(
               delete req.headers['transfer-encoding']
             }
 
-            if (middlewareHeaders['x-middleware-rewrite']) {
-              const value = middlewareHeaders['x-middleware-rewrite'] as string
-              const destination = getRelativeURL(value, initUrl)
+            if (rewrite) {
+              const destination = getRelativeURL(rewrite.destination, initUrl)
               resHeaders['x-middleware-rewrite'] = destination
 
               parsedUrl = parseUrl(destination)
-              localePathWasInferred = middlewareRes.rewriteLocaleWasInferred
+              localePathWasInferred = rewrite.localeWasInferred
 
               if (parsedUrl.protocol) {
                 return {
@@ -737,48 +659,24 @@ export function getResolveRoutes(
               }
             }
 
-            if (middlewareHeaders['location']) {
-              const value = middlewareHeaders['location'] as string
-
-              // Only process Location header as a redirect if it has a proper redirect status
-              // This prevents a Location header with non-redirect status from being treated as a redirect
-              const isRedirectStatus = allowedStatusCodes.has(
-                middlewareRes.status
-              )
-
-              if (isRedirectStatus) {
-                // Process as redirect: update parsedUrl and convert to relative URL
-                const rel = getRelativeURL(value, initUrl)
-                resHeaders['location'] = rel
-                parsedUrl = parseUrl(rel)
-
-                return {
-                  parsedUrl,
-                  resHeaders,
-                  finished: true,
-                  statusCode: middlewareRes.status,
-                }
-              } else {
-                // Not a redirect: just pass through the Location header
-                resHeaders['location'] = value
-
-                return {
-                  parsedUrl,
-                  resHeaders,
-                  finished: true,
-                  bodyStream: middlewareRes.bodyStream,
-                  statusCode: middlewareRes.status,
-                }
+            if (action.type === 'redirect') {
+              const location = getRelativeURL(action.location, initUrl)
+              resHeaders.location = location
+              return {
+                parsedUrl: parseUrl(location),
+                resHeaders,
+                finished: true,
+                statusCode: action.statusCode,
               }
             }
 
-            if (middlewareHeaders['x-middleware-refresh']) {
+            if (action.type === 'response') {
               return {
                 parsedUrl,
                 resHeaders,
                 finished: true,
-                bodyStream: middlewareRes.bodyStream,
-                statusCode: middlewareRes.status,
+                bodyStream: action.bodyStream,
+                statusCode: action.statusCode,
               }
             }
           }

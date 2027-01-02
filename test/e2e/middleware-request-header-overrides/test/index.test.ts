@@ -14,6 +14,23 @@ describe('Middleware Request Headers Overrides', () => {
     },
   })
 
+  it('applies a response header after removing the same request header', async () => {
+    const res = await fetchViaHTTP(
+      next.url,
+      '/ssr-page',
+      {
+        'remove-headers': 'x-from-client',
+        'replace-on-response': '1',
+      },
+      { headers: { 'x-from-client': 'original' } }
+    )
+    expect(res.headers.get('x-from-client')).toBe('from-response')
+    const $ = cheerio.load(await res.text())
+    expect(JSON.parse($('#headers').text())['x-from-client']).toBe(
+      'from-response'
+    )
+  })
+
   describe.each([
     {
       title: 'Serverless Functions',
