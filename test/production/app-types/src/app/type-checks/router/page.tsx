@@ -25,6 +25,18 @@ export default function Page() {
     router.push(`/blog/${'a/b'}`)
     router.push('/invalid' as Route)
     router.back()
+
+    // The router methods don't use `this`, so they can be destructured.
+    type ThisIsVoid<T> = unknown extends ThisParameterType<T> ? false : true
+    const thisIsVoid: [
+      ThisIsVoid<typeof router.push>,
+      ThisIsVoid<typeof router.replace>,
+      ThisIsVoid<typeof router.prefetch>,
+      ThisIsVoid<typeof router.back>,
+      ThisIsVoid<typeof router.forward>,
+      ThisIsVoid<typeof router.refresh>,
+    ] = [true, true, true, true, true, true]
+    void thisIsVoid
   }
 
   return <div onClick={test} />
