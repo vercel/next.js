@@ -23,6 +23,13 @@ import {
   describeInstant,
   type Instant,
 } from './next-check-instant'
+import {
+  describePageRequests,
+  printableRequests,
+  readRequests,
+  requestIdHeaders,
+  type PageRequests,
+} from './next-check-requests'
 import { checkLint, describeLint, type Lint } from './next-check-lint'
 import {
   cookieHeader,
@@ -75,6 +82,7 @@ export const CHECKS = {
   browser: 'browser',
   layout: 'layout',
   instant: 'instant',
+  requests: 'requests',
   lint: 'lint',
 } as const
 
@@ -181,6 +189,8 @@ type RouteResult = {
   emptyShell?: true
   /** What a navigation to the page shows right away, with Cache Components. */
   instant?: Instant
+  /** What the page fetched on the server. Absent when that is not recorded. */
+  requests?: PageRequests
 }
 
 export type CheckResult = {
@@ -208,6 +218,8 @@ export type CheckResult = {
   browserFindings?: number
   /** How long the browser pass took, in milliseconds, when it ran. */
   browserMs?: number
+  /** Whether the dev server records requests, when that check ran (`experimental.requestInsights`). */
+  requestsRecorded?: boolean
   /** What the project's own linter found. */
   lint?: Lint
   /**
@@ -503,8 +515,10 @@ async function checkPages(
 }
 
 const runs = (only: CheckName | undefined, check: CheckName) =>
-  // `instant` describes a page more than it judges it.
-  only === undefined ? check !== 'instant' : only === check
+  // These describe a page more than they judge it.
+  only === undefined
+    ? check !== 'instant' && check !== 'requests'
+    : only === check
 
 // A path as it can be pasted into a shell: `?`, `[` and `&` are quoted.
 function shellArg(value: string): string {
@@ -634,7 +648,10 @@ async function checkRoutes(
       headers: {
         ...ROUTE_REQUEST_HEADERS,
         ...cookieHeader(given, url.pathname),
-        ...(requestId && { [NEXT_REQUEST_ID_HEADER]: requestId }),
+        ...(requestId &&
+          (only === 'requests'
+            ? requestIdHeaders(requestId)
+            : { [NEXT_REQUEST_ID_HEADER]: requestId })),
       },
       redirect: 'manual',
       signal: AbortSignal.timeout(ROUTE_TIMEOUT_MS),
@@ -1350,6 +1367,34 @@ async function checkRoutes(
     }
   }
 
+  let requestsRecorded = false
+  if (runs(only, 'requests')) {
+    const recorded = await readRequests(devServerUrl)
+    requestsRecorded = recorded !== undefined
+    // A second request for the pages that fetched something says what of it is
+    // made again. Not for one that failed: it would report its errors twice.
+    const second = new Map<RouteResult, string>()
+    await inPool(requests, async ({ result, requestId }) => {
+      if (
+        !documents.has(result) ||
+        result.errors.length > 0 ||
+        !recorded?.get(requestId)?.fetches.length
+      )
+        return
+      const id = randomBytes(4).toString('hex')
+      const response = await request(result.path ?? result.route, id)
+      if (response?.status === result.status) second.set(result, id)
+    })
+    const again = second.size > 0 ? await readRequests(devServerUrl) : undefined
+    for (const { result, requestId } of requests) {
+      const first = recorded?.get(requestId)
+      if (!first || !documents.has(result)) continue
+      result.requests = describePageRequests(
+        first,
+        again?.get(second.get(result) ?? '')
+      )
+    }
+  }
   for (const { result, started } of requests) {
     const route =
       result.servedBy ??
@@ -1451,6 +1496,7 @@ async function checkRoutes(
     configErrors,
     notChecked,
     otherErrors,
+    ...(runs(only, 'requests') && { requestsRecorded }),
     browser:
       browser === null
         ? 'skipped'
@@ -2614,6 +2660,11 @@ function formatResult(
       }
       if (status !== 'INFO') found('instant', r)
     }
+    if (r.requests) {
+      const { summary, lines } = printableRequests(r.requests)
+      row('INFO', 'requests', summary)
+      for (const line of lines) print(line, 4)
+    }
     // What a visitor with cookies gets was not loaded.
     if (r.readsCookies && !withCookies) signedOut.push(r.path ?? r.route)
 
@@ -2725,6 +2776,12 @@ function formatResult(
           ? `it did not start (${result.browserError})`
           : 'none was found'
       }. Install Chrome or set CHROME_PATH.`
+    )
+  }
+
+  if (only === 'requests' && !result.requestsRecorded) {
+    print(
+      '\nRequests are not recorded. Set experimental.requestInsights in next.config to check them.'
     )
   }
 

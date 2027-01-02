@@ -20,6 +20,7 @@ export type RequestInsight = {
   status: 'ok'
   spans: Array<{
     name?: string
+    category?: string
     traceId?: string
     spanId?: string
     parentSpanId?: string
