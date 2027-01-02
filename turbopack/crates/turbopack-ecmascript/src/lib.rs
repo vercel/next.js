@@ -1075,7 +1075,13 @@ impl ResolveOrigin for EcmascriptModuleAsset {
 }
 
 /// The transformed contents of an Ecmascript module.
-#[turbo_tasks::value(shared)]
+///
+/// Only a hash is persisted. Chunks are built from module factories that are persisted on their
+/// own (`minified_module_factory` when chunk items are minified,
+/// `module_factory_with_code_generation_issue` otherwise), and the other readers persist what they
+/// derive from it (the chunk item's size and strictness). So after a cache restore the content is
+/// only regenerated when one of those readers re-runs, e.g. because the module changed.
+#[turbo_tasks::value(shared, serialization = "hash")]
 pub struct EcmascriptModuleContent {
     pub inner_code: Rope,
     pub source_maps: SourceMaps<StructuredSourceMap>,
