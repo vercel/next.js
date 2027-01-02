@@ -41,7 +41,6 @@ use crate::{
     },
 };
 
-type TinyVec<T, const MAX: usize> = auto_hash_map::TinyVec<T, 0, MAX>;
 type AutoSet<K, const I: usize> = auto_hash_map::AutoSet<K, BuildHasherDefault<FxHasher>, I>;
 
 /// Auto-map storage for key-value pairs.
@@ -58,7 +57,7 @@ type AutoMap<K, V, const I: usize> = auto_hash_map::AutoMap<K, V, BuildHasherDef
 /// - `TaskFlags` bitfield for boolean flags
 /// - Accessor methods and traits
 ///
-/// Fields are stored lazily in `TinyVec<LazyField>` by default for memory efficiency.
+/// Fields are stored lazily in a `LazyStore` by default for memory efficiency.
 /// Fields with `inline` are stored directly on TaskStorage (for hot-path access).
 ///
 /// Note: This struct is consumed by the macro and does not appear in the output.
@@ -702,145 +701,6 @@ impl TaskStorage {
             .is_some_and(|task_type| task_type.native_fn().is_skip_cell_serialization)
     }
 
-    /// Find a lazy field by predicate (immutable).
-    ///
-    /// The `extract` closure should return `Some(&T)` for the matching variant,
-    /// or `None` for non-matching variants.
-    fn find_lazy<T>(&self, extract: impl Fn(&LazyField) -> Option<&T>) -> Option<&T> {
-        self.lazy.iter().find_map(extract)
-    }
-
-    /// Find a lazy field by predicate (mutable).
-    ///
-    /// The `extract` closure should return `Some(&mut T)` for the matching variant,
-    /// or `None` for non-matching variants.
-    fn find_lazy_mut<T>(
-        &mut self,
-        extract: impl Fn(&mut LazyField) -> Option<&mut T>,
-    ) -> Option<&mut T> {
-        self.lazy.iter_mut().find_map(extract)
-    }
-
-    /// Find and extract a lazy field, returning its index and a reference to the inner value.
-    ///
-    /// Combines index lookup and extraction into a single scan. The returned index
-    /// can be used with `lazy_at_mut` for subsequent mutation without re-scanning.
-    fn find_lazy_ref<T>(&self, extract: impl Fn(&LazyField) -> Option<&T>) -> Option<(usize, &T)> {
-        self.lazy
-            .iter()
-            .enumerate()
-            .find_map(|(idx, field)| extract(field).map(|val| (idx, val)))
-    }
-
-    /// Access a lazy field by index (mutable), extracting the inner value.
-    ///
-    /// # Panics
-    /// Panics if `idx` is out of bounds or the extractor returns `None`.
-    fn lazy_at_mut<T>(
-        &mut self,
-        idx: usize,
-        extract: impl FnOnce(&mut LazyField) -> Option<&mut T>,
-    ) -> &mut T {
-        extract(&mut self.lazy[idx]).unwrap()
-    }
-
-    /// Take a lazy field by known index, removing it from the Vec via swap_remove.
-    ///
-    /// # Panics
-    /// Panics if `idx` is out of bounds.
-    fn lazy_take_at<T>(&mut self, idx: usize, extract: impl FnOnce(LazyField) -> T) -> T {
-        extract(self.remove_lazy_at(idx))
-    }
-
-    /// Removes the lazy field at `idx` via swap_remove.
-    ///
-    /// Fields are removed from finished tasks (e.g. `dirty` once a task is clean) long after
-    /// `cleanup_after_execution` last shrank the Vec, so shrink it once it is mostly empty. Not on
-    /// every removal: a slightly smaller `realloc` keeps the block in place and releases nothing,
-    /// but costs a call each time a field comes and goes.
-    fn remove_lazy_at(&mut self, idx: usize) -> LazyField {
-        let field = self.lazy.swap_remove(idx);
-        self.lazy.shrink_amortized();
-        field
-    }
-
-    /// The index of the lazy field matched by `matches`, creating it with `create` if absent.
-    fn get_or_create_lazy_index(
-        &mut self,
-        matches: impl Fn(&LazyField) -> bool,
-        create: impl FnOnce() -> LazyField,
-    ) -> usize {
-        if let Some(idx) = self.lazy.iter().position(matches) {
-            idx
-        } else {
-            self.lazy.push_exact(create());
-            self.lazy.len() - 1
-        }
-    }
-
-    /// Get or create a lazy field, returning a mutable reference.
-    ///
-    /// Uses a single `extract` closure that serves as both the matcher (by returning Some/None)
-    /// and the value extractor. The closure is first used to find the field position,
-    /// then to extract the mutable reference.
-    ///
-    /// # Example
-    /// ```ignore
-    /// let deps = storage.get_or_create_lazy(
-    ///     |f| matches!(f, LazyField::OutputDependencies(_)),
-    ///     |f| match f {
-    ///         LazyField::OutputDependencies(v) => v,
-    ///         _ => unreachable!(),
-    ///     },
-    ///     || LazyField::OutputDependencies(Default::default()),
-    /// );
-    /// ```
-    fn get_or_create_lazy<T>(
-        &mut self,
-        matches: impl Fn(&LazyField) -> bool,
-        extract: impl for<'a> FnOnce(&'a mut LazyField) -> &'a mut T,
-        create: impl FnOnce() -> LazyField,
-    ) -> &mut T {
-        let idx = self.get_or_create_lazy_index(matches, create);
-        extract(&mut self.lazy[idx])
-    }
-
-    /// Take a lazy field by predicate, removing it from the Vec.
-    ///
-    /// Uses a `matches` predicate to find the field index, then `extract` to
-    /// unwrap the value from the removed field.
-    ///
-    /// Returns `None` if no matching field exists.
-    fn take_lazy<T>(
-        &mut self,
-        matches: impl Fn(&LazyField) -> bool,
-        extract: impl FnOnce(LazyField) -> T,
-    ) -> Option<T> {
-        let idx = self.lazy.iter().position(matches)?;
-        Some(extract(self.remove_lazy_at(idx)))
-    }
-
-    /// Set a lazy field value, replacing any existing value.
-    ///
-    /// Uses a `matches` predicate to find an existing field. If found, replaces it
-    /// in place and extracts the old value. Otherwise pushes the new value.
-    ///
-    /// Returns the old value if one existed.
-    fn set_lazy<T>(
-        &mut self,
-        matches: impl Fn(&LazyField) -> bool,
-        extract: impl FnOnce(LazyField) -> T,
-        new_value: LazyField,
-    ) -> Option<T> {
-        if let Some(idx) = self.lazy.iter().position(matches) {
-            let old = std::mem::replace(&mut self.lazy[idx], new_value);
-            Some(extract(old))
-        } else {
-            self.lazy.push_exact(new_value);
-            None
-        }
-    }
-
     /// Encode fields for the specified category
     pub fn encode(
         &self,
@@ -891,7 +751,7 @@ impl TaskStorage {
         };
         if should_track_activeness {
             let activeness = ActivenessState::new_root(root_type, task_id);
-            self.lazy.push_exact(LazyField::ActivenessState(activeness));
+            self.lazy.push(LazyField::ActivenessState(activeness));
         }
 
         // Set the task as scheduled so it can be executed
@@ -2071,5 +1931,13 @@ mod tests {
             40,
             "LazyField size changed! Update this test."
         );
+        // A `LazyStore` slot is a union of the lazy fields: as large as the largest one. A field
+        // growing past it grows every stored lazy field.
+        assert_eq!(
+            size_of::<LazySlot>(),
+            32,
+            "LazySlot size changed! Update this test."
+        );
+        assert_eq!(align_of::<LazySlot>(), 8);
     }
 }
