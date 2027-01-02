@@ -900,4 +900,84 @@ describe('pipeToNodeResponse lifecycle', () => {
     expect(bpRes.listenerCount('close')).toBe(0)
     expect(bpRes.listenerCount('finish')).toBe(0)
   })
+
+  it.each([false, true])(
+    'waits for finish on queued pipelined HTTP/1.1 streamed responses (buffered: %s)',
+    async (buffered) => {
+      const net = require('node:net') as typeof import('node:net')
+      let releaseFirst!: () => void
+      const firstBlocking = new Promise<void>((resolve) => {
+        releaseFirst = resolve
+      })
+      let firstEnded = false
+      let secondSettledBeforeFirstEnded = false
+      let secondWritableFinishedAtSettle = false
+      let secondDone!: () => void
+      const secondFinished = new Promise<void>((resolve) => {
+        secondDone = resolve
+      })
+
+      const pipelinedServer = http.createServer(async (req, res) => {
+        if (req.url === '/first') {
+          await firstBlocking
+          res.writeHead(200, { 'content-length': '5' })
+          res.end('first')
+          firstEnded = true
+          return
+        }
+        expect(res.socket).toBeNull()
+        const readable = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('streamed-second'))
+            controller.close()
+          },
+        })
+        await streamToNodeResponse(
+          readable,
+          res,
+          undefined,
+          buffered,
+          'GET',
+          false,
+          true
+        )
+        secondSettledBeforeFirstEnded = !firstEnded
+        secondWritableFinishedAtSettle = res.writableFinished
+        secondDone()
+      })
+
+      await new Promise<void>((resolve) =>
+        pipelinedServer.listen(0, '127.0.0.1', resolve)
+      )
+      const { port } =
+        pipelinedServer.address() as import('node:net').AddressInfo
+
+      try {
+        const chunks: Buffer[] = []
+        await new Promise<void>((resolve, reject) => {
+          const client = net.connect(port, '127.0.0.1', () => {
+            client.write(
+              'GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n' +
+                'GET /second HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'
+            )
+            setTimeout(releaseFirst, 50)
+          })
+          client.on('data', (c: Buffer) => chunks.push(c))
+          client.on('end', resolve)
+          client.on('error', reject)
+        })
+        await secondFinished
+        expect(secondSettledBeforeFirstEnded).toBe(false)
+        expect(secondWritableFinishedAtSettle).toBe(true)
+        const wire = Buffer.concat(chunks).toString('utf8')
+        expect(wire).toContain('first')
+        expect(wire).toContain('streamed-second')
+      } finally {
+        pipelinedServer.closeAllConnections()
+        await new Promise<void>((resolve) =>
+          pipelinedServer.close(() => resolve())
+        )
+      }
+    }
+  )
 })

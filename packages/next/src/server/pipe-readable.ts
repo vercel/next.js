@@ -16,6 +16,32 @@ export function isAbortError(e: any): e is Error & { name: 'AbortError' } {
   return e?.name === 'AbortError' || e?.name === ResponseAbortedName
 }
 
+/**
+ * Returns true when `res` is a `ServerResponse` whose socket is `null` and is
+ * not queued behind an earlier pipelined response on `res.req.socket` (for
+ * example after `res.detachSocket(socket)` during a WebSocket upgrade or on an
+ * unassigned `ServerResponse`). A pipelined HTTP/1.1 response keeps
+ * `res.socket === null` while an earlier response still owns
+ * `res.req.socket._httpMessage` and will emit `finish` once flushed.
+ */
+export function isDetachedSocketResponse(res: ServerResponse): boolean {
+  if (res.socket !== null) {
+    return false
+  }
+  try {
+    const reqSocket = res.req?.socket as
+      | (import('node:net').Socket & { _httpMessage?: unknown })
+      | null
+      | undefined
+    if (reqSocket && reqSocket._httpMessage != null) {
+      return false
+    }
+  } catch {
+    // Ignore throwing `req` getters on custom mocks.
+  }
+  return true
+}
+
 const HAS_CLIENT_COMPONENT_METRICS_ENABLED =
   'performance' in globalThis && process.env.NEXT_OTEL_PERFORMANCE_PREFIX
 
@@ -272,7 +298,11 @@ export function streamToNodeResponse(
           res.once('finish', onEnd)
           res.once('close', onEnd)
           res.end()
-          if (res.writableFinished || res.destroyed || res.socket === null) {
+          if (
+            res.writableFinished ||
+            res.destroyed ||
+            isDetachedSocketResponse(res)
+          ) {
             onEnd()
           }
           return
@@ -483,7 +513,7 @@ async function streamToNodeResponseFull(
   res.once('close', onDone)
   // `compression` wraps res.end(), so don't pass a callback.
   res.end(finalChunk)
-  if (res.writableFinished || res.destroyed || res.socket === null) {
+  if (res.writableFinished || res.destroyed || isDetachedSocketResponse(res)) {
     onDone()
     return
   }

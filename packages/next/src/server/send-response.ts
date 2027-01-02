@@ -4,7 +4,11 @@ import { isNodeNextResponse } from './base-http/helpers'
 
 import { NextNodeServerSpan } from './lib/trace/constants'
 import { getTracer, NOOP_TRACE_FN } from './lib/trace/tracer'
-import { isAbortError, streamToNodeResponse } from './pipe-readable'
+import {
+  isAbortError,
+  isDetachedSocketResponse,
+  streamToNodeResponse,
+} from './pipe-readable'
 import {
   NEXT_RESPONSE_BUFFERED_BODY,
   NEXT_RESPONSE_FAST_SEND,
@@ -403,7 +407,7 @@ function awaitResponseFinish(
   if (
     originalResponse.writableFinished ||
     originalResponse.destroyed ||
-    originalResponse.socket === null
+    isDetachedSocketResponse(originalResponse)
   ) {
     return FAST_HANDLED
   }
