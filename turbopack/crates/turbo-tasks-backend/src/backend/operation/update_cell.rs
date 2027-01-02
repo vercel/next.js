@@ -126,6 +126,8 @@ pub fn update_cell(
         let mut dependent_tasks: FxIndexMap<TaskId, SmallVec<[Option<CellKey>; 2]>> =
             FxIndexMap::default();
         if !skip_invalidation {
+            // Dependents whose reverse edge is still buffered need to be invalidated too.
+            ctx.backend().take_deferred_edges_into(&mut task);
             // Keyless dependents: always invalidate when the cell matches.
             for CellRef {
                 task: dependent_task,

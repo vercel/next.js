@@ -15,6 +15,7 @@ use turbo_tasks::{CellKey, TaskId};
 use crate::{
     backend::{
         TaskDataCategory,
+        deferred_edges::DeferredEdge,
         operation::{
             AggregatedDataUpdate, CollectiblesUpdateVec, ExecuteContext, TaskGuard,
             aggregation_update::{
@@ -273,10 +274,16 @@ fn cleanup_old_edges_inner(
             OutdatedEdge::CellDependency { dependent, cell } => {
                 {
                     let mut task = ctx.task(cell.task, TaskDataCategory::Data);
-                    task.remove_cell_dependents(&CellRef {
+                    // The reverse edge can still be buffered (see `deferred_edges`).
+                    if !task.remove_cell_dependents(&CellRef {
                         task: dependent,
                         cell: cell.cell,
-                    });
+                    }) {
+                        ctx.backend().remove_deferred_edge(&DeferredEdge::Cell {
+                            target: cell,
+                            reader: dependent,
+                        });
+                    }
                 }
                 {
                     let mut task = ctx.task(dependent, TaskDataCategory::Data);
@@ -309,13 +316,21 @@ fn cleanup_old_edges_inner(
                 for owner_edges in edges.chunk_by(|a, b| a.1.task == b.1.task) {
                     let mut task = ctx.task(owner_edges[0].1.task, TaskDataCategory::Data);
                     for &(dependent, cell, key) in owner_edges {
-                        task.remove_keyed_cell_dependent(&(
+                        if !task.remove_keyed_cell_dependent(&(
                             CellRef {
                                 task: dependent,
                                 cell: cell.cell,
                             },
                             key,
-                        ));
+                        )) && !key.is_provisional()
+                        {
+                            ctx.backend()
+                                .remove_deferred_edge(&DeferredEdge::KeyedCell {
+                                    target: cell,
+                                    key,
+                                    reader: dependent,
+                                });
+                        }
                     }
                 }
                 edges.sort_unstable_by_key(|&(dependent, _, _)| dependent);
@@ -340,7 +355,12 @@ fn cleanup_old_edges_inner(
                 .entered();
                 {
                     let mut task = ctx.task(output_task, TaskDataCategory::Data);
-                    task.remove_output_dependent(&dependent);
+                    if !task.remove_output_dependent(&dependent) {
+                        ctx.backend().remove_deferred_edge(&DeferredEdge::Output {
+                            target: output_task,
+                            reader: dependent,
+                        });
+                    }
                 }
                 {
                     let mut task = ctx.task(dependent, TaskDataCategory::Data);
