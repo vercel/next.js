@@ -164,6 +164,42 @@ describe('instrumentation lifecycle spans', () => {
     ])
   })
 
+  it('retries register() after it throws', async () => {
+    writeInstrumentation(`
+      let calls = 0
+      exports.register = () => {
+        calls++
+        process.env.NEXT_TEST_INSTRUMENTATION_REGISTER_CALLS = String(calls)
+        if (calls === 1) throw new Error('register failed')
+      }
+    `)
+    const globals = loadGlobals()
+    const envKey = 'NEXT_TEST_INSTRUMENTATION_REGISTER_CALLS'
+    const originalEnvValue = process.env[envKey]
+    delete process.env[envKey]
+
+    try {
+      await expect(
+        globals.ensureInstrumentationRegistered(projectDir, '.next')
+      ).rejects.toThrow(
+        'An error occurred while loading instrumentation hook: register failed'
+      )
+      expect(process.env[envKey]).toBe('1')
+
+      await globals.ensureInstrumentationRegistered(projectDir, '.next')
+      expect(process.env[envKey]).toBe('2')
+
+      await globals.ensureInstrumentationRegistered(projectDir, '.next')
+      expect(process.env[envKey]).toBe('2')
+    } finally {
+      if (originalEnvValue === undefined) {
+        delete process.env[envKey]
+      } else {
+        process.env[envKey] = originalEnvValue
+      }
+    }
+  })
+
   it('emits them right away when register() throws a non-error value', async () => {
     writeInstrumentation('exports.register = () => { throw undefined }')
     const globals = loadGlobals()
