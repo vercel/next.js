@@ -416,7 +416,7 @@ export abstract class RouteModule<
     const revalidate = meta?.revalidate
     const render404 = meta?.render404
     const relativeProjectDir =
-      meta?.relativeProjectDir || this.relativeProjectDir
+      meta?.relativeProjectDir ?? this.relativeProjectDir
     const routerServerContext =
       routerServerGlobal[RouterServerContextSymbol]?.[relativeProjectDir]
 
@@ -469,7 +469,7 @@ export abstract class RouteModule<
       const absoluteProjectDir = join(
         /* turbopackIgnore: true */
         process.cwd(),
-        getRequestMeta(req, 'relativeProjectDir') || this.relativeProjectDir
+        getRequestMeta(req, 'relativeProjectDir') ?? this.relativeProjectDir
       )
 
       const { instrumentationOnRequestError } =
@@ -802,7 +802,7 @@ export abstract class RouteModule<
           const absoluteProjectDir = join(
             /* turbopackIgnore: true */
             process.cwd(),
-            getRequestMeta(req, 'relativeProjectDir') || this.relativeProjectDir
+            getRequestMeta(req, 'relativeProjectDir') ?? this.relativeProjectDir
           )
 
           setCacheHandler(
@@ -847,7 +847,7 @@ export abstract class RouteModule<
       return ''
     } else {
       const meta = (req as NextIncomingMessage)[NEXT_REQUEST_META]
-      const rel = meta?.relativeProjectDir || this.relativeProjectDir
+      const rel = meta?.relativeProjectDir ?? this.relativeProjectDir
       const absoluteDistDir = updateDistDir ? meta?.distDir : undefined
       const cwd = process.cwd()
       const cached = this.cachedProjectPaths

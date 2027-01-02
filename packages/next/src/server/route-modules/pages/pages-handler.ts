@@ -419,7 +419,8 @@ export const getHandler = ({
                   distDir: path.join(
                     /* turbopackIgnore: true */
                     process.cwd(),
-                    routeModule.relativeProjectDir,
+                    getRequestMeta(req, 'relativeProjectDir') ??
+                      routeModule.relativeProjectDir,
                     routeModule.distDir
                   ),
                 },
