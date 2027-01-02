@@ -1,3 +1,5 @@
+import v8 from 'v8'
+import { runInNewContext } from 'vm'
 import { getBindingsSync } from 'next/dist/build/swc'
 import type {
   Binding,
@@ -6,10 +8,15 @@ import type {
 import {
   type MemorySample,
   MemoryPressureTracker,
+  getGc,
   readMemorySample,
+  startMemoryPressureMonitor,
   waitWhileUnderMemoryPressure,
+  unavailableGc,
 } from 'next/dist/lib/memory/pressure'
 
+// `getGc` takes `gc` from a new context; stub it to control what it finds.
+jest.mock('vm', () => ({ runInNewContext: jest.fn() }))
 // Memory is sampled natively (`TurboMalloc::memory_sample`, tested in Rust);
 // stub the bindings to control the samples.
 jest.mock('next/dist/build/swc', () => ({ getBindingsSync: jest.fn() }))
@@ -189,6 +196,78 @@ describe('memory pressure', () => {
       const tracker = new MemoryPressureTracker()
       expect(tracker.update(sample(4, 4, { stallFull: 10 }))).toBe('critical')
       expect(tracker.update(sample(4, 4))).toBe('none')
+    })
+  })
+
+  describe('getGc', () => {
+    it('returns a no-op while gc is unavailable and retries later', () => {
+      const run = jest.mocked(runInNewContext)
+      const setFlags = jest.spyOn(v8, 'setFlagsFromString')
+      // Another worker thread turned `--expose-gc` off in between.
+      run.mockReturnValueOnce(undefined)
+      expect(getGc()).toBe(unavailableGc)
+      expect(setFlags).toHaveBeenLastCalledWith('--no-expose-gc')
+
+      const gc = jest.fn()
+      run.mockReturnValueOnce(gc)
+      getGc()()
+      expect(gc).toHaveBeenCalledTimes(1)
+      // Once found, `gc` is reused without creating another context.
+      expect(getGc()).toBe(gc)
+      expect(run).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  describe('startMemoryPressureMonitor', () => {
+    it('reports the initial level even when there is no pressure', () => {
+      stubNativeSample({ headroom: [{ available: 12 * GiB, limit: 16 * GiB }] })
+      const onChange = jest.fn()
+      const stop = startMemoryPressureMonitor(onChange)
+      stop()
+      expect(onChange).toHaveBeenCalledWith({
+        type: 'memory-pressure',
+        level: 'none',
+      })
+    })
+
+    it('only resets the level when memory cannot be sampled', () => {
+      stubNativeSample(null)
+      const setIntervalSpy = jest.spyOn(global, 'setInterval')
+      const onChange = jest.fn()
+      const stop = startMemoryPressureMonitor(onChange)
+      stop()
+      // Workers reused from an earlier phase must not keep a stale level.
+      expect(onChange.mock.calls).toEqual([
+        [{ type: 'memory-pressure', level: 'none' }],
+      ])
+      expect(setIntervalSpy).not.toHaveBeenCalled()
+    })
+
+    it('stops repeating critical notifications once samples disappear', () => {
+      jest.useFakeTimers()
+      try {
+        stubNativeSample({
+          headroom: [{ available: 0.1 * GiB, limit: 4 * GiB }],
+        })
+        const onChange = jest.fn()
+        const stop = startMemoryPressureMonitor(onChange, {
+          intervalMs: 100,
+          criticalRepeatMs: 100,
+        })
+        expect(onChange).toHaveBeenLastCalledWith({
+          type: 'memory-pressure',
+          level: 'critical',
+        })
+        stubNativeSample(null)
+        jest.advanceTimersByTime(500)
+        stop()
+        expect(onChange.mock.calls.map(([n]) => n.level)).toEqual([
+          'critical',
+          'none',
+        ])
+      } finally {
+        jest.useRealTimers()
+      }
     })
   })
 

@@ -1,3 +1,5 @@
+import v8 from 'v8'
+import { runInNewContext } from 'vm'
 import createDebug from 'next/dist/compiled/debug'
 import { getBindingsSync } from '../../build/swc'
 
@@ -6,11 +8,28 @@ const debug = createDebug('next:memory-pressure')
 /**
  * How much memory the system has left, from least to most urgent:
  * - `none`: nothing to do.
- * - `moderate`: trade some speed for memory where it's cheap, e.g. don't
- *   start new memory-hungry work until other work has released its memory.
- * - `critical`: memory is about to run out.
+ * - `moderate`: trade some speed for memory where it's cheap, e.g. collect
+ *   garbage between batches of work, or don't start new memory-hungry work
+ *   until other work has released its memory.
+ * - `critical`: also collect garbage right away. Re-sent periodically while
+ *   the pressure lasts.
  */
 export type MemoryPressureLevel = 'none' | 'moderate' | 'critical'
+
+export interface MemoryPressureNotification {
+  type: 'memory-pressure'
+  level: MemoryPressureLevel
+}
+
+export function isMemoryPressureNotification(
+  value: unknown
+): value is MemoryPressureNotification {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as { type?: unknown }).type === 'memory-pressure'
+  )
+}
 
 /** Memory left under one limit: physical memory, or a cgroup's limit. */
 export interface MemoryHeadroom {
@@ -147,7 +166,7 @@ function headroomBound(
  * - Headroom, for each limit the build is bound by (physical memory and each
  *   cgroup level): less than min(15% of the limit, 2 GiB) available is
  *   moderate, less than min(5%, 1 GiB) is critical. The caps keep a large
- *   machine from adapting the build with many GiB still free. The fractions can be
+ *   machine from forcing GCs with many GiB still free. The fractions can be
  *   overridden with `__NEXT_PRIVATE_MEMORY_PRESSURE_MODERATE` /
  *   `_CRITICAL`; an overridden fraction isn't capped.
  * - Stalls (Linux pressure stall information): some tasks stalled on memory
@@ -240,6 +259,58 @@ export class MemoryPressureTracker {
   }
 }
 
+export interface MemoryPressureMonitorOptions {
+  /** How often to sample memory. */
+  intervalMs?: number
+  /** How often to repeat a `critical` notification while it lasts. */
+  criticalRepeatMs?: number
+}
+
+/**
+ * Sample memory periodically and call `onChange` with the initial level, when
+ * the level changes, and every `criticalRepeatMs` while it is critical. The
+ * initial level is always reported, even `none`, so that a consumer left at a
+ * level by an earlier monitor (e.g. workers reused across export phases) is
+ * reset. When memory can't be sampled (see `readMemorySample`), only that
+ * initial `none` is reported. Returns a function that stops the monitor.
+ */
+export function startMemoryPressureMonitor(
+  onChange: (notification: MemoryPressureNotification) => void,
+  {
+    intervalMs = 500,
+    criticalRepeatMs = 2000,
+  }: MemoryPressureMonitorOptions = {}
+): () => void {
+  const initialSample = readMemorySample()
+  if (!initialSample) {
+    onChange({ type: 'memory-pressure', level: 'none' })
+    return () => {}
+  }
+
+  const tracker = new MemoryPressureTracker()
+  let level: MemoryPressureLevel | undefined
+  let lastCriticalNotification = 0
+
+  const sample = (memorySample?: MemorySample) => {
+    const next = tracker.update(memorySample)
+    const now = Date.now()
+    if (
+      next !== level ||
+      (next === 'critical' &&
+        now - lastCriticalNotification >= criticalRepeatMs)
+    ) {
+      level = next
+      if (level === 'critical') lastCriticalNotification = now
+      onChange({ type: 'memory-pressure', level })
+    }
+  }
+
+  sample(initialSample)
+  const interval = setInterval(sample, intervalMs)
+  interval.unref()
+  return () => clearInterval(interval)
+}
+
 /**
  * Under memory pressure, wait until `pending` settles or the pressure goes
  * away, whichever comes first. Use it to hold off starting memory-hungry work
@@ -279,4 +350,42 @@ export async function waitWhileUnderMemoryPressure(
     }),
   ])
   clearInterval(timer)
+}
+
+let exposedGc: (() => void) | undefined
+
+/** What `getGc` returns when `gc()` can't be obtained: does nothing. */
+export const unavailableGc = (): void => {}
+
+/**
+ * Returns V8's `gc()`, or `unavailableGc` (a no-op) if it can't be obtained
+ * right now.
+ *
+ * `gc()` exists only with `--expose-gc`. Enabling the flag at runtime exposes
+ * it to contexts created afterwards, so we take it from a new context instead
+ * of making it a global that user code could see.
+ *
+ * This can only fail with `experimental.workerThreads`: V8 flags are
+ * process-wide, so another thread can turn the flag off again between our two
+ * calls, and the new context then has no `gc`. The no-op isn't cached, so
+ * the next call tries again.
+ */
+export function getGc(): () => void {
+  if (exposedGc) return exposedGc
+  const globalGc = (globalThis as { gc?: unknown }).gc
+  if (typeof globalGc === 'function') {
+    return (exposedGc = globalGc as () => void)
+  }
+  v8.setFlagsFromString('--expose-gc')
+  try {
+    const contextGc: unknown = runInNewContext(
+      'typeof gc === "function" ? gc : undefined'
+    )
+    if (typeof contextGc === 'function') {
+      return (exposedGc = contextGc as () => void)
+    }
+  } finally {
+    v8.setFlagsFromString('--no-expose-gc')
+  }
+  return unavailableGc
 }
