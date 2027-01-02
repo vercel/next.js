@@ -963,6 +963,30 @@ impl ResolveResultBuilder {
                 .copied(),
         );
     }
+
+    /// Like [`Self::merge_alternatives`], but for a result with a lower precedence than `self`: a
+    /// request that `self` already resolved, under any conditions, gets no further results from
+    /// `other`.
+    fn merge_shadowed(&mut self, other: &ResolveResult) {
+        let resolved_requests = self
+            .primary
+            .keys()
+            .filter_map(|k| k.request.clone())
+            .collect::<FxHashSet<_>>();
+        self.merge_alternatives(&ResolveResult {
+            primary: other
+                .primary
+                .iter()
+                .filter(|(k, _)| {
+                    k.request
+                        .as_ref()
+                        .is_none_or(|request| !resolved_requests.contains(request))
+                })
+                .cloned()
+                .collect(),
+            affecting_sources: other.affecting_sources.clone(),
+        });
+    }
 }
 
 #[turbo_tasks::value_impl]
@@ -1044,6 +1068,29 @@ impl ResolveResult {
         } else {
             Ok(ResolveResult::unresolvable_with_affecting_sources(affecting_sources).cell())
         }
+    }
+
+    /// Merges the results of resolving a request in each directory that contains the package, given
+    /// in lookup order. An earlier directory shadows the later ones, even if their export
+    /// conditions differ. Otherwise an outer version of a package would add targets next to the
+    /// ones of the nearest version.
+    #[turbo_tasks::function]
+    async fn package_alternatives(
+        results: Vec<Vc<ResolveResult>>,
+        affecting_sources: Vec<ResolvedVc<Box<dyn Source>>>,
+    ) -> Result<Vc<Self>> {
+        let mut iter = results.into_iter().try_join().await?.into_iter();
+        let Some(first) = iter.next() else {
+            return Ok(
+                ResolveResult::unresolvable_with_affecting_sources(affecting_sources).cell(),
+            );
+        };
+        let mut current: ResolveResultBuilder = ReadRef::into_owned(first).into();
+        for result in iter {
+            current.merge_shadowed(&result);
+        }
+        current.affecting_sources.extend(affecting_sources);
+        Ok(Self::cell(current.into()))
     }
 
     /// Returns a new [ResolveResult] where all [RequestKey]s are updated. The `old_request_key`
@@ -3092,8 +3139,14 @@ async fn resolve_module_request(
         }
     }
 
-    let module_result =
-        merge_results_with_affecting_sources(results, result.affecting_sources.clone());
+    let module_result = if results.len() > 1 {
+        ResolveResult::package_alternatives(
+            results,
+            result.affecting_sources.iter().map(|src| **src).collect(),
+        )
+    } else {
+        merge_results_with_affecting_sources(results, result.affecting_sources.clone())
+    };
 
     Ok(module_result)
 }
