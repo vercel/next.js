@@ -24,7 +24,7 @@ use turbopack_core::{
         origin::ResolveOrigin, parse::Request,
     },
 };
-use turbopack_resolve::ecmascript::cjs_resolve;
+use turbopack_resolve::ecmascript::{cjs_require_resolve, cjs_resolve};
 
 use crate::{
     ast_path_trie::{AstPathId, AstPathTrie, AstPathTrieBuilder},
@@ -103,6 +103,7 @@ pub struct CjsRequireAssetReference {
     resolve_override: Option<ResolvedVc<Box<dyn Module>>>,
     usage: ExportUsage,
     cjs_tree_shaking: bool,
+    use_issuer_optional_peer_metadata: bool,
 }
 
 impl CjsRequireAssetReference {
@@ -115,6 +116,7 @@ impl CjsRequireAssetReference {
         resolve_override: Option<ResolvedVc<Box<dyn Module>>>,
         usage: ExportUsage,
         cjs_tree_shaking: bool,
+        use_issuer_optional_peer_metadata: bool,
     ) -> Self {
         CjsRequireAssetReference {
             origin,
@@ -125,6 +127,7 @@ impl CjsRequireAssetReference {
             resolve_override,
             usage,
             cjs_tree_shaking,
+            use_issuer_optional_peer_metadata,
         }
     }
 }
@@ -137,13 +140,22 @@ impl ModuleReference for CjsRequireAssetReference {
             return *ModuleResolveResult::module(*resolved);
         }
 
-        cjs_resolve(
-            *self.origin,
-            *self.request,
-            CommonJsReferenceSubType::Undefined,
-            Some(self.issue_source),
-            self.error_mode,
-        )
+        if self.use_issuer_optional_peer_metadata {
+            cjs_require_resolve(
+                *self.origin,
+                *self.request,
+                self.issue_source,
+                self.error_mode,
+            )
+        } else {
+            cjs_resolve(
+                *self.origin,
+                *self.request,
+                CommonJsReferenceSubType::Undefined,
+                Some(self.issue_source),
+                self.error_mode,
+            )
+        }
     }
 
     fn chunking_type(&self) -> Option<ChunkingType> {
