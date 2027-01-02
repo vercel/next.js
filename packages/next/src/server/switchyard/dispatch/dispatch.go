@@ -18,6 +18,9 @@ import (
 //	                  └───► route.go worker
 type Dispatcher struct {
 	node http.Handler
+	// Trace is called for each request that goes to Node, with the reason. The
+	// worker forwarder reports its own requests. nil unless debugging.
+	Trace func(uri, target, route, why string)
 	// The current routing state, replaced whole by Update and read once per
 	// request, so a request never sees half an update.
 	state atomic.Pointer[state]
@@ -45,19 +48,29 @@ func (d *Dispatcher) Update(table *router.Table, ready map[string]http.Handler) 
 
 func (d *Dispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s := d.state.Load()
-	if worker := s.choose(r); worker != nil {
-		worker.ServeHTTP(w, r)
-		return
+	choice := s.choose(r)
+	switch choice.Target {
+	case router.GoWorker:
+		if worker := s.ready[choice.Route]; worker != nil {
+			// The worker proxy reports the outcome. It can still hand
+			// the request to Node if the connection fails.
+			worker.ServeHTTP(w, r)
+			return
+		}
+		choice.Why = "worker not ready"
+	case router.NodeServer:
+	}
+	if d.Trace != nil {
+		d.Trace(r.RequestURI, "node", choice.Route, choice.Why)
 	}
 	d.node.ServeHTTP(w, r)
 }
 
-// choose returns the worker that answers r directly, or nil for Node.
-func (s *state) choose(r *http.Request) http.Handler {
+func (s *state) choose(r *http.Request) router.Decision {
 	if s.table == nil {
-		return nil
+		return router.Decision{Why: "no route table"}
 	}
-	decision := s.table.Decide(router.Request{
+	return s.table.Decide(router.Request{
 		Method:     r.Method,
 		RequestURI: r.RequestURI,
 		Proto:      r.Proto,
@@ -66,11 +79,4 @@ func (s *state) choose(r *http.Request) http.Handler {
 		Chunked:    len(r.TransferEncoding) > 0,
 		Trailers:   len(r.Trailer) > 0,
 	})
-	// A route's worker is missing until Node has started it: the first
-	// request to a route goes through Node, which starts it and then
-	// announces it.
-	if decision.Target == router.GoWorker {
-		return s.ready[decision.Route]
-	}
-	return nil
 }
