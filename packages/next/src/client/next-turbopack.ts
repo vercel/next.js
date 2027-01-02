@@ -23,8 +23,16 @@ window.next = {
 // eslint-disable-next-line @next/internal/no-as-any
 ;(self as any).__webpack_hash__ = ''
 
-// for the page loader
-declare let __turbopack_load__: any
+type PageChunkData = string | { path: string }
+
+// For the page loader.
+declare let __turbopack_load__: (chunk: PageChunkData) => Promise<void>
+
+// Map of page route -> promise that settles once the page's executable chunks
+// finish loading. The route loader consumes these promises in production.
+// Creating the map eagerly also lets the route loader detect Turbopack.
+const turbopackPageChunkPromises = new Map<string, Promise<unknown>>()
+self.__TURBOPACK_PAGE_CHUNK_PROMISES__ = turbopackPageChunkPromises
 
 initialize({})
   .then(() => {
@@ -33,15 +41,33 @@ initialize({})
     // eslint-disable-next-line @next/internal/no-as-any
     ;(self as any).__turbopack_load_page_chunks__ = (
       page: string,
-      chunksData: any
+      chunksData: PageChunkData[],
+      runtimeChunkPaths?: string[]
     ) => {
-      const chunkPromises = chunksData.map((c: unknown) =>
-        __turbopack_load__(c)
-      )
+      const chunkLoads = chunksData.map((chunkData) => {
+        const chunkPath =
+          typeof chunkData === 'string' ? chunkData : chunkData.path
+        const shouldDelayTimeout =
+          !chunkPath.endsWith('.css') && !runtimeChunkPaths?.includes(chunkPath)
+        return {
+          shouldDelayTimeout,
+          promise: __turbopack_load__(chunkData),
+        }
+      })
 
-      Promise.all(chunkPromises).catch((err) =>
+      // Preserve loading and error reporting for every chunk. CSS remains
+      // subject to the route timeout, and the standalone runtime is already
+      // executing. Ordinary JavaScript can still be pending even if another
+      // route started loading it, so wait for its promise too.
+      Promise.all(chunkLoads.map(({ promise }) => promise)).catch((err) =>
         console.error('failed to load chunks for page ' + page, err)
       )
+      const chunksPromise = Promise.all(
+        chunkLoads
+          .filter(({ shouldDelayTimeout }) => shouldDelayTimeout)
+          .map(({ promise }) => promise)
+      ).catch(() => {})
+      turbopackPageChunkPromises.set(page, chunksPromise)
     }
 
     return hydrate()

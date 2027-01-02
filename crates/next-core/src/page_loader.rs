@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::{fmt::Write as _, io::Write as _};
 
 use anyhow::{Result, bail};
 use turbo_rcstr::{RcStr, rcstr};
@@ -6,6 +6,7 @@ use turbo_tasks::{ResolvedVc, TryJoinIterExt, Vc};
 use turbo_tasks_fs::{
     self, File, FileContent, FileSystemPath, FileSystemPathOption, rope::RopeBuilder,
 };
+use turbopack_browser::ecmascript::EcmascriptBrowserRuntimeChunk;
 use turbopack_core::{
     asset::{Asset, AssetContent},
     chunk::{ChunkData, ChunkingContext, ChunksData},
@@ -128,13 +129,7 @@ impl PageLoaderAsset {
                     async move {
                         Vc::upcast::<Box<dyn OutputAsset>>(ProxiedAsset::new(
                             *chunk,
-                            FileSystemPath::rebase(
-                                chunk.path().owned().await?,
-                                rebase_path.clone(),
-                                root_path.clone(),
-                            )
-                            .owned()
-                            .await?,
+                            rebase_chunk_path(chunk, rebase_path, root_path).await?,
                         ))
                         .to_resolved()
                         .await
@@ -149,7 +144,36 @@ impl PageLoaderAsset {
     }
 }
 
+async fn rebase_chunk_path(
+    chunk: ResolvedVc<Box<dyn OutputAsset>>,
+    rebase_path: &FileSystemPath,
+    root_path: FileSystemPath,
+) -> Result<FileSystemPath> {
+    FileSystemPath::rebase(chunk.path().owned().await?, rebase_path.clone(), root_path)
+        .owned()
+        .await
+}
+
 impl PageLoaderAsset {
+    async fn runtime_chunk_paths(&self) -> Result<Vec<String>> {
+        let chunks = self.page_chunks.await?;
+        let rebase_path = self.rebase_prefix_path.await?;
+        let mut paths = Vec::new();
+        for &chunk in chunks.iter() {
+            if ResolvedVc::try_downcast_type::<EcmascriptBrowserRuntimeChunk>(chunk).is_some() {
+                let path = if let Some(rebase_path) = &*rebase_path {
+                    rebase_chunk_path(chunk, rebase_path, rebase_path.root().owned().await?).await?
+                } else {
+                    chunk.path().owned().await?
+                };
+                if let Some(path) = self.server_root.get_path_to(&path) {
+                    paths.push(path.to_owned());
+                }
+            }
+        }
+        Ok(paths)
+    }
+
     async fn ident_for_path(&self) -> Result<Vc<AssetIdent>> {
         let rebase_prefix_path = self.rebase_prefix_path.await?;
         let root = rebase_prefix_path.as_ref().unwrap_or(&self.server_root);
@@ -206,10 +230,19 @@ impl Asset for PageLoaderAsset {
             .collect();
 
         let mut content = format!(
-            "__turbopack_load_page_chunks__({}, {:#});\n",
+            "__turbopack_load_page_chunks__({}, {:#}",
             StringifyJs(&this.pathname),
             StringifyJs(&chunks_data)
         );
+        // The standalone runtime is already running when this stub executes and does not
+        // register itself as a regular chunk. Identify it separately without changing load order.
+        if !this.use_fixed_path {
+            let runtime_chunk_paths = this.runtime_chunk_paths().await?;
+            if !runtime_chunk_paths.is_empty() {
+                write!(content, ", {}", StringifyJs(&runtime_chunk_paths))?;
+            }
+        }
+        content.push_str(");\n");
 
         // Without an evaluate chunk, the page's entry is instantiated by pushing its bootstrap
         // params onto the runtime's queue. This has to come after the chunks above started
