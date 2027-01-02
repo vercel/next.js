@@ -916,6 +916,12 @@
       ],
       "tags": ["ci", "ci:cpus:16", "ci:os:ubuntu"]
     },
+    "//#ci:test-checkpoint": {
+      "inputs": ["scripts/vercel-ci/test-checkpoint.mjs"],
+      "outputs": [".vercel-ci-cache/test-checkpoint/**"],
+      "env": ["TEST_CHECKPOINT_KEY", "TEST_CHECKPOINT_INDEX"],
+      "passThroughEnv": ["TEST_CHECKPOINT_SOURCE"]
+    },
     "//#ci:fetch-test-timings": {
       "env": ["KV_REST_API_URL", "KV_REST_API_TOKEN"],
       "inputs": [
