@@ -41,18 +41,39 @@ class HangingPromiseRejectionError extends Error {
 
 const CLIENT_HOOK_DYNAMIC = 'CLIENT_HOOK_DYNAMIC'
 
+/**
+ * @param suggestBlockingRoute Whether to suggest `instant = false` as a fix.
+ * Omit it when the route already allows a blocking (empty) static shell.
+ */
+export function getClientHookDynamicErrorMessage(
+  route: string,
+  expression: string,
+  suggestBlockingRoute: boolean
+): string {
+  return (
+    `Route "${route}": Next.js encountered URL data \`${expression}\` in a Client Component outside of \`<Suspense>\`.\n\n` +
+    `This blocks prerendering because the value is only available at runtime.\n\n` +
+    `Ways to fix this:\n` +
+    `  - [stream] Wrap the component in \`<Suspense fallback={...}>\` so the hook value streams in after prerendering\n` +
+    (suggestBlockingRoute
+      ? `  - [block] Set \`export const instant = false\` to allow a blocking route\n`
+      : '') +
+    `\nLearn more: https://nextjs.org/docs/messages/blocking-prerender-client-hook`
+  )
+}
+
 export class ClientHookDynamicError extends Error {
   public readonly digest = CLIENT_HOOK_DYNAMIC
 
+  declare readonly expression: string
+
   constructor(route: string, expression: string) {
-    super(
-      `Route "${route}": Next.js encountered URL data \`${expression}\` in a Client Component outside of \`<Suspense>\`.\n\n` +
-        `This blocks prerendering because the value is only available at runtime.\n\n` +
-        `Ways to fix this:\n` +
-        `  - [stream] Wrap the component in \`<Suspense fallback={...}>\` so the hook value streams in after prerendering\n` +
-        `  - [block] Set \`export const instant = false\` to allow a blocking route\n\n` +
-        `Learn more: https://nextjs.org/docs/messages/blocking-prerender-client-hook`
-    )
+    super(getClientHookDynamicErrorMessage(route, expression, true))
+    // Non-enumerable so it doesn't show up when the error is logged.
+    Object.defineProperty(this, 'expression', {
+      value: expression,
+      enumerable: false,
+    })
   }
 }
 
