@@ -22,6 +22,25 @@ export default function Page() {
         </Link>
       </h2>
 
+      <Link href="./hash/#hash-6" prefetch={false} id="static-redirect">
+        Go to hash 6
+      </Link>
+
+      <Link
+        href="./nested-navigation/books/#all-books"
+        prefetch={false}
+        id="dynamic-redirect"
+      >
+        Go to books with a trailing slash
+      </Link>
+      <Link
+        href="./nested-navigation/books#all-books"
+        prefetch={false}
+        id="dynamic-direct"
+      >
+        Go to books without a trailing slash
+      </Link>
+
       <RouterPushButton />
     </>
   )
