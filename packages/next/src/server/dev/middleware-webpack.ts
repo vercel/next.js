@@ -1,14 +1,17 @@
 import { findSourceMap, type SourceMap } from 'module'
 import path from 'path'
 import { fileURLToPath, pathToFileURL } from 'url'
-import { SourceMapConsumer } from 'next/dist/compiled/source-map08'
+import {
+  createSourceMapConsumer,
+  type OriginalPosition,
+  type SourceMapConsumer,
+} from '../lib/source-map-consumer'
 import { getSourceMapFromFile } from './get-source-map-from-file'
 import {
   devirtualizeReactServerURL,
   findApplicableSourceMapPayload,
   sourceMapIgnoreListsEverything,
   type BasicSourceMapPayload,
-  type ModernSourceMapPayload,
 } from '../lib/source-maps'
 import { openFileInEditor } from '../../next-devtools/server/launch-editor'
 import {
@@ -25,12 +28,7 @@ import { middlewareResponse } from '../../next-devtools/server/middleware-respon
 
 import type { IncomingMessage, ServerResponse } from 'http'
 import type webpack from 'webpack'
-import type {
-  NullableMappedPosition,
-  RawSourceMap,
-} from 'next/dist/compiled/source-map08'
 import { formatStackFrameFile } from '../../next-devtools/shared/webpack-module-path'
-import type { MappedPosition } from 'source-map'
 import { inspect } from 'util'
 
 function shouldIgnoreSource(sourceURL: string): boolean {
@@ -45,7 +43,7 @@ function shouldIgnoreSource(sourceURL: string): boolean {
 type IgnoredSources = Array<{ url: string; ignored: boolean }>
 
 type SourceAttributes = {
-  sourcePosition: NullableMappedPosition
+  sourcePosition: OriginalPosition
   sourceContent: string | null
 }
 
@@ -86,53 +84,74 @@ function getSourcePath(source: string) {
 }
 
 /**
+ * Consumers of module source maps, per compilation.
+ * A stack often has many frames in the same module, and decoding its source
+ * map for each frame can block the dev server for seconds. A compilation and
+ * its modules don't change after it's done, so a rebuild's new compilation
+ * naturally starts with an empty cache.
+ */
+const compilationConsumers = new WeakMap<
+  webpack.Compilation,
+  Map<string, SourceMapConsumer>
+>()
+
+function getSourceMapConsumer(source: Source): SourceMapConsumer {
+  if (source.type === 'file') {
+    return createSourceMapConsumer(source.sourceMap)
+  }
+  let consumers = compilationConsumers.get(source.compilation)
+  if (consumers === undefined) {
+    consumers = new Map()
+    compilationConsumers.set(source.compilation, consumers)
+  }
+  let consumer = consumers.get(source.moduleId)
+  if (consumer === undefined) {
+    // Throws for invalid source maps. These aren't cached, so every lookup
+    // reports them, as before.
+    consumer = createSourceMapConsumer(source.sourceMap)
+    consumers.set(source.moduleId, consumer)
+  }
+  return consumer
+}
+
+/**
  * @returns 1-based lines and 0-based columns
  */
 async function findOriginalSourcePositionAndContent(
-  sourceMap: ModernSourceMapPayload,
+  source: Source,
   position: { line1: number | null; column1: number | null }
 ): Promise<SourceAttributes | null> {
-  let consumer: SourceMapConsumer
+  let consumer
   try {
-    consumer = await new SourceMapConsumer(sourceMap)
+    consumer = getSourceMapConsumer(source)
   } catch (cause) {
     console.error(
       new Error(
-        `${sourceMap.file}: Invalid source map. Only conformant source maps can be used to find the original code.`,
+        `${source.sourceMap.file}: Invalid source map. Only conformant source maps can be used to find the original code.`,
         { cause }
       )
     )
     return null
   }
 
-  try {
-    const sourcePosition = consumer.originalPositionFor({
-      line: position.line1 ?? 1,
-      // 0-based columns out requires 0-based columns in.
-      column: (position.column1 ?? 1) - 1,
-    })
+  const sourcePosition = consumer.originalPositionFor({
+    line: position.line1 ?? 1,
+    // 0-based columns out requires 0-based columns in.
+    column: (position.column1 ?? 1) - 1,
+  })
 
-    if (!sourcePosition.source) {
-      return null
-    }
+  if (!sourcePosition.source) {
+    return null
+  }
 
-    const sourceContent: string | null =
-      consumer.sourceContentFor(
-        sourcePosition.source,
-        /* returnNullOnMissing */ true
-      ) ?? null
-
-    return {
-      sourcePosition,
-      sourceContent,
-    }
-  } finally {
-    consumer.destroy()
+  return {
+    sourcePosition,
+    sourceContent: consumer.sourceContentFor(sourcePosition.source),
   }
 }
 
 export function getIgnoredSources(
-  sourceMap: RawSourceMap & { ignoreList?: number[] }
+  sourceMap: BasicSourceMapPayload & { sourcesContent?: Array<string | null> }
 ): IgnoredSources {
   const ignoreList = new Set<number>(sourceMap.ignoreList ?? [])
   const moduleFilenames = sourceMap?.sources ?? []
@@ -157,10 +176,7 @@ export function getIgnoredSources(
   return ignoredSources
 }
 
-function isIgnoredSource(
-  source: Source,
-  sourcePosition: MappedPosition | NullableMappedPosition
-) {
+function isIgnoredSource(source: Source, sourcePosition: OriginalPosition) {
   if (sourcePosition.source == null) {
     return true
   }
@@ -222,7 +238,7 @@ export async function createOriginalStackFrame({
         source.compilation
       )
     }
-    return findOriginalSourcePositionAndContent(source.sourceMap, frame)
+    return findOriginalSourcePositionAndContent(source, frame)
   })()
 
   if (!result) {
@@ -288,7 +304,7 @@ export async function createOriginalStackFrame({
 async function getSourceMapFromCompilation(
   id: string,
   compilation: webpack.Compilation
-): Promise<RawSourceMap | undefined> {
+): Promise<BasicSourceMapPayload | undefined> {
   try {
     const module = getModuleById(id, compilation)
 
