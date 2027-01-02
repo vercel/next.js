@@ -7,6 +7,7 @@ import { usePanelRouterContext } from '../../menu/context'
 import { ACTION_INSTANT_NAVS_RESET } from '../../shared'
 import {
   formatRoutePattern,
+  rememberPanelCapture,
   useInstantNavCookieState,
 } from './instant-nav-cookie'
 import './instant-navs-panel.css'
@@ -97,6 +98,7 @@ function setInstantNavCookie(value: InstantCookie): void {
   if (typeof document === 'undefined') {
     return
   }
+  rememberPanelCapture(true)
   document.cookie = `${COOKIE_NAME}=${JSON.stringify(value)}; Path=/`
 }
 
@@ -104,6 +106,7 @@ function deleteInstantNavCookie(): void {
   if (typeof document === 'undefined') {
     return
   }
+  rememberPanelCapture(false)
   document.cookie = `${COOKIE_NAME}=; Path=/; Max-Age=0`
 }
 

@@ -19,7 +19,10 @@ import {
   type RequestInsightsSnapshot,
 } from '../shared/request-insights'
 import { getLatestPageRequestIds } from '../shared/request-insights-summary'
-import { readInstantNavCookieState } from './components/instant-navs/instant-nav-cookie'
+import {
+  isPanelCapture,
+  readInstantNavCookieState,
+} from './components/instant-navs/instant-nav-cookie'
 import { isBlockingRouteInNavError } from './container/errors'
 import { isDynamicRoute } from '../../shared/lib/router/utils/is-dynamic'
 import { getRouteRegex } from '../../shared/lib/router/utils/route-regex'
@@ -460,7 +463,9 @@ export const INITIAL_OVERLAY_STATE: Omit<
   page: '',
   tree: null,
   theme: 'system',
-  instantNavs: hasInstantNavsCookie,
+  // Only for a capture the panel started: a test that uses `instant()` sets the
+  // same cookie, and its page should not get a panel on top of it.
+  instantNavs: !!process.env.__NEXT_INSTANT_NAV_TOGGLE && isPanelCapture(),
   requestInsights: [],
   requestInsightsConfig: { showInternal: false, verbose: false },
   hasVulnerabilityInsight: false,
