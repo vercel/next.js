@@ -33,6 +33,14 @@ type RuntimeConfig = {
 // we call getStaticPaths in a separate process to ensure
 // side-effects aren't relied on in dev that will break
 // during a production build
+
+/**
+ * Called by the dev server to start a worker ahead of time. Loading this
+ * module (Next.js internals only) is the work being done early. User code is
+ * only evaluated later, by `loadStaticPaths`.
+ */
+export async function warmup(): Promise<void> {}
+
 export async function loadStaticPaths({
   dir,
   distDir,
