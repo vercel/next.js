@@ -33,6 +33,7 @@ use turbopack_ecmascript::{
         EcmascriptChunkItemContent, EcmascriptChunkItemOptions, EcmascriptChunkPlaceable,
         EcmascriptExports, ecmascript_chunk_item,
     },
+    runtime_functions::EcmascriptRuntimeCapabilities,
     source_map::{extract_source_mapping_url_from_content, parse_source_map_comment},
     utils::StringifyJs,
 };
@@ -134,6 +135,11 @@ impl ChunkableModule for RawEcmascriptModule {
 
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for RawEcmascriptModule {
+    #[turbo_tasks::function]
+    fn runtime_capabilities(&self) -> Vc<EcmascriptRuntimeCapabilities> {
+        Vc::default()
+    }
+
     #[turbo_tasks::function]
     fn get_exports(&self) -> Vc<EcmascriptExports> {
         EcmascriptExports::CommonJs(None).cell()

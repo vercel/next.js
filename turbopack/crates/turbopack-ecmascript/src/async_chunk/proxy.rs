@@ -19,7 +19,9 @@ use crate::{
         ecmascript_chunk_item,
     },
     module_canonicalization::{EcmascriptModuleCanonicalization, canonicalize_ecmascript_module},
-    runtime_functions::{TURBOPACK_ASYNC_LOADER, TURBOPACK_EXPORT_NAMESPACE},
+    runtime_functions::{
+        EcmascriptRuntimeCapabilities, TURBOPACK_ASYNC_LOADER, TURBOPACK_EXPORT_NAMESPACE,
+    },
     utils::{StringifyJs, StringifyModuleId},
 };
 
@@ -269,6 +271,11 @@ impl ChunkableModule for LazyCompilationProxyModule {
 
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for LazyCompilationProxyModule {
+    #[turbo_tasks::function]
+    fn runtime_capabilities(&self) -> Vc<EcmascriptRuntimeCapabilities> {
+        EcmascriptRuntimeCapabilities::ASYNC_LOADER.cell()
+    }
+
     #[turbo_tasks::function]
     fn get_exports(&self) -> Vc<EcmascriptExports> {
         EcmascriptExports::DynamicNamespace.cell()

@@ -17,7 +17,9 @@ use turbopack_ecmascript::{
         ecmascript_chunk_item,
     },
     references::esm::EsmExports,
-    runtime_functions::{TURBOPACK_EXPORT_NAMESPACE, TURBOPACK_IMPORT},
+    runtime_functions::{
+        EcmascriptRuntimeCapabilities, TURBOPACK_EXPORT_NAMESPACE, TURBOPACK_IMPORT,
+    },
     utils::StringifyJs,
 };
 
@@ -95,6 +97,11 @@ impl ChunkableModule for NextServerUtilityModule {
 
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for NextServerUtilityModule {
+    #[turbo_tasks::function]
+    fn runtime_capabilities(&self) -> Vc<EcmascriptRuntimeCapabilities> {
+        Vc::default()
+    }
+
     #[turbo_tasks::function]
     fn get_exports(&self) -> Vc<EcmascriptExports> {
         let module_reference: Vc<Box<dyn ModuleReference>> = Vc::upcast(

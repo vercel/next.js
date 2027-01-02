@@ -30,6 +30,7 @@ use crate::{
         async_module::{AsyncModule, OptionAsyncModule},
         esm::{EsmExport, EsmExports, export::esm_export_bindings},
     },
+    runtime_functions::EcmascriptRuntimeCapabilities,
     side_effect_optimization::reference::EcmascriptModulePartReference,
 };
 
@@ -194,6 +195,17 @@ impl EcmascriptAnalyzable for EcmascriptModuleRenameModule {
     }
 
     #[turbo_tasks::function]
+    fn is_browser_module(&self) -> Vc<Option<bool>> {
+        if let Some(analyzable) =
+            ResolvedVc::try_sidecast::<Box<dyn EcmascriptAnalyzable>>(self.module)
+        {
+            analyzable.is_browser_module()
+        } else {
+            Vc::cell(None)
+        }
+    }
+
+    #[turbo_tasks::function]
     fn module_content_without_analysis(&self) -> Result<Vc<EcmascriptModuleContent>> {
         bail!("EcmascriptModuleRenameModule::module_content_without_analysis shouldn't be called");
     }
@@ -231,6 +243,11 @@ impl EcmascriptAnalyzable for EcmascriptModuleRenameModule {
 
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for EcmascriptModuleRenameModule {
+    #[turbo_tasks::function]
+    fn runtime_capabilities(&self) -> Vc<EcmascriptRuntimeCapabilities> {
+        Vc::default()
+    }
+
     #[turbo_tasks::function]
     async fn get_exports(&self) -> Result<Vc<EcmascriptExports>> {
         let reference = self.module_reference().await?;

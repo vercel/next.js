@@ -59,7 +59,8 @@ use swc_core::{
         visit::{
             AstParentKind, Visit, VisitWith,
             fields::{
-                AssignExprField, AssignTargetField, BindingIdentField, SimpleAssignTargetField,
+                AssignExprField, AssignTargetField, BindingIdentField, CallExprField, CalleeField,
+                ExprField, ParenExprField, SimpleAssignTargetField,
             },
         },
     },
@@ -151,8 +152,8 @@ use crate::{
         },
     },
     runtime_functions::{
-        TURBOPACK_EXPORTS, TURBOPACK_GLOBAL, TURBOPACK_REQUIRE_REAL, TURBOPACK_REQUIRE_STUB,
-        TURBOPACK_RUNTIME_FUNCTION_SHORTCUTS,
+        EcmascriptRuntimeCapabilities, TURBOPACK_EXPORTS, TURBOPACK_GLOBAL, TURBOPACK_REQUIRE_REAL,
+        TURBOPACK_REQUIRE_STUB, TURBOPACK_RUNTIME_FUNCTION_SHORTCUTS,
     },
     source_map::parse_source_map_comment,
     utils::{AstPathRange, js_value_to_pattern, module_value_to_well_known_object},
@@ -190,6 +191,8 @@ pub struct AnalyzeEcmascriptModuleResult {
     /// `None` when the module accesses no environment variables, which is most modules. Read
     /// through [`Self::env_var_info`].
     env_var_info: Option<ResolvedVc<EnvVarInfo>>,
+    /// Optional runtime helpers referenced by this module's generated code.
+    pub runtime_capabilities: EcmascriptRuntimeCapabilities,
 }
 
 impl AnalyzeEcmascriptModuleResult {
@@ -291,6 +294,12 @@ struct AnalyzeEcmascriptModuleResultBuilder {
 
     env_var_info_runtime: FxIndexMap<RcStr, EnvVarAccessMode>,
     env_var_info_runtime_all: bool,
+    runtime_capabilities: EcmascriptRuntimeCapabilities,
+    /// Enclosing `CallExpr` paths where a callee `require` resolved to `REQUIRE_STUB` or
+    /// `RUNTIME_REQUIRE`.
+    require_callee_capabilities: Vec<(AstPathId, EcmascriptRuntimeCapabilities)>,
+    /// `CallExpr` paths replaced wholesale by `WellKnownFunctionKind::Require` codegen.
+    replaced_require_call_paths: FxHashSet<AstPathId>,
 
     #[cfg(debug_assertions)]
     ident: RcStr,
@@ -318,9 +327,29 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             has_direct_eval: false,
             env_var_info_runtime: Default::default(),
             env_var_info_runtime_all: false,
+            runtime_capabilities: EcmascriptRuntimeCapabilities::empty(),
+            require_callee_capabilities: Vec::new(),
+            replaced_require_call_paths: Default::default(),
             #[cfg(debug_assertions)]
             ident: Default::default(),
         }
+    }
+
+    pub fn add_runtime_capabilities(&mut self, capabilities: EcmascriptRuntimeCapabilities) {
+        self.runtime_capabilities |= capabilities;
+    }
+
+    pub fn record_require_callee_capability(
+        &mut self,
+        call_path: AstPathId,
+        capability: EcmascriptRuntimeCapabilities,
+    ) {
+        self.require_callee_capabilities
+            .push((call_path, capability));
+    }
+
+    pub fn record_replaced_require_call(&mut self, call_path: AstPathId) {
+        self.replaced_require_call_paths.insert(call_path);
     }
 
     /// Takes over an already-populated path trie.
@@ -401,6 +430,10 @@ impl AnalyzeEcmascriptModuleResultBuilder {
         for pending in take(&mut self.pending_url_asset_references) {
             if skipped_url_spans.contains(&pending.span) {
                 continue;
+            }
+            self.add_runtime_capabilities(EcmascriptRuntimeCapabilities::RESOLVE_MODULE_ID_PATH);
+            if matches!(pending.url_rewrite_behavior, UrlRewriteBehavior::Relative) {
+                self.add_runtime_capabilities(EcmascriptRuntimeCapabilities::RELATIVE_URL);
             }
             let request = Request::parse(pending.pat).to_resolved().await?;
             self.add_reference_code_gen(
@@ -626,6 +659,13 @@ impl AnalyzeEcmascriptModuleResultBuilder {
                 .resolved_cell()
             });
 
+        let mut runtime_capabilities = self.runtime_capabilities;
+        for (call_path, capability) in self.require_callee_capabilities {
+            if !self.replaced_require_call_paths.contains(&call_path) {
+                runtime_capabilities |= capability;
+            }
+        }
+
         AnalyzeEcmascriptModuleResult::cell(AnalyzeEcmascriptModuleResult {
             references: self.references.into_iter().collect(),
             esm_references: ResolvedVc::cell(esm_references.into_boxed_slice()),
@@ -640,6 +680,7 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             cjs_static_exports: self.cjs_static_exports,
             has_direct_eval: self.has_direct_eval,
             env_var_info,
+            runtime_capabilities,
         })
     }
 }
@@ -691,6 +732,7 @@ struct AnalysisState<'a> {
     // the object allocation.
     first_webpack_exports_info: bool,
     module_fragments_enabled: bool,
+    load_by_url_is_js_only: bool,
     cjs_tree_shaking: bool,
     cross_module_constants: bool,
     lazy_compilation: bool,
@@ -1048,6 +1090,7 @@ async fn analyze_ecmascript_module_internal(
             first_import_meta: true,
             first_webpack_exports_info: true,
             module_fragments_enabled: options.module_fragments_enabled,
+            load_by_url_is_js_only: options.load_by_url_is_js_only,
             cjs_tree_shaking: options.cjs_tree_shaking,
             cross_module_constants: options.cross_module_constants,
             lazy_compilation: options.lazy_compilation,
@@ -1741,6 +1784,8 @@ async fn analyze_ecmascript_module_internal(
                         ));
                     }
 
+                    analysis
+                        .add_runtime_capabilities(EcmascriptRuntimeCapabilities::RESOLVE_FILE_URL);
                     analysis.add_code_gen(ImportMetaRef::new(analysis.intern_path(&ast_path)));
                 }
             }
@@ -2354,6 +2399,14 @@ async fn handle_dynamic_import_with_linked_args(
             None
         };
 
+        analysis.add_runtime_capabilities(
+            EcmascriptRuntimeCapabilities::ASYNC_LOADER | EcmascriptRuntimeCapabilities::LOAD_CHUNK,
+        );
+        // Conservative check: a dynamic pattern that resolves to zero matches will not emit a
+        // `PatternMapping::Map`, but retaining `MODULE_CONTEXT` here avoids delaying detection.
+        if pat.has_dynamic_parts() {
+            analysis.add_runtime_capabilities(EcmascriptRuntimeCapabilities::MODULE_CONTEXT);
+        }
         analysis.add_reference_code_gen(
             EsmAsyncAssetReference::new(
                 origin,
@@ -2654,6 +2707,9 @@ where
                             )
                             .await?;
                         }
+                        analysis.add_runtime_capabilities(
+                            EcmascriptRuntimeCapabilities::WORKER_RUNTIME,
+                        );
                         analysis.add_reference_code_gen(
                             WorkerAssetReference::new_web_worker(
                                 origin,
@@ -2847,9 +2903,9 @@ where
                     );
                     if ignore_dynamic_requests {
                         if link_context != ValueLinkContext::InAlternative {
-                            analysis.add_code_gen(DynamicExpression::new(
-                                analysis.intern_path(ast_path),
-                            ));
+                            let path = analysis.intern_path(ast_path);
+                            analysis.record_replaced_require_call(path);
+                            analysis.add_code_gen(DynamicExpression::new(path));
                         }
                         return Ok(());
                     }
@@ -2864,6 +2920,18 @@ where
                     None
                 };
 
+                // Conservative when a dynamic pattern resolves to nothing; also includes
+                // `ASYNC_LOADER` because `moduleContextFactory` references `asyncLoader` directly.
+                if pat.has_dynamic_parts() {
+                    analysis.add_runtime_capabilities(
+                        EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                            | EcmascriptRuntimeCapabilities::ASYNC_LOADER,
+                    );
+                }
+                let path = analysis.intern_path(ast_path);
+                if link_context != ValueLinkContext::InAlternative {
+                    analysis.record_replaced_require_call(path);
+                }
                 analysis.add_reference_code_gen(
                     CjsRequireAssetReference::new(
                         origin,
@@ -2875,7 +2943,7 @@ where
                         call_usage.clone(),
                         state.cjs_tree_shaking,
                     ),
-                    analysis.intern_path(ast_path),
+                    path,
                     link_context,
                 );
                 return Ok(());
@@ -2923,6 +2991,14 @@ where
                     .await?,
                 );
 
+                // Conservative when a dynamic pattern resolves to nothing; also includes
+                // `ASYNC_LOADER` because `moduleContextFactory` references `asyncLoader` directly.
+                if pat.has_dynamic_parts() {
+                    analysis.add_runtime_capabilities(
+                        EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                            | EcmascriptRuntimeCapabilities::ASYNC_LOADER,
+                    );
+                }
                 analysis.add_reference_code_gen(
                     CjsRequireAssetReference::new(
                         origin,
@@ -2995,6 +3071,14 @@ where
                     None
                 };
 
+                // Conservative when a dynamic pattern resolves to nothing; also includes
+                // `ASYNC_LOADER` because `moduleContextFactory` references `asyncLoader` directly.
+                if pat.has_dynamic_parts() {
+                    analysis.add_runtime_capabilities(
+                        EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                            | EcmascriptRuntimeCapabilities::ASYNC_LOADER,
+                    );
+                }
                 analysis.add_reference_code_gen(
                     CjsRequireResolveAssetReference::new(
                         origin,
@@ -3095,6 +3179,11 @@ where
                 return Ok(());
             }
 
+            // `moduleContextFactory` in `module-context.ts` references `asyncLoader` directly.
+            analysis.add_runtime_capabilities(
+                EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                    | EcmascriptRuntimeCapabilities::ASYNC_LOADER,
+            );
             analysis.add_reference_code_gen(
                 RequireContextAssetReference::new(
                     origin,
@@ -3928,6 +4017,8 @@ where
                             analysis.record_worker_url_var(var_id.clone(), span);
                         }
                     }
+                    analysis
+                        .add_runtime_capabilities(EcmascriptRuntimeCapabilities::WORKER_RUNTIME);
                     analysis.add_reference_code_gen(
                         ServiceWorkerAssetReference::new(
                             origin,
@@ -4364,6 +4455,22 @@ async fn handle_free_var<'a>(
     Ok(())
 }
 
+/// If `ast_path` points at an identifier used directly as the callee of a `CallExpr` (allowing
+/// intermediate parentheses), returns the prefix slice pointing at that enclosing `CallExpr`.
+fn callee_call_expr_path(mut ast_path: &[AstParentKind]) -> Option<&[AstParentKind]> {
+    ast_path = ast_path.strip_suffix(&[AstParentKind::Expr(ExprField::Ident)])?;
+    while let Some(rest) = ast_path.strip_suffix(&[
+        AstParentKind::Expr(ExprField::Paren),
+        AstParentKind::ParenExpr(ParenExprField::Expr),
+    ]) {
+        ast_path = rest;
+    }
+    ast_path.strip_suffix(&[
+        AstParentKind::CallExpr(CallExprField::Callee),
+        AstParentKind::Callee(CalleeField::Expr),
+    ])
+}
+
 /// Returns whether the expression is replaced as a whole.
 async fn handle_free_var_reference(
     ast_path: &[AstParentKind],
@@ -4408,6 +4515,18 @@ async fn handle_free_var_reference(
             ));
         }
         FreeVarReference::Member(key, value) => {
+            if key == "__turbopack_context__" && !(value == "L" && state.load_by_url_is_js_only) {
+                let capability = EcmascriptRuntimeCapabilities::from_shortcut(value.as_str());
+                if (capability == EcmascriptRuntimeCapabilities::REQUIRE_STUB
+                    || capability == EcmascriptRuntimeCapabilities::RUNTIME_REQUIRE)
+                    && let Some(call_path) = callee_call_expr_path(ast_path)
+                {
+                    let call_path = analysis.intern_path(call_path);
+                    analysis.record_require_callee_capability(call_path, capability);
+                } else {
+                    analysis.add_runtime_capabilities(capability);
+                }
+            }
             analysis.add_code_gen(MemberReplacement::new(
                 key.clone(),
                 value.clone(),

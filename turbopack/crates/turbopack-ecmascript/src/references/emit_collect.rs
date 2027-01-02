@@ -31,9 +31,10 @@ use crate::{
     create_visitor,
     references::{
         esm::{base::ReferencedAsset, mangle::generated_export_key},
-        pattern_mapping::{PatternMapping, ResolveType},
+        pattern_mapping::{PatternMapping, ResolveType, pattern_mapping_uses_module_context},
         removal::RemovalCodeGen,
     },
+    runtime_functions::EcmascriptRuntimeCapabilities,
     utils::AstPathRange,
 };
 
@@ -245,6 +246,21 @@ pub struct CollectReferenceCodeGen {
 }
 
 impl CollectReferenceCodeGen {
+    pub async fn runtime_capabilities(&self) -> Result<EcmascriptRuntimeCapabilities> {
+        if pattern_mapping_uses_module_context(
+            collect_request(),
+            self.reference.resolve_reference().await?,
+        )
+        .await?
+        {
+            // `moduleContextFactory` references `asyncLoader` directly.
+            Ok(EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                | EcmascriptRuntimeCapabilities::ASYNC_LOADER)
+        } else {
+            Ok(EcmascriptRuntimeCapabilities::empty())
+        }
+    }
+
     pub async fn code_generation(
         &self,
         trie: &AstPathTrie,

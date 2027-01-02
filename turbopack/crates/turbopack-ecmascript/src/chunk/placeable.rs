@@ -26,6 +26,7 @@ use crate::{
         async_module::OptionAsyncModule,
         esm::{EsmExport, EsmExports},
     },
+    runtime_functions::EcmascriptRuntimeCapabilities,
 };
 
 #[turbo_tasks::value_trait]
@@ -36,6 +37,10 @@ pub trait EcmascriptChunkPlaceable: ChunkableModule + Module {
     fn get_async_module(self: Vc<Self>) -> Vc<OptionAsyncModule> {
         Vc::cell(None)
     }
+
+    /// Optional runtime helpers required by this module's generated code.
+    #[turbo_tasks::function]
+    fn runtime_capabilities(self: Vc<Self>) -> Vc<EcmascriptRuntimeCapabilities>;
 
     /// Generate chunk item content directly on the module.
     /// This replaces the need for separate ChunkItem wrapper structs.

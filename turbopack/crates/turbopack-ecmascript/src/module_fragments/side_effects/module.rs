@@ -20,7 +20,9 @@ use crate::{
         EcmascriptExports, ecmascript_chunk_item, item::RewriteSourcePath,
     },
     references::async_module::AsyncModuleOptions,
-    runtime_functions::{TURBOPACK_EXPORT_NAMESPACE, TURBOPACK_IMPORT},
+    runtime_functions::{
+        EcmascriptRuntimeCapabilities, TURBOPACK_EXPORT_NAMESPACE, TURBOPACK_IMPORT,
+    },
     utils::StringifyModuleId,
 };
 
@@ -136,6 +138,11 @@ impl Module for SideEffectsModule {
 
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for SideEffectsModule {
+    #[turbo_tasks::function]
+    fn runtime_capabilities(&self) -> Vc<EcmascriptRuntimeCapabilities> {
+        Vc::default()
+    }
+
     #[turbo_tasks::function]
     fn get_exports(&self) -> Vc<EcmascriptExports> {
         // Borrowed from another module identity, so it must not carry a mangling decision.

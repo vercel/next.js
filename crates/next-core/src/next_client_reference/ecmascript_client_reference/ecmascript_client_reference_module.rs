@@ -30,7 +30,7 @@ use turbopack_ecmascript::{
         EcmascriptChunkType, EcmascriptExports,
     },
     chunk_item_content_with_code_from,
-    runtime_functions::TURBOPACK_EXPORT_NAMESPACE,
+    runtime_functions::{EcmascriptRuntimeCapabilities, TURBOPACK_EXPORT_NAMESPACE},
     utils::StringifyJs,
 };
 
@@ -299,6 +299,11 @@ impl ChunkableModule for EcmascriptClientReferenceModule {
 
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for EcmascriptClientReferenceModule {
+    #[turbo_tasks::function]
+    fn runtime_capabilities(&self) -> Vc<EcmascriptRuntimeCapabilities> {
+        Vc::default()
+    }
+
     #[turbo_tasks::function]
     fn get_exports(self: Vc<Self>) -> Vc<EcmascriptExports> {
         // Borrowed from the proxy module, a separate module identity, so they must not carry a

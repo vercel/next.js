@@ -28,6 +28,7 @@ use crate::{
         async_module::OptionAsyncModule,
         esm::{EsmExport, EsmExports, export::esm_export_bindings},
     },
+    runtime_functions::EcmascriptRuntimeCapabilities,
 };
 
 /// A module derived from an original ecmascript module that only contains the local declarations,
@@ -116,6 +117,11 @@ impl EcmascriptAnalyzable for EcmascriptModuleLocalsModule {
     }
 
     #[turbo_tasks::function]
+    fn is_browser_module(&self) -> Vc<Option<bool>> {
+        self.module.is_browser_module()
+    }
+
+    #[turbo_tasks::function]
     fn module_content_without_analysis(&self) -> Vc<EcmascriptModuleContent> {
         self.module.module_content_without_analysis()
     }
@@ -162,6 +168,12 @@ impl EcmascriptAnalyzable for EcmascriptModuleLocalsModule {
 
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for EcmascriptModuleLocalsModule {
+    #[turbo_tasks::function]
+    async fn runtime_capabilities(&self) -> Result<Vc<EcmascriptRuntimeCapabilities>> {
+        let analysis = self.module.analyze().await?;
+        Ok(crate::analyze_runtime_capabilities(&analysis).await?.cell())
+    }
+
     #[turbo_tasks::function]
     async fn get_exports(&self) -> Result<Vc<EcmascriptExports>> {
         let EcmascriptExports::EsmExports(exports) = *self.module.get_exports().await? else {

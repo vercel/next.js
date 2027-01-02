@@ -464,6 +464,20 @@ async fn to_single_pattern_mapping(
     Ok(SinglePatternMapping::Invalid)
 }
 
+/// Whether `PatternMapping::resolve_request` will emit a `PatternMapping::Map`
+/// (which calls `TURBOPACK_MODULE_CONTEXT` at runtime).
+pub(crate) async fn pattern_mapping_uses_module_context(
+    request: Vc<Request>,
+    resolve_result: Vc<ModuleResolveResult>,
+) -> Result<bool> {
+    let result = resolve_result.await?;
+    Ok(match result.primary.len() {
+        0 => false,
+        1 => request.request_pattern().await?.has_dynamic_parts(),
+        _ => true,
+    })
+}
+
 #[turbo_tasks::value_impl]
 impl PatternMapping {
     /// Resolves a request into a pattern mapping.

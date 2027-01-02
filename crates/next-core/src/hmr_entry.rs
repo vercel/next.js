@@ -22,7 +22,7 @@ use turbopack_ecmascript::{
         EcmascriptChunkItemContent, EcmascriptChunkItemOptions, EcmascriptChunkPlaceable,
         EcmascriptExports, ecmascript_chunk_item,
     },
-    runtime_functions::TURBOPACK_REQUIRE,
+    runtime_functions::{EcmascriptRuntimeCapabilities, TURBOPACK_REQUIRE},
     utils::StringifyJs,
 };
 
@@ -108,6 +108,11 @@ impl Asset for HmrEntryModule {
 
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for HmrEntryModule {
+    #[turbo_tasks::function]
+    fn runtime_capabilities(&self) -> Vc<EcmascriptRuntimeCapabilities> {
+        Vc::default()
+    }
+
     #[turbo_tasks::function]
     fn get_exports(self: Vc<Self>) -> Vc<EcmascriptExports> {
         EcmascriptExports::None.cell()

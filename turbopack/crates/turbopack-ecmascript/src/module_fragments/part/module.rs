@@ -35,6 +35,7 @@ use crate::{
         follow_reexports,
     },
     rename::module::EcmascriptModuleRenameModule,
+    runtime_functions::EcmascriptRuntimeCapabilities,
 };
 
 /// A reference to part of an ES module.
@@ -66,6 +67,11 @@ impl EcmascriptAnalyzable for EcmascriptModulePartAsset {
     #[turbo_tasks::function]
     async fn env_var_info(self: Vc<Self>) -> Result<Vc<EnvVarInfo>> {
         Ok(self.analyze().await?.env_var_info())
+    }
+
+    #[turbo_tasks::function]
+    fn is_browser_module(&self) -> Vc<Option<bool>> {
+        self.full_module.is_browser_module()
     }
 
     #[turbo_tasks::function]
@@ -362,6 +368,27 @@ impl EcmascriptChunkPlaceable for EcmascriptModulePartAsset {
     #[turbo_tasks::function]
     async fn get_async_module(self: Vc<Self>) -> Result<Vc<OptionAsyncModule>> {
         Ok(*self.analyze().await?.async_module)
+    }
+
+    #[turbo_tasks::function]
+    async fn runtime_capabilities(self: Vc<Self>) -> Result<Vc<EcmascriptRuntimeCapabilities>> {
+        let analysis = self.analyze().await?;
+        let mut caps = crate::analyze_runtime_capabilities(&analysis).await?;
+        // TODO: pass export usage info into `runtime_capabilities` so unused dynamic star-export
+        // edges can be dropped instead of conservatively expanding all exports.
+        if let EcmascriptExports::EsmExports(esm_exports) = *self.get_exports().await?
+            && !esm_exports.await?.star_exports.is_empty()
+            && !esm_exports
+                .expand_exports(
+                    turbopack_core::module_graph::binding_usage_info::ModuleExportUsageInfo::all(),
+                )
+                .await?
+                .dynamic_exports
+                .is_empty()
+        {
+            caps.insert(EcmascriptRuntimeCapabilities::DYNAMIC_EXPORT);
+        }
+        Ok(caps.cell())
     }
 
     #[turbo_tasks::function]

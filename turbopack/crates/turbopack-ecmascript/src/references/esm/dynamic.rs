@@ -27,7 +27,10 @@ use crate::{
     chunk::EcmascriptChunkPlaceable,
     code_gen::{CodeGen, CodeGeneration, IntoCodeGenReference},
     create_visitor,
-    references::pattern_mapping::{PatternMapping, ResolveType},
+    references::pattern_mapping::{
+        PatternMapping, ResolveType, pattern_mapping_uses_module_context,
+    },
+    runtime_functions::EcmascriptRuntimeCapabilities,
 };
 
 #[turbo_tasks::value]
@@ -158,6 +161,20 @@ pub struct EsmAsyncAssetReferenceCodeGen {
 }
 
 impl EsmAsyncAssetReferenceCodeGen {
+    pub async fn runtime_capabilities(&self) -> Result<EcmascriptRuntimeCapabilities> {
+        let reference = self.reference.await?;
+        let mut caps = EcmascriptRuntimeCapabilities::ASYNC_LOADER;
+        if pattern_mapping_uses_module_context(
+            *reference.request,
+            self.reference.resolve_reference().await?,
+        )
+        .await?
+        {
+            caps |= EcmascriptRuntimeCapabilities::MODULE_CONTEXT;
+        }
+        Ok(caps)
+    }
+
     pub async fn code_generation(
         &self,
         trie: &AstPathTrie,

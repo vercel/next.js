@@ -11,7 +11,7 @@ use turbopack_core::{
     environment::ChunkLoading,
     source_map::SourceMapGenerationOptions,
 };
-use turbopack_ecmascript::utils::StringifyJs;
+use turbopack_ecmascript::{runtime_functions::EcmascriptRuntimeCapabilities, utils::StringifyJs};
 
 use crate::{RuntimeType, embed_js::embed_static_code};
 
@@ -35,10 +35,10 @@ mod tests {
 #[turbo_tasks::value(shared, task_input)]
 #[derive(Debug, Clone, Hash)]
 pub struct BrowserRuntimeOptions {
-    pub include_async_module_runtime: bool,
     pub support_component_chunks: bool,
     pub support_module_federation: bool,
     pub bootstrap_metadata_attribute: Option<RcStr>,
+    pub capabilities: EcmascriptRuntimeCapabilities,
 }
 
 /// Returns the code for the ECMAScript runtime.
@@ -57,11 +57,41 @@ pub async fn get_browser_runtime_code(
     options: BrowserRuntimeOptions,
 ) -> Result<Vc<Code>> {
     let BrowserRuntimeOptions {
-        include_async_module_runtime,
         support_component_chunks,
         support_module_federation,
         bootstrap_metadata_attribute,
+        capabilities,
     } = options;
+    let support_hmr = matches!(runtime_type, RuntimeType::Development);
+    let capabilities = if support_hmr {
+        EcmascriptRuntimeCapabilities::all()
+    } else {
+        capabilities
+    };
+    let support_dynamic_export =
+        capabilities.contains(EcmascriptRuntimeCapabilities::DYNAMIC_EXPORT);
+    let support_module_context =
+        capabilities.contains(EcmascriptRuntimeCapabilities::MODULE_CONTEXT);
+    let support_relative_url = capabilities.contains(EcmascriptRuntimeCapabilities::RELATIVE_URL);
+    let support_async_loader = support_module_context
+        || capabilities.contains(EcmascriptRuntimeCapabilities::ASYNC_LOADER);
+    let support_runtime_require =
+        capabilities.contains(EcmascriptRuntimeCapabilities::RUNTIME_REQUIRE);
+    let support_require_stub = capabilities.contains(EcmascriptRuntimeCapabilities::REQUIRE_STUB);
+    let support_load_chunk = capabilities.contains(EcmascriptRuntimeCapabilities::LOAD_CHUNK);
+    let support_resolve_module_id_path =
+        capabilities.contains(EcmascriptRuntimeCapabilities::RESOLVE_MODULE_ID_PATH);
+    let support_resolve_absolute_path =
+        capabilities.contains(EcmascriptRuntimeCapabilities::RESOLVE_ABSOLUTE_PATH);
+    let support_resolve_file_url =
+        capabilities.contains(EcmascriptRuntimeCapabilities::RESOLVE_FILE_URL);
+    let support_export_url = capabilities.contains(EcmascriptRuntimeCapabilities::EXPORT_URL);
+    let support_css_chunk_loader =
+        capabilities.contains(EcmascriptRuntimeCapabilities::CSS_CHUNK_LOADER);
+    let support_worker_runtime =
+        capabilities.contains(EcmascriptRuntimeCapabilities::WORKER_RUNTIME);
+    let include_async_module_runtime =
+        capabilities.contains(EcmascriptRuntimeCapabilities::ASYNC_MODULE);
     let asset_context = *asset_context;
     let environment = asset_context.compile_time_info().environment();
 
@@ -114,7 +144,10 @@ pub async fn get_browser_runtime_code(
             panic!("This configuration is not supported in the browser runtime")
         }
     };
-    // Do not rely on the JS minifier to remove the unreferenced loader and its helpers.
+    // Do not rely on the JS minifier to remove the unreferenced loaders and their helpers.
+    if support_css_chunk_loader && matches!(chunk_loading, ChunkLoading::Dom) {
+        runtime_backend_code.push("browser/runtime/dom/css-chunk-loader.ts");
+    }
     if support_module_federation && matches!(chunk_loading, ChunkLoading::Dom) {
         runtime_backend_code.push("browser/runtime/dom/external-script-loader.ts");
     }
@@ -146,25 +179,34 @@ pub async fn get_browser_runtime_code(
     writedoc!(
         code,
         r#"
-            var chunksToRegister = globalThis[{}];
+            var chunksToRegister = globalThis[{chunk_loading_global}];
             if (chunksToRegister === undefined) {{
                 chunksToRegister = [];
             }} else if (!Array.isArray(chunksToRegister)) {{
                 return;
             }}
 
-            var CHUNK_BASE_PATH = {};
-            var RELATIVE_ROOT_PATH = {};
-            var RUNTIME_PUBLIC_PATH = {};
-            const SUPPORT_COMPONENT_CHUNKS = {};
-            const SUPPORT_MODULE_FEDERATION = {};
+            var CHUNK_BASE_PATH = {chunk_base_path};
+            var RELATIVE_ROOT_PATH = {relative_root_path};
+            var RUNTIME_PUBLIC_PATH = {chunk_base_path};
+            const SUPPORT_COMPONENT_CHUNKS = {support_component_chunks};
+            const SUPPORT_MODULE_FEDERATION = {support_module_federation};
+            const SUPPORT_HMR = {support_hmr};
+            const SUPPORT_MODULE_WITH_DIRECTION = {support_hmr};
+            const SUPPORT_ASYNC_LOADER = {support_async_loader};
+            const SUPPORT_RUNTIME_REQUIRE = {support_runtime_require};
+            const SUPPORT_REQUIRE_STUB = {support_require_stub};
+            const SUPPORT_LOAD_CHUNK = {support_load_chunk};
+            const SUPPORT_RESOLVE_MODULE_ID_PATH = {support_resolve_module_id_path};
+            const SUPPORT_RESOLVE_ABSOLUTE_PATH = {support_resolve_absolute_path};
+            const SUPPORT_RESOLVE_FILE_URL = {support_resolve_file_url};
+            const SUPPORT_EXPORT_URL = {support_export_url};
+            const SUPPORT_CSS_CHUNK_LOADER = {support_css_chunk_loader};
+            const SUPPORT_WORKER_RUNTIME = {support_worker_runtime};
         "#,
-        StringifyJs(&chunk_loading_global),
-        StringifyJs(chunk_base_path),
-        StringifyJs(relative_root_path.as_str()),
-        StringifyJs(chunk_base_path),
-        support_component_chunks,
-        support_module_federation,
+        chunk_loading_global = StringifyJs(&chunk_loading_global),
+        chunk_base_path = StringifyJs(chunk_base_path),
+        relative_root_path = StringifyJs(relative_root_path.as_str()),
     )?;
 
     if matches!(runtime_type, RuntimeType::Development) {
@@ -248,6 +290,21 @@ pub async fn get_browser_runtime_code(
     )?;
 
     code.push_code(&*shared_runtime_utils_code.await?)?;
+    if support_dynamic_export {
+        code.push_code(
+            &*embed_static_code(asset_context, rcstr!("shared/runtime/dynamic-export.ts")).await?,
+        )?;
+    }
+    if support_module_context {
+        code.push_code(
+            &*embed_static_code(asset_context, rcstr!("shared/runtime/module-context.ts")).await?,
+        )?;
+    }
+    if support_relative_url {
+        code.push_code(
+            &*embed_static_code(asset_context, rcstr!("shared/runtime/relative-url.ts")).await?,
+        )?;
+    }
     if support_module_federation {
         code.push_code(
             &*embed_static_code(asset_context, rcstr!("shared/runtime/module-federation.ts"))

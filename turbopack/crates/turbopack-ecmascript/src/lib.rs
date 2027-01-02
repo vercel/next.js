@@ -143,6 +143,7 @@ use crate::{
         },
         exports::compute_ecmascript_module_exports,
     },
+    runtime_functions::EcmascriptRuntimeCapabilities,
     side_effect_optimization::reference::EcmascriptModulePartReference,
     swc_comments::{CowComments, ImmutableComments, ReadOnlyComments},
     transform::{remove_directives, remove_shebang},
@@ -253,6 +254,10 @@ pub struct EcmascriptOptions {
     // node_modules.
     /// Whether to replace `typeof window` with some constant value.
     pub enable_typeof_window_inlining: Option<TypeofWindow>,
+    /// Whether `__turbopack_load_by_url__` (`L`) calls in this module only load JS chunks
+    /// (never CSS), allowing the production runtime to omit the CSS chunk loader unless
+    /// statically discovered styles require it.
+    pub load_by_url_is_js_only: bool,
     /// Whether to allow accessing exports info via `__webpack_exports_info__`.
     pub enable_exports_info_inlining: bool,
 
@@ -488,6 +493,10 @@ pub trait EcmascriptAnalyzable: Module {
     #[turbo_tasks::function]
     fn env_var_info(self: Vc<Self>) -> Vc<EnvVarInfo>;
 
+    /// Returns whether this module targets a browser execution environment, if known.
+    #[turbo_tasks::function]
+    fn is_browser_module(self: Vc<Self>) -> Vc<Option<bool>>;
+
     /// Generates module contents without an analysis pass. This is useful for
     /// transforming code that is not a module, e.g. runtime code.
     #[turbo_tasks::function]
@@ -651,6 +660,15 @@ impl EcmascriptAnalyzable for EcmascriptModuleAsset {
     #[turbo_tasks::function]
     async fn env_var_info(self: Vc<Self>) -> Result<Vc<EnvVarInfo>> {
         Ok(self.analyze().await?.env_var_info())
+    }
+
+    #[turbo_tasks::function]
+    async fn is_browser_module(&self) -> Result<Vc<Option<bool>>> {
+        let env = self.compile_time_info.await?.environment.await?;
+        Ok(Vc::cell(Some(matches!(
+            env.execution(),
+            turbopack_core::environment::ExecutionEnvironment::Browser(_)
+        ))))
     }
 
     /// Generates module contents without an analysis pass. This is useful for
@@ -974,6 +992,45 @@ impl ChunkableModule for EcmascriptModuleAsset {
     }
 }
 
+/// Computes optional runtime capabilities referenced by `analysis`.
+///
+/// This is a conservative check: overlapping code generation effects can supersede each other
+/// during AST emission, so an unapplied effect may still contribute its capability bit here.
+pub(crate) async fn analyze_runtime_capabilities(
+    analysis: &AnalyzeEcmascriptModuleResult,
+) -> Result<EcmascriptRuntimeCapabilities> {
+    let mut caps = analysis.runtime_capabilities;
+    let codegen_mask = EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+        | EcmascriptRuntimeCapabilities::ASYNC_LOADER
+        | EcmascriptRuntimeCapabilities::WORKER_RUNTIME;
+    if caps.contains(codegen_mask) {
+        return Ok(caps);
+    }
+    for code_gen in &analysis.code_generation.await?.code_gens {
+        if caps.contains(codegen_mask) {
+            break;
+        }
+        // Only await async resolution when the variant can contribute a bit not yet present.
+        let potential = match code_gen {
+            crate::code_gen::CodeGen::AmdDefineWithDependenciesCodeGen(_)
+            | crate::code_gen::CodeGen::CollectReferenceCodeGen(_)
+            | crate::code_gen::CodeGen::CjsRequireAssetReferenceCodeGen(_)
+            | crate::code_gen::CodeGen::CjsRequireResolveAssetReferenceCodeGen(_)
+            | crate::code_gen::CodeGen::EsmAsyncAssetReferenceCodeGen(_) => {
+                EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                    | EcmascriptRuntimeCapabilities::ASYNC_LOADER
+            }
+            crate::code_gen::CodeGen::WorkerAssetReferenceCodeGen(_) => codegen_mask,
+            _ => continue,
+        };
+        if caps.contains(potential) {
+            continue;
+        }
+        caps |= code_gen.runtime_capabilities().await?;
+    }
+    Ok(caps)
+}
+
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for EcmascriptModuleAsset {
     #[turbo_tasks::function]
@@ -991,6 +1048,27 @@ impl EcmascriptChunkPlaceable for EcmascriptModuleAsset {
     #[turbo_tasks::function]
     async fn get_async_module(self: Vc<Self>) -> Result<Vc<OptionAsyncModule>> {
         Ok(*self.analyze().await?.async_module)
+    }
+
+    #[turbo_tasks::function]
+    async fn runtime_capabilities(self: Vc<Self>) -> Result<Vc<EcmascriptRuntimeCapabilities>> {
+        let analysis = self.analyze().await?;
+        let mut caps = analyze_runtime_capabilities(&analysis).await?;
+        // TODO: pass export usage info into `runtime_capabilities` so unused dynamic star-export
+        // edges can be dropped instead of conservatively expanding all exports.
+        if let EcmascriptExports::EsmExports(esm_exports) = *self.get_exports().await?
+            && !esm_exports.await?.star_exports.is_empty()
+            && !esm_exports
+                .expand_exports(
+                    turbopack_core::module_graph::binding_usage_info::ModuleExportUsageInfo::all(),
+                )
+                .await?
+                .dynamic_exports
+                .is_empty()
+        {
+            caps.insert(EcmascriptRuntimeCapabilities::DYNAMIC_EXPORT);
+        }
+        Ok(caps.cell())
     }
 
     #[turbo_tasks::function]

@@ -32,9 +32,10 @@ use crate::{
     code_gen::{CodeGen, CodeGeneration, IntoCodeGenReference},
     create_visitor,
     references::{
-        pattern_mapping::{PatternMapping, ResolveType},
+        pattern_mapping::{PatternMapping, ResolveType, pattern_mapping_uses_module_context},
         util::SpecifiedChunkingType,
     },
+    runtime_functions::EcmascriptRuntimeCapabilities,
 };
 
 /// Generic CommonJS reference that doesn't perform any codegen. Used for tracing
@@ -199,6 +200,22 @@ pub struct CjsRequireAssetReferenceCodeGen {
 }
 
 impl CjsRequireAssetReferenceCodeGen {
+    pub async fn runtime_capabilities(&self) -> Result<EcmascriptRuntimeCapabilities> {
+        let reference = self.reference.await?;
+        if pattern_mapping_uses_module_context(
+            *reference.request,
+            self.reference.resolve_reference().await?,
+        )
+        .await?
+        {
+            // `moduleContextFactory` references `asyncLoader` directly.
+            Ok(EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                | EcmascriptRuntimeCapabilities::ASYNC_LOADER)
+        } else {
+            Ok(EcmascriptRuntimeCapabilities::empty())
+        }
+    }
+
     pub async fn code_generation(
         &self,
         trie: &AstPathTrie,
@@ -345,6 +362,22 @@ pub struct CjsRequireResolveAssetReferenceCodeGen {
 }
 
 impl CjsRequireResolveAssetReferenceCodeGen {
+    pub async fn runtime_capabilities(&self) -> Result<EcmascriptRuntimeCapabilities> {
+        let reference = self.reference.await?;
+        if pattern_mapping_uses_module_context(
+            *reference.request,
+            self.reference.resolve_reference().await?,
+        )
+        .await?
+        {
+            // `moduleContextFactory` references `asyncLoader` directly.
+            Ok(EcmascriptRuntimeCapabilities::MODULE_CONTEXT
+                | EcmascriptRuntimeCapabilities::ASYNC_LOADER)
+        } else {
+            Ok(EcmascriptRuntimeCapabilities::empty())
+        }
+    }
+
     pub async fn code_generation(
         &self,
         trie: &AstPathTrie,
