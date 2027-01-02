@@ -78,6 +78,7 @@ export async function nsioOptimizeImage({
   const pipeline = getPool(concurrency, logger)
     .prepare(buffer)
     .allowInputFormats(NSIO_INPUT_FORMATS)
+    .animated('reject')
     .timeoutMs(timeoutInSeconds * 1000)
     .autoOrient()
     .resize(width, null, { withoutEnlargement: true })

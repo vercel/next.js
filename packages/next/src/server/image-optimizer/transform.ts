@@ -4,7 +4,6 @@
 // module lightweight with very few imports since it runs in a child process.
 // Please do NOT add new imports without considering their impact on its
 // dependency graph.
-import isAnimated from 'next/dist/compiled/is-animated'
 import { detectContentType } from './detect-content-type'
 import {
   AVIF,
@@ -173,7 +172,13 @@ export async function imageOptimizerTransform(
   if (upstreamType === PNG) {
     validatePngChunks(upstreamBuffer)
   }
-  if (ANIMATABLE_TYPES.includes(upstreamType) && isAnimated(upstreamBuffer)) {
+  if (
+    ANIMATABLE_TYPES.includes(upstreamType) &&
+    !opts.safeImageOptimization &&
+    (
+      require('next/dist/compiled/is-animated') as typeof import('next/dist/compiled/is-animated').default
+    )(upstreamBuffer)
+  ) {
     opts.logger?.warnOnce(
       `The requested resource "${href}" is an animated image so it will not be optimized. Consider adding the "unoptimized" property to the <Image>.`
     )
@@ -257,15 +262,25 @@ export async function imageOptimizerTransform(
     if (opts.signal?.aborted && error === opts.signal.reason) {
       throw error
     }
+    const isAnimatedError =
+      error &&
+      typeof error === 'object' &&
+      'code' in error &&
+      error.code === 'ERR_ANIMATED'
+    if (isAnimatedError) {
+      opts.logger?.warnOnce(
+        `The requested resource "${href}" is an animated image so it will not be optimized. Consider adding the "unoptimized" property to the <Image>.`
+      )
+    }
     // If we fail to optimize, fallback to the original image
     return {
       buffer: upstreamBuffer,
       contentType: upstreamType,
-      maxAge: minimumCacheTTL,
+      maxAge: isAnimatedError ? maxAge : minimumCacheTTL,
       etag: upstreamEtag,
       upstreamEtag,
       optimized: false,
-      error,
+      error: isAnimatedError ? undefined : error,
     }
   }
 }
