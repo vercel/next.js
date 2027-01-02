@@ -97,6 +97,16 @@ describe('native-proxy-go', () => {
     expect(await response.text()).toBe('first\n' + 'go'.repeat(1000))
   })
 
+  it('optimizes local images when the proxy matches their path', async () => {
+    // The image optimizer requests a local image internally with a mocked
+    // request, which proxy.go matches like any other request.
+    const response = await next.fetch(
+      '/_next/image?url=%2Fnative-proxy-image.png&w=64&q=75'
+    )
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toMatch(/^image\//)
+  })
+
   // These cases inspect or change local files or need separate hosted verification.
   // @force-gate !deploy
   describe('local checks', () => {
