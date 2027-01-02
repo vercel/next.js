@@ -1,6 +1,23 @@
 import { MockedRequest, MockedResponse } from './mock-request'
 
 describe('MockedRequest', () => {
+  it('keeps the original header fields when request headers change', () => {
+    const req = new MockedRequest({
+      url: '/image.png',
+      method: 'GET',
+      headers: { 'x-example': ['first', 'second'], 'x-omitted': undefined },
+    })
+
+    req.headers['x-example'] = 'replacement'
+
+    expect(req.rawHeaders).toEqual([
+      'x-example',
+      'first',
+      'x-example',
+      'second',
+    ])
+  })
+
   it('should have the correct properties', () => {
     const req = new MockedRequest({
       url: '/hello',

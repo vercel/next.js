@@ -45,7 +45,11 @@ func Proxy(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if r.URL.Query().Get("rewrite") == "1" {
-			proxy.Rewrite(w, "/native-proxy/inspect", options...)
+			destination := "/native-proxy/inspect"
+			if r.URL.Query().Get("native") == "1" {
+				destination = "/native-proxy/native"
+			}
+			proxy.Rewrite(w, destination, options...)
 		} else {
 			proxy.Next(w, options...)
 		}
