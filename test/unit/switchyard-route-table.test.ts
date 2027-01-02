@@ -13,6 +13,10 @@ import {
   type SwitchyardBuildOutput,
   type SwitchyardRouteTableInput,
 } from 'next/dist/server/switchyard/router/table'
+import {
+  buildProductionStaticAssetIndex,
+  type StaticAssetMeta,
+} from 'next/dist/server/serve-static'
 import { RouteKind } from 'next/dist/server/route-kind'
 
 // The route table Node sends Switchyard: page paths
@@ -79,6 +83,7 @@ describe('switchyard-route-table', () => {
       redirects: [{ internal: true }],
       beforeFilesRewrites: [],
       afterFilesRewrites: [],
+      files: [],
       publicFiles: ['/favicon.ico'],
       appFiles: ['/', '/api/health', '/api/users/new'],
       pageFiles: ['/legacy'],
@@ -204,10 +209,14 @@ describe('switchyard-route-table', () => {
       useFileSystemPublicRoutes: true,
       experimental: { goRoutes: true },
     }
-    const collect = (overrides?: Partial<SwitchyardBuildOutput>) =>
+    const collect = (
+      overrides?: Partial<SwitchyardBuildOutput>,
+      options: Partial<SwitchyardConfig> = {},
+      staticAssetIndex?: Map<string, StaticAssetMeta>
+    ) =>
       collectSwitchyardRouteTable({
         dir,
-        config,
+        config: { ...config, ...options },
         build: {
           proxyMatchers: undefined,
           customRoutes: {
@@ -239,7 +248,85 @@ describe('switchyard-route-table', () => {
           },
           ...overrides,
         },
+        staticAssetIndex,
       })
+
+    it('indexes exact build files without Go routes, even with fallback rewrites', () => {
+      const targets = [
+        'chunk.js',
+        'pic.avif',
+        'font.ttf',
+        'icon.ico',
+        'a.gif',
+        'script.sh',
+        'service-worker/sw.js',
+        '.hidden',
+        'a b.js',
+      ]
+      const root = path.join(dir, '.next', 'static')
+      for (const name of [...targets, 'public.txt']) {
+        fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true })
+        fs.writeFileSync(path.join(root, name), '')
+      }
+      const index = buildProductionStaticAssetIndex({
+        publicDir: root,
+        publicFiles: ['/public.txt'],
+        nextStaticDir: root,
+        nextStaticFiles: targets.map((name) => '/' + name),
+        generateEtags: true,
+        basePath: '',
+      })
+      const build = {
+        customRoutes: {
+          headers: [],
+          onMatchHeaders: [],
+          redirects: [],
+          rewrites: {
+            beforeFiles: [],
+            afterFiles: [],
+            fallback: [{ source: '/old', destination: '/new' }],
+          },
+        },
+      }
+      const table = collect(
+        build,
+        { experimental: { goRoutes: false }, compress: true },
+        index
+      )
+      if ('reason' in table) throw new Error(table.reason)
+      const [folder] = table.files
+      expect(folder.root).toBe(root)
+      expect(folder.cacheControl).toBe('public, max-age=31536000, immutable')
+      expect(Object.keys(folder.entries)).toEqual(
+        targets.slice(0, 6).map((name) => '/_next/static/' + name)
+      )
+      expect(folder.entries['/_next/static/chunk.js']).toEqual({
+        name: 'chunk.js',
+        contentType: 'application/javascript; charset=UTF-8',
+        lastModified: index.get('/_next/static/chunk.js')?.lastModified,
+        etag: expect.stringMatching(/^W\/"0-/),
+        compressible: true,
+      })
+      expect(folder.entries['/_next/static/pic.avif'].compressible).toBe(false)
+      expect(folder.entries['/_next/static/script.sh'].compressible).toBe(true)
+      const deployed = collect(
+        build,
+        { basePath: '/docs', compress: true },
+        index
+      )
+      if ('reason' in deployed) throw new Error(deployed.reason)
+      expect(Object.keys(deployed.files[0].entries)).toEqual(
+        Object.keys(folder.entries).map((key) => '/docs' + key)
+      )
+      expect(deployed.files[0].entries['/docs/_next/static/chunk.js']).toEqual(
+        folder.entries['/_next/static/chunk.js']
+      )
+      expect(collect(build, { compress: false }, index)).toMatchObject({
+        files: [
+          { entries: { '/_next/static/chunk.js': { compressible: false } } },
+        ],
+      })
+    })
 
     it('builds the table from the installed routes', () => {
       expect(collect()).toMatchObject({

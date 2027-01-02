@@ -1,8 +1,10 @@
 import fs from 'fs'
 import http from 'http'
 import path from 'path'
+import setupDebug from 'next/dist/compiled/debug'
 import type { NextConfigComplete, NextConfigRuntime } from '../../config-shared'
 import {
+  getRouterFolders,
   lookupRouteDefinition,
   type BuildOutput,
 } from '../../lib/router-utils/read-build-output'
@@ -11,13 +13,24 @@ import { INTERNAL_HEADERS } from '../../lib/server-ipc/utils'
 import { RouteKind } from '../../route-kind'
 import { getSegmentParam } from '../../../shared/lib/router/utils/get-segment-param'
 import { INTERCEPTION_ROUTE_MARKERS } from '../../../shared/lib/router/utils/interception-routes'
-import type { Table, Route, Segment } from '../contracts/table.generated'
+import type { StaticAssetMeta } from '../../serve-static'
+import { buildFiles } from '../files'
+import type {
+  Table,
+  Route,
+  Segment,
+  Folder,
+  Enabled,
+} from '../contracts/table.generated'
+
+const debug = setupDebug('next:switchyard')
 
 /**
  * The route table Node sends Switchyard (src/server/switchyard/router). It
- * tells Switchyard which requests it may send straight to a route.go worker.
- * Switchyard goes direct only when Node would have passed the request to that
- * worker unchanged; everything else still goes to Node.
+ * tells Switchyard which requests it may answer with a build file or send
+ * straight to a route.go worker. Switchyard does so only when Node would have
+ * sent the same file, or passed the request to that worker unchanged;
+ * everything else still goes to Node.
  *
  * An app gets an empty table (a `reason`) when anything Node runs before
  * matching a route could apply: proxy.ts or proxy.go, `next.config` headers,
@@ -45,6 +58,8 @@ export type SwitchyardRouteTableInput = Readonly<{
   redirects: ReadonlyArray<{ internal?: boolean }>
   beforeFilesRewrites: readonly unknown[]
   afterFilesRewrites: readonly unknown[]
+  /** Files Switchyard answers, by request path with basePath. */
+  files: readonly Folder[]
   /** Paths without basePath, as the router's file lookup keeps them. */
   publicFiles: Iterable<string>
   appFiles: Iterable<string>
@@ -65,12 +80,13 @@ export function buildSwitchyardRouteTable(
 
   // Headers added when a rule matches (a deploymentId adds two). Their
   // sources carry no basePath, and Node matches them against the full path.
-  // One that only applies under /_next/ never meets a direct request (an app
-  // whose basePath starts with _next gets no direct routes); one that
-  // depends on a request header sends requests with that header to Node.
+  // One that only applies under /_next/data/ never meets a file or a direct
+  // request (an app whose basePath starts with _next gets no direct routes);
+  // one that depends on a request header sends requests with that header to
+  // Node.
   const nodeRequestHeaders = new Set<string>()
   for (const rule of input.onMatchHeaders) {
-    if (rule.source.startsWith('/_next/')) continue
+    if (rule.source.startsWith('/_next/data/')) continue
     const header = rule.has?.find((condition) => condition.type === 'header')
     if (!header?.key) {
       return { reason: 'headers' }
@@ -78,6 +94,37 @@ export function buildSwitchyardRouteTable(
     nodeRequestHeaders.add(header.key.toLowerCase())
   }
 
+  const workers = workerRoutes(input)
+  if ('reason' in workers) {
+    if (input.files.length === 0) return workers
+    debug('route.go requests go to Node (%s)', workers.reason)
+  }
+  const routes =
+    'reason' in workers ? { nodeExact: [], goExact: {}, dynamic: [] } : workers
+
+  return {
+    basePath: input.basePath,
+    maxHeaderBytes: input.maxHeaderBytes,
+    compress: input.compress,
+    files: input.files,
+    // Next.js's own files that aren't in `files`, and the legacy static/
+    // folder, whose contents the table doesn't list.
+    nodePrefixes: ['/_next/', '/static/'],
+    nodeRequestHeaders: [...nodeRequestHeaders],
+    ...routes,
+    direct: {
+      stripRequestHeaders: [...input.internalHeaders],
+      stripRequestHeaderPrefixes: ['x-next-internal-'],
+    },
+  }
+}
+
+function workerRoutes(
+  input: SwitchyardRouteTableInput
+):
+  | Exclude<Table, Enabled>
+  | Pick<Enabled, 'nodeExact' | 'goExact' | 'dynamic'> {
+  if (!input.goRoutes) return { reason: 'experimental.goRoutes is off' }
   const nodeExact = new Set<string>([...input.publicFiles, ...input.pageFiles])
   const goExact: Record<string, string> = {}
   for (const pathname of input.appFiles) {
@@ -111,28 +158,12 @@ export function buildSwitchyardRouteTable(
     return { reason: 'no route.go routes' }
   }
 
-  return {
-    basePath: input.basePath,
-    maxHeaderBytes: input.maxHeaderBytes,
-    compress: input.compress,
-    // Next.js's own files, and the legacy static/ folder, whose contents the
-    // table doesn't list.
-    nodePrefixes: ['/_next/', '/static/'],
-    nodeRequestHeaders: [...nodeRequestHeaders],
-    nodeExact: [...nodeExact].sort(),
-    goExact,
-    dynamic,
-    direct: {
-      stripRequestHeaders: [...input.internalHeaders],
-      stripRequestHeaderPrefixes: ['x-next-internal-'],
-    },
-  }
+  return { nodeExact: [...nodeExact].sort(), goExact, dynamic }
 }
 
 function ineligibleReason(
   input: SwitchyardRouteTableInput
 ): string | undefined {
-  if (!input.goRoutes) return 'experimental.goRoutes is off'
   if (input.hasMiddleware) return 'proxy'
   if (input.hasInstrumentation) return 'instrumentation'
   if (input.hasI18n) return 'i18n'
@@ -239,13 +270,40 @@ export type SwitchyardBuildOutput = Pick<
 export type SwitchyardConfig = Pick<
   NextConfigComplete | NextConfigRuntime,
   | 'distDir'
+  | 'deploymentId'
   | 'basePath'
   | 'i18n'
   | 'trailingSlash'
   | 'compress'
   | 'useFileSystemPublicRoutes'
 > & {
-  experimental: Pick<NextConfigRuntime['experimental'], 'goRoutes'>
+  experimental: Pick<
+    NextConfigRuntime['experimental'],
+    'goRoutes' | 'requestInsights'
+  >
+}
+
+function fileFolders(
+  dir: string,
+  config: SwitchyardConfig,
+  index: ReadonlyMap<string, StaticAssetMeta> | undefined
+): Folder[] {
+  // Request Insights records each asset in Node.
+  if (!index || config.experimental.requestInsights) return []
+  // The Turbopack test harness checks the deployment ID in an asset's query.
+  // Leave that check to Node. Outside the harness the query is ignored.
+  if (
+    process.env.__NEXT_TEST_MODE &&
+    process.env.IS_TURBOPACK_TEST &&
+    config.deploymentId
+  ) {
+    return []
+  }
+  return buildFiles(
+    config,
+    getRouterFolders(dir, config).nextStaticFolderPath,
+    index
+  )
 }
 
 export function collectSwitchyardRouteTable(
@@ -253,6 +311,8 @@ export function collectSwitchyardRouteTable(
     dir: string
     config: SwitchyardConfig
     build: SwitchyardBuildOutput
+    /** The files the Node server answers without looking them up on disk. */
+    staticAssetIndex: ReadonlyMap<string, StaticAssetMeta> | undefined
   }>
 ): SwitchyardRouteTable {
   const { config, build } = opts
@@ -275,6 +335,7 @@ export function collectSwitchyardRouteTable(
     redirects: customRoutes.redirects,
     beforeFilesRewrites: customRoutes.rewrites.beforeFiles,
     afterFilesRewrites: customRoutes.rewrites.afterFiles,
+    files: fileFolders(opts.dir, config, opts.staticAssetIndex),
     publicFiles: build.publicFolderItems,
     appFiles: build.appFiles,
     pageFiles: build.pageFiles,

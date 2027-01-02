@@ -40,7 +40,7 @@ const testTable = `{"contract":{"version":"` + contracts.TableVersion + `"},"bas
 "compress":true,"nodePrefixes":["/_next/"],"nodeRequestHeaders":["rsc"],
 "nodeExact":["/"],"goExact":{"/api/echo":"/api/echo/route"},
 "dynamic":[{"path":["api","users",{"param":"id"}],"go":"/api/users/[id]/route"}],
-"direct":{"stripRequestHeaders":["x-matched-path"],
+"files":[],"direct":{"stripRequestHeaders":["x-matched-path"],
 "stripRequestHeaderPrefixes":["x-next-internal-"]}}`
 
 func startDirect(t *testing.T, worker http.HandlerFunc) *directFixture {
@@ -87,7 +87,7 @@ func startDirectWithTimeout(t *testing.T, requestTimeout time.Duration, worker h
 	}
 	public := ln.Addr().(*net.TCPAddr)
 	toNode := node.New(nodeServer.Listener.Addr().String(), public, 4*time.Second, testToken)
-	fx.dispatch = dispatch.New(toNode)
+	fx.dispatch = dispatch.New(toNode, nil)
 	fx.goworker = goworker.New(toNode, public, 4*time.Second)
 	fx.workers = map[string]*goworker.Worker{}
 	clients := &node.Clients{}

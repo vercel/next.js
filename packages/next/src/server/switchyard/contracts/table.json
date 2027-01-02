@@ -8,7 +8,8 @@
     "nodeExact": "[]string",
     "goExact": "[string]string",
     "dynamic": "[]Route",
-    "direct": "Direct"
+    "direct": "Direct",
+    "files": "[]Folder"
   },
   "Direct": {
     "stripRequestHeaders": "[]string",
@@ -17,5 +18,17 @@
   "Route": {
     "path": "[]Segment",
     "go?": "string"
+  },
+  "Folder": {
+    "root": "string",
+    "cacheControl": "string",
+    "entries": "[string]Asset"
+  },
+  "Asset": {
+    "name": "string",
+    "contentType": "string",
+    "lastModified": "string",
+    "etag?": "string",
+    "compressible": "bool"
   }
 }

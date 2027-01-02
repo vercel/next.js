@@ -4,8 +4,9 @@
 // does the serving itself. It imports nothing from net/http, so any HTTP
 // implementation can call it.
 //
-// Decide selects a route.go worker for requests Node would pass through
-// unchanged. It selects the Node server for requests that need Node's routing.
+// Decide selects a build file or a route.go worker for requests Node would
+// answer with that file or pass through unchanged. It selects the Node server
+// for requests that need Node's routing.
 package router
 
 import (
@@ -28,6 +29,7 @@ type Table struct {
 	// Exact paths (basePath removed) that Node answers: public files, app
 	// and pages routes that aren't route.go.
 	nodeExact map[string]struct{}
+	files     []contracts.Folder
 	// Paths answered by a route.go, to its route id. A dynamic route's path
 	// (with brackets) can be in here too; no request path matches it.
 	goExact map[string]string
@@ -62,6 +64,7 @@ func Load(raw *contracts.Table) *Table {
 	}
 	t := &Table{
 		basePath:       raw.BasePath,
+		files:          raw.Files,
 		maxHeaderBytes: raw.MaxHeaderBytes,
 		nodePrefixes:   raw.NodePrefixes,
 		nodeHeaders:    make([]string, len(raw.NodeRequestHeaders)),

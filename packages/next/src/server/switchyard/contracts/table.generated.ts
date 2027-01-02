@@ -1,6 +1,6 @@
 // Code generated from table.json by generate.cjs. DO NOT EDIT.
 export const tableVersion =
-  'd4a9eacd1758412062bca8f76168d0db783694989df717f68ad6ed1f5803016f'
+  'b764060fca7ed048fc42c15ccbbe23355617198e2b7096af0188f1183173885f'
 
 export type Table = { readonly reason: string } | Enabled
 
@@ -19,6 +19,7 @@ export type Enabled = {
   readonly goExact: Readonly<Record<string, string>>
   readonly dynamic: ReadonlyArray<Route>
   readonly direct: Direct
+  readonly files: ReadonlyArray<Folder>
 }
 
 export type Direct = {
@@ -29,6 +30,20 @@ export type Direct = {
 export type Route = {
   readonly path: ReadonlyArray<Segment>
   readonly go?: string
+}
+
+export type Folder = {
+  readonly root: string
+  readonly cacheControl: string
+  readonly entries: Readonly<Record<string, Asset>>
+}
+
+export type Asset = {
+  readonly name: string
+  readonly contentType: string
+  readonly lastModified: string
+  readonly etag?: string
+  readonly compressible: boolean
 }
 
 export function writeTable(table: Table) {
