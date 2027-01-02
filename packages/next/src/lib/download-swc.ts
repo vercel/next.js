@@ -97,7 +97,7 @@ async function extractBinary(
     })
 
     // prune oldest versions in cache
-    for (let i = 0; i++; i < cacheFiles.length - MAX_VERSIONS_TO_CACHE) {
+    for (let i = 0; i < cacheFiles.length - MAX_VERSIONS_TO_CACHE; i++) {
       await fs.promises
         .unlink(path.join(cacheDirectory, cacheFiles[i]))
         .catch(() => {})
