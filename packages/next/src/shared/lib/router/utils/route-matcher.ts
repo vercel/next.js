@@ -2,6 +2,7 @@ import type { Group } from './route-regex'
 import { DecodeError } from '../../utils'
 import type { Params } from '../../../../server/request/params'
 import { safeRouteMatcher } from './route-match-utils'
+import { setOwn } from './own-property'
 
 export interface RouteMatchFn {
   (pathname: string): false | Params
@@ -37,11 +38,11 @@ export function getRouteMatcher({
       const [key, group] = groupEntries[i]
       const match = routeMatch[group.pos]
       if (match !== undefined) {
-        if (group.repeat) {
-          params[key] = match.split('/').map(decodeParam)
-        } else {
-          params[key] = decodeParam(match)
-        }
+        setOwn(
+          params,
+          key,
+          group.repeat ? match.split('/').map(decodeParam) : decodeParam(match)
+        )
       }
     }
 

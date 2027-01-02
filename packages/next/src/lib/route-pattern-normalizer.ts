@@ -1,4 +1,5 @@
 import type { Token } from 'next/dist/compiled/path-to-regexp'
+import { setOwn } from '../shared/lib/router/utils/own-property'
 
 /**
  * Route pattern normalization utilities for path-to-regexp compatibility.
@@ -128,7 +129,7 @@ export function stripParameterSeparators(
     if (typeof value === 'string') {
       if (value.startsWith(PARAM_SEPARATOR)) {
         if (!cleaned) cleaned = { ...params }
-        cleaned[key] = value.slice(PARAM_SEPARATOR.length)
+        setOwn(cleaned, key, value.slice(PARAM_SEPARATOR.length))
       }
     } else if (Array.isArray(value)) {
       let arrayChanged = false
@@ -143,10 +144,14 @@ export function stripParameterSeparators(
       }
       if (arrayChanged) {
         if (!cleaned) cleaned = { ...params }
-        cleaned[key] = value.map((item) =>
-          typeof item === 'string' && item.startsWith(PARAM_SEPARATOR)
-            ? item.slice(PARAM_SEPARATOR.length)
-            : item
+        setOwn(
+          cleaned,
+          key,
+          value.map((item) =>
+            typeof item === 'string' && item.startsWith(PARAM_SEPARATOR)
+              ? item.slice(PARAM_SEPARATOR.length)
+              : item
+          )
         )
       }
     }
