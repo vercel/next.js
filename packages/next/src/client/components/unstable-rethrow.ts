@@ -1,4 +1,4 @@
-import { isHangingPromiseRejectionError } from '../../server/dynamic-rendering-utils'
+import { isHangingPromiseRejectionError } from '../../server/hanging-promise-rejection-error'
 import { isBailoutToCSRError } from '../../shared/lib/lazy-dynamic/bailout-to-csr'
 import { isNextRouterError } from './is-next-router-error'
 import { isPrerenderInterruptedError } from '../../server/app-render/dynamic-rendering'

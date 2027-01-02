@@ -13,31 +13,7 @@ import type {
 } from './app-render/work-unit-async-storage.external'
 import { workUnitAsyncStorage } from './app-render/work-unit-async-storage.external'
 import { getServerReact, getClientReact } from './runtime-reacts.external'
-
-export function isHangingPromiseRejectionError(
-  err: unknown
-): err is HangingPromiseRejectionError {
-  if (typeof err !== 'object' || err === null || !('digest' in err)) {
-    return false
-  }
-
-  return err.digest === HANGING_PROMISE_REJECTION
-}
-
-const HANGING_PROMISE_REJECTION = 'HANGING_PROMISE_REJECTION'
-
-class HangingPromiseRejectionError extends Error {
-  public readonly digest = HANGING_PROMISE_REJECTION
-
-  constructor(
-    public readonly route: string,
-    public readonly expression: string
-  ) {
-    super(
-      `During prerendering, ${expression} rejects when the prerender is complete. Typically these errors are handled by React but if you move ${expression} to a different context by using \`setTimeout\`, \`after\`, or similar functions you may observe this error and you should handle it in that context. This occurred at route "${route}".`
-    )
-  }
-}
+import { HangingPromiseRejectionError } from './hanging-promise-rejection-error'
 
 const CLIENT_HOOK_DYNAMIC = 'CLIENT_HOOK_DYNAMIC'
 
