@@ -22,7 +22,10 @@ export function registerHook(swcOptions: SWCOptions) {
       // calling oldJSHook throws ERR_REQUIRE_ESM, so run _compile manually
       // TODO: investigate if we can remove readFileSync
       const content = readFileSync(oldFilename, 'utf8')
-      const { code } = transformSync(content, swcOptions)
+      const { code } = transformSync(content, {
+        ...swcOptions,
+        filename: oldFilename,
+      })
       mod._compile(code, oldFilename)
     }
   }
@@ -33,7 +36,7 @@ export function registerHook(swcOptions: SWCOptions) {
       const _compile = mod._compile
 
       mod._compile = function (code: string, filename: string) {
-        const swc = transformSync(code, swcOptions)
+        const swc = transformSync(code, { ...swcOptions, filename })
         return _compile.call(this, swc.code, filename)
       }
 

@@ -1,0 +1,3 @@
+{
+  "extends": ["./tsconfig.first.json", "./tsconfig.last.json"]
+}

@@ -4,7 +4,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::Value as JsonValue;
 use turbo_rcstr::{RcStr, rcstr};
-use turbo_tasks::{FxIndexMap, ResolvedVc, ValueDefault, Vc};
+use turbo_tasks::{FxIndexMap, FxIndexSet, ResolvedVc, ValueDefault, Vc};
 use turbo_tasks_fs::{FileContent, FileJsonContent, FileSystemPath, FileSystemPathOption};
 use turbopack_core::{
     asset::Asset,
@@ -46,20 +46,30 @@ async fn json_only(resolve_options: Vc<ResolveOptions>) -> Result<Vc<ResolveOpti
 
 type TsConfig = (Vc<FileJsonContent>, ResolvedVc<Box<dyn Source>>);
 
+/// Reads a tsconfig and all configs that it extends, ordered from the highest to the lowest
+/// precedence.
 #[tracing::instrument(skip_all)]
 pub async fn read_tsconfigs(
-    mut data: Vc<FileContent>,
-    mut tsconfig: ResolvedVc<Box<dyn Source>>,
+    data: Vc<FileContent>,
+    tsconfig: ResolvedVc<Box<dyn Source>>,
     resolve_options: Vc<ResolveOptions>,
 ) -> Result<Vec<TsConfig>> {
     let mut configs = Vec::new();
     let resolve_options = json_only(resolve_options);
-    loop {
+    // A config that is extended more than once only matters where it has the highest precedence.
+    // Skipping it after that also stops at circular `extends`.
+    let mut visited = FxIndexSet::default();
+    let mut stack = vec![(data, tsconfig)];
+    while let Some((data, tsconfig)) = stack.pop() {
+        if !visited.insert(tsconfig.ident().await?.path.clone()) {
+            continue;
+        }
+
         // tsc ignores empty config files.
         if let FileContent::Content(file) = &*data.await?
             && file.content().is_empty()
         {
-            break;
+            continue;
         }
 
         let parsed_data = data.parse_json_with_comments();
@@ -86,12 +96,16 @@ pub async fn read_tsconfigs(
             }
             FileJsonContent::Content(json) => {
                 configs.push((parsed_data, tsconfig));
-                if let Some(extends) = json["extends"].as_str() {
-                    let resolved = resolve_extends(*tsconfig, extends, resolve_options).await?;
-                    if let Some(source) = resolved {
-                        data = source.content().file_content();
-                        tsconfig = source;
-                        continue;
+                let extends = match &json["extends"] {
+                    JsonValue::Array(extends) => extends.as_slice(),
+                    extends => std::slice::from_ref(extends),
+                };
+                // Later entries override earlier ones, so they are popped from the stack first.
+                for extends in extends.iter().filter_map(|extends| extends.as_str()) {
+                    if let Some(source) =
+                        resolve_extends(*tsconfig, extends, resolve_options).await?
+                    {
+                        stack.push((source.content().file_content(), source));
                     } else {
                         TsConfigIssue {
                             severity: IssueSeverity::Error,
@@ -106,7 +120,6 @@ pub async fn read_tsconfigs(
                 }
             }
         }
-        break;
     }
     Ok(configs)
 }
