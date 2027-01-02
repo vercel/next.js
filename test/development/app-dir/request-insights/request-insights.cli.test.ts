@@ -133,6 +133,108 @@ describe('request insights', () => {
     })
   })
 
+  it('separates cold compilation from slow fetches', async () => {
+    const compile = {
+      name: 'compile-path',
+      startTime: 101,
+      durationMs: 1200,
+      attributes: { 'next.span_type': 'compile-path' },
+    } satisfies RequestInsight['spans'][number]
+    const fetch = {
+      startTime: 101,
+      durationMs: 1500,
+      statusCode: 200,
+      cacheStatus: 'skip',
+      method: 'GET',
+      url: 'https://example.com/reports',
+    } satisfies RequestInsight['fetches'][number]
+    const coldOnly = {
+      ...createRequest(1),
+      requestId: 'cold-only',
+      durationMs: 1600,
+      spans: [compile],
+    } satisfies RequestInsight
+    const coldWithFetch = {
+      ...coldOnly,
+      requestId: 'cold-with-fetch',
+      fetches: [fetch],
+    } satisfies RequestInsight
+
+    const cold = await runWithResponse({ requests: [coldOnly] }, [
+      'get',
+      'cold-only',
+    ])
+    expect(cold.result.stdout).toContain('Treat this delay as cold compilation')
+
+    const slow = await runWithResponse({ requests: [coldWithFetch] }, [
+      'get',
+      'cold-with-fetch',
+    ])
+    expect(slow.result.stdout).toContain(
+      'Compilation took 1.20 s, but a fetch or application span took 1.50 s'
+    )
+
+    const moderate = await runWithResponse(
+      {
+        requests: [
+          {
+            ...coldWithFetch,
+            requestId: 'cold-moderate-fetch',
+            durationMs: 2100,
+            fetches: [{ ...fetch, durationMs: 900 }],
+          },
+        ],
+      },
+      ['get', 'cold-moderate-fetch']
+    )
+    expect(moderate.result.stdout).toContain(
+      'Compilation took 1.20 s, but a fetch or application span took 900 ms'
+    )
+
+    const enclosed = await runWithResponse(
+      {
+        requests: [
+          {
+            ...coldOnly,
+            requestId: 'cold-enclosed',
+            spans: [
+              compile,
+              {
+                name: 'GET /reports',
+                category: 'opentelemetry',
+                startTime: 100,
+                durationMs: 1600,
+              },
+            ],
+          },
+        ],
+      },
+      ['get', 'cold-enclosed']
+    )
+    expect(enclosed.result.stdout).toContain(
+      'Treat this delay as cold compilation'
+    )
+
+    const incidental = await runWithResponse(
+      {
+        requests: [
+          {
+            ...coldOnly,
+            requestId: 'cold-incidental',
+            spans: [{ ...compile, durationMs: 40 }],
+          },
+        ],
+      },
+      ['get', 'cold-incidental']
+    )
+    expect(incidental.result.stdout).not.toContain('Compilation took')
+
+    const listed = await runWithResponse({ requests: [coldOnly] }, ['list'])
+    expect(listed.result.stdout).toContain(
+      'slow: run `npx --no-install next experimental-request-insights get cold-onl`'
+    )
+  })
+
   it('lists bounded summaries matching a route template or URL pathname', async () => {
     const templateMatch = {
       ...createRequest(1),
@@ -186,6 +288,52 @@ describe('request insights', () => {
         url: '/products/blue?query=redacted',
       }),
     ])
+  })
+
+  it('filters completed requests by duration before applying the limit', async () => {
+    const slow = {
+      ...createRequest(1),
+      route: '/reports',
+      durationMs: 2500,
+    }
+    const atThreshold = {
+      ...createRequest(2),
+      route: '/reports',
+      durationMs: 2000,
+    }
+    const pending = {
+      ...createRequest(3),
+      route: '/reports',
+      durationMs: undefined,
+    }
+    const body = { requests: [slow, atThreshold, pending] }
+    const filtered = await runWithResponse(body, [
+      'list',
+      '--route',
+      '/reports',
+      '--longer-than=2s',
+      '--limit',
+      '1',
+      '--json',
+    ])
+    expect(filtered.result.code).toBe(0)
+    expect(JSON.parse(filtered.result.stdout).requests).toEqual([
+      expect.objectContaining({ requestId: slow.requestId }),
+    ])
+
+    const empty = await runWithResponse(body, [
+      'list',
+      '--route',
+      '/reports',
+      '--longer-than=3s',
+    ])
+    expect(empty.result.stdout).toContain(
+      'No retained requests longer than 3.00 s match "/reports".'
+    )
+
+    const invalid = await runWithResponse(body, ['list', '--longer-than=0s'])
+    expect(invalid.result.code).not.toBe(0)
+    expect(invalid.result.stderr).toContain('Expected a positive duration')
   })
 
   it.each([
