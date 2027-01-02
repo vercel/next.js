@@ -879,7 +879,7 @@ async function getProducts() {
 }
 ```
 
-> **Good to know:** Reading uncached or runtime data in a `GET` handler bails out of prerendering by **throwing**. A `try/catch` you already have around other operations will catch that bail-out. If the `catch` block logs the error, it adds noise to the build output. Set `experimental.hideLogsAfterAbort: true` to hide logs emitted after a bail-out.
+> **Good to know:** Reading uncached or runtime data in a `GET` handler bails out of prerendering by **throwing**. A `try/catch` you already have around other operations will catch that bail-out. If the `catch` block logs the error, it adds noise to the build output. Call [`unstable_rethrow(error)`](/docs/app/api-reference/functions/unstable_rethrow) first in the `catch` block to pass the bail-out back to Next.js. To only hide logs emitted after a bail-out, without changing what your `catch` block does, set `experimental.hideLogsAfterAbort: true`.
 
 ### Sitemaps that read the current time or random values
 

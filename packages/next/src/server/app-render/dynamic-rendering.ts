@@ -293,7 +293,7 @@ export function abortAndThrowOnSynchronousRequestDataAccess(
     }
   }
   throw createPrerenderInterruptedError(
-    `Route ${route} needs to bail out of prerendering at this point because it used ${expression}.`
+    `Route ${route} needs to bail out of prerendering at this point because it used ${expression}. This is expected and is normally handled by Next.js. If a \`try/catch\` in your code received this error, call \`unstable_rethrow(error)\` before handling other errors. Learn more: https://nextjs.org/docs/app/api-reference/functions/unstable_rethrow`
   )
 }
 

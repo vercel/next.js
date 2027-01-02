@@ -57,6 +57,16 @@ If a route segment is marked to throw an error unless it's static, a Request-tim
 - `fetch(..., { cache: 'no-store' })`
 - `fetch(..., { next: { revalidate: 0 } })`
 
+### With Cache Components
+
+When [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) is enabled, Next.js also uses errors to stop prerendering. A `catch` block around any of the following can receive one of these errors during `next build`, even when the build succeeds:
+
+- The Request-time APIs listed above, and [`connection()`](/docs/app/api-reference/functions/connection)
+- Uncached `fetch` requests
+- Request properties in a `GET` [Route Handler](/docs/app/getting-started/route-handlers#with-cache-components), such as `request.url`, `request.headers`, and `request.cookies`
+
+Call `unstable_rethrow` first in the `catch` block so that these errors are not logged or handled as application errors.
+
 > **Good to know**:
 >
 > - This method should be called at the top of the catch block, passing the error object as its only argument. It can also be used within a `.catch` handler of a promise.
