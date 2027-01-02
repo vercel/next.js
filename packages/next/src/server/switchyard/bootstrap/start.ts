@@ -16,7 +16,12 @@ import type {
   NativeRouteManager,
   NativeRouteWorkerEvent,
 } from '../../lib/native-route.external'
+import { lookupRouteDefinition } from '../../lib/router-utils/read-build-output'
 import { writeTable } from '../contracts/table.generated'
+import type {
+  collectSwitchyardRouteTable,
+  SwitchyardRouteTable,
+} from '../router/table'
 import { SWITCHYARD_ENV, SWITCHYARD_TOKEN_ENV } from './env'
 import { formatHostname } from '../../lib/format-hostname'
 import { printAndExit } from '../../lib/utils'
@@ -113,8 +118,13 @@ export async function startSwitchyard(
               if (!workers) {
                 const { NativeRouteManager } =
                   require('../../lib/native-route.external') as typeof import('../../lib/native-route.external')
+                const distDir = path.join(
+                  path.resolve(app.dir),
+                  app.config.distDir
+                )
+                const pages = directPages(app, table, distDir)
                 workers = new NativeRouteManager(
-                  path.join(path.resolve(app.dir), app.config.distDir),
+                  distDir,
                   false,
                   'reason' in table
                     ? undefined
@@ -125,7 +135,8 @@ export async function startSwitchyard(
                           event.address
                         )
                         front.send(event)
-                      }
+                      },
+                  pages
                 )
               }
               return workers.invoke(...args)
@@ -141,6 +152,38 @@ export async function startSwitchyard(
         },
       }
     },
+  })
+}
+
+type RouteTableInput = Parameters<typeof collectSwitchyardRouteTable>[0]
+
+// The route.go routes Switchyard can send to a worker. One executable can hold
+// several, so the worker manager announces all of them when it starts it.
+function directPages(
+  { build }: RouteTableInput,
+  table: SwitchyardRouteTable,
+  distDir: string
+) {
+  if ('reason' in table) return undefined
+  const direct = new Set(Object.values(table.goExact))
+  for (const route of table.dynamic) {
+    if (route.go) direct.add(route.go)
+  }
+  const serverDir = path.join(distDir, 'server')
+  return Array.from(build.appFiles).flatMap((pathname) => {
+    const route = lookupRouteDefinition(
+      build.routeDefinitions,
+      'appFile',
+      pathname,
+      undefined
+    )
+    if (!route || !direct.has(route.page)) return []
+    // With forward slashes, as a request names the entry on Windows too.
+    const entry = path
+      .relative(serverDir, route.filename)
+      .split(path.sep)
+      .join('/')
+    return [{ page: route.page, pathname, entry }]
   })
 }
 
