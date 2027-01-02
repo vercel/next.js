@@ -102,29 +102,32 @@ export type VaryPath = Opaque<
 // of the route tree.
 export type PartialVaryPath = Opaque<VaryPathNode, 'PartialVaryPath'>
 
+function createNode(
+  id: VaryParamId | null,
+  value: string | null | FallbackType,
+  isRootParam: boolean,
+  parent: VaryPathNode | null
+): VaryPathNode {
+  return { id, value, isRootParam, parent }
+}
+
 export function getRouteVaryPath(
   pathname: NormalizedPathname,
   search: NormalizedSearch,
   nextUrl: NormalizedNextUrl | null
 ): RouteVaryPath {
   // requestKey -> searchParams -> nextUrl
-  const varyPath: VaryPathNode = {
-    id: null,
-    value: pathname,
-    isRootParam: false,
-    parent: {
-      id: SEARCH_PARAMS_VARY_ID,
-      value: search,
-      isRootParam: false,
-      parent: {
-        id: null,
-        value: nextUrl,
-        isRootParam: false,
-        parent: null,
-      },
-    },
-  }
-  return varyPath as RouteVaryPath
+  return createNode(
+    null,
+    pathname,
+    false,
+    createNode(
+      SEARCH_PARAMS_VARY_ID,
+      search,
+      false,
+      createNode(null, nextUrl, false, null)
+    )
+  ) as RouteVaryPath
 }
 
 export function getFulfilledRouteVaryPath(
@@ -136,23 +139,17 @@ export function getFulfilledRouteVaryPath(
   // This is called when a route's data is fulfilled. The cache entry will be
   // re-keyed based on which inputs the response varies by.
   // requestKey -> searchParams -> nextUrl
-  const varyPath: VaryPathNode = {
-    id: null,
-    value: pathname,
-    isRootParam: false,
-    parent: {
-      id: SEARCH_PARAMS_VARY_ID,
-      value: search,
-      isRootParam: false,
-      parent: {
-        id: null,
-        value: couldBeIntercepted ? nextUrl : Fallback,
-        isRootParam: false,
-        parent: null,
-      },
-    },
-  }
-  return varyPath as RouteVaryPath
+  return createNode(
+    null,
+    pathname,
+    false,
+    createNode(
+      SEARCH_PARAMS_VARY_ID,
+      search,
+      false,
+      createNode(null, couldBeIntercepted ? nextUrl : Fallback, false, null)
+    )
+  ) as RouteVaryPath
 }
 
 export function appendLayoutVaryPath(
@@ -161,13 +158,12 @@ export function appendLayoutVaryPath(
   paramName: string,
   isRootParam: boolean
 ): PartialVaryPath {
-  const varyPathPart: VaryPathNode = {
-    id: paramName,
-    value: cacheKey,
+  return createNode(
+    paramName,
+    cacheKey,
     isRootParam,
-    parent: parentPath,
-  }
-  return varyPathPart as PartialVaryPath
+    parentPath
+  ) as PartialVaryPath
 }
 
 export function finalizeVaryPath(
@@ -179,22 +175,11 @@ export function finalizeVaryPath(
   partialVaryPath: PartialVaryPath | null
 ): VaryPath {
   // requestKey -> [searchParams] -> pathParams
-  let parent: VaryPathNode | null = partialVaryPath
-  if (searchParams !== null) {
-    parent = {
-      id: SEARCH_PARAMS_VARY_ID,
-      value: searchParams,
-      isRootParam: false,
-      parent: partialVaryPath,
-    }
-  }
-  const varyPath: VaryPathNode = {
-    id: null,
-    value: requestKey,
-    isRootParam: false,
-    parent,
-  }
-  return varyPath as VaryPath
+  const parent =
+    searchParams !== null
+      ? createNode(SEARCH_PARAMS_VARY_ID, searchParams, false, partialVaryPath)
+      : partialVaryPath
+  return createNode(null, requestKey, false, parent) as VaryPath
 }
 
 export function getPartialVaryPath(
@@ -203,10 +188,11 @@ export function getPartialVaryPath(
   // This is the inverse of finalizeVaryPath: strip the request key, and the
   // search params entry if there is one.
   const parent = finalizedVaryPath.parent
-  if (parent !== null && parent.id === SEARCH_PARAMS_VARY_ID) {
-    return parent.parent as PartialVaryPath | null
-  }
-  return parent as PartialVaryPath | null
+  return (
+    parent !== null && parent.id === SEARCH_PARAMS_VARY_ID
+      ? parent.parent
+      : parent
+  ) as PartialVaryPath | null
 }
 
 export function getSegmentVaryPathForRequest<TData>(
@@ -231,15 +217,29 @@ export function getSegmentVaryPathForRequest<TData>(
   // TODO: Rather than create a new list object just to access the cache, the
   // plan is to add the concept of a "vary mask". This will represent all the
   // params that can be treated as Fallback. (Or perhaps the inverse.)
-  if (stage === AppStage.Shell) {
-    // The shell reduces param-dependent content to fallbacks, whether a
-    // runtime render produced it or we cut it from a static response. So we
-    // can reuse it for any value of the non-root params, and we key it at the
-    // shell vary path. That's the vary path with every non-root param
-    // replaced by Fallback. Root params keep their values.
-    return tree.shellVaryPath
-  }
-  return tree.varyPath
+  //
+  // For AppStage.Shell, the shell reduces param-dependent content to fallbacks,
+  // whether a runtime render produced it or we cut it from a static response.
+  // So we can reuse it for any value of the non-root params, and we key it at
+  // the shell vary path (every non-root param replaced by Fallback; root params
+  // keep their values).
+  return stage === AppStage.Shell ? tree.shellVaryPath : tree.varyPath
+}
+
+function replaceSearchParams(
+  originalVaryPath: VaryPath,
+  search: NormalizedSearch | FallbackType
+): VaryPath {
+  // requestKey -> searchParams -> pathParams
+  //               ^ This part gets replaced with `search` when present
+  const parent = originalVaryPath.parent
+  return parent !== null && parent.id === SEARCH_PARAMS_VARY_ID
+    ? finalizeVaryPath(
+        originalVaryPath.value,
+        search,
+        parent.parent as PartialVaryPath | null
+      )
+    : originalVaryPath
 }
 
 /**
@@ -252,49 +252,16 @@ export function getStaticSegmentVaryPathForRequest<TData>(
   stage: AppStage,
   tree: RouteTree<TData>
 ): VaryPath {
-  if (stage === AppStage.Shell) {
-    return tree.shellVaryPath
-  }
-  // The vary path includes a search params entry only when the segment varies
-  // on search params.
-  const originalVaryPath = tree.varyPath
-  const searchParamsVaryPath = originalVaryPath.parent
-  if (
-    searchParamsVaryPath !== null &&
-    searchParamsVaryPath.id === SEARCH_PARAMS_VARY_ID
-  ) {
-    // Rebuild the vary path with the search params replaced by Fallback.
-    //
-    // requestKey -> searchParams -> pathParams
-    //               ^ This part gets replaced with Fallback
-    return finalizeVaryPath(
-      originalVaryPath.value,
-      Fallback,
-      getPartialVaryPath(originalVaryPath)
-    )
-  }
-  return originalVaryPath
+  return stage === AppStage.Shell
+    ? tree.shellVaryPath
+    : replaceSearchParams(tree.varyPath, Fallback)
 }
 
 export function cloneVaryPathWithNewSearchParams(
   originalVaryPath: VaryPath,
   newSearch: NormalizedSearch
 ): VaryPath {
-  // requestKey -> searchParams -> pathParams
-  //               ^ This part gets replaced with newSearch
-  const searchParamsVaryPath = originalVaryPath.parent
-  if (
-    searchParamsVaryPath === null ||
-    searchParamsVaryPath.id !== SEARCH_PARAMS_VARY_ID
-  ) {
-    // No search params entry; nothing to replace.
-    return originalVaryPath
-  }
-  return finalizeVaryPath(
-    originalVaryPath.value,
-    newSearch,
-    getPartialVaryPath(originalVaryPath)
-  )
+  return replaceSearchParams(originalVaryPath, newSearch)
 }
 
 /**
@@ -306,16 +273,16 @@ export function cloneVaryPathWithNewSearchParams(
 export function getRenderedSearchFromVaryPath(
   varyPath: VaryPath
 ): NormalizedSearch | null {
-  let node: VaryPathNode | null = varyPath
-  while (node !== null) {
-    if (node.id === SEARCH_PARAMS_VARY_ID) {
-      const search = node.value
-      if (typeof search === 'string') {
-        return search as NormalizedSearch
-      }
-      return null
-    }
+  for (
+    let node: VaryPathNode | null = varyPath;
+    node !== null;
     node = node.parent
+  ) {
+    if (node.id === SEARCH_PARAMS_VARY_ID) {
+      return typeof node.value === 'string'
+        ? (node.value as NormalizedSearch)
+        : null
+    }
   }
   return null
 }
@@ -342,12 +309,10 @@ export function compareParams(
   let next: VaryPathNode | null = nextVaryPath
   let change = ParamsChange.None
   while (current !== null && next !== null) {
-    if (current.value !== next.value) {
-      const id = current.id
-      if (id === null) {
-        // The request key. Callers check that the route structure matches
-        // first, so it's always the same.
-      } else if (id === SEARCH_PARAMS_VARY_ID) {
+    // Skip structural nodes (id === null, e.g. the request key); callers check
+    // that the route structure matches first, so they are always the same.
+    if (current.value !== next.value && current.id !== null) {
+      if (current.id === SEARCH_PARAMS_VARY_ID) {
         change = ParamsChange.SearchParams
       } else {
         return ParamsChange.PathParam
@@ -373,33 +338,43 @@ export function didReadChangedParam(
   let next: VaryPathNode | null = nextVaryPath
   let total: Set<VaryParamId> | null = null
   while (current !== null && next !== null) {
-    if (current.value !== next.value) {
-      const id = current.id
-      if (id === null) {
-        // The request key. Callers check that the route structure matches
-        // first, so it's always the same.
-      } else {
-        if (total === null) {
-          if (varyParams === null) {
-            // We don't know. Assume it read the param.
-            return true
-          }
-          total = readVaryParams(varyParams)
-          if (total === null) {
-            // The render hasn't finished, or it aborted. Assume it read the
-            // param.
-            return true
-          }
-        }
-        if (total.has(id)) {
+    if (current.value !== next.value && current.id !== null) {
+      if (total === null) {
+        // If we don't know (varyParams is null), or the render hasn't finished
+        // or aborted (readVaryParams returns null), assume it read the param.
+        if (
+          varyParams === null ||
+          (total = readVaryParams(varyParams)) === null
+        ) {
           return true
         }
+      }
+      if (total.has(current.id)) {
+        return true
       }
     }
     current = current.parent
     next = next.parent
   }
   return false
+}
+
+function cloneVaryPath(
+  original: VaryPathNode,
+  varyParams: Set<VaryParamId> | null
+): VaryPath {
+  // If the id is null, this node is not a param (e.g., it's a request key).
+  // Otherwise keep the original value if in `varyParams` (for fulfilled paths)
+  // or if it's a root param (for shell paths), else replace with Fallback.
+  const keep =
+    original.id === null ||
+    (varyParams !== null ? varyParams.has(original.id) : original.isRootParam)
+  return createNode(
+    original.id,
+    keep ? original.value : Fallback,
+    original.isRootParam,
+    original.parent === null ? null : cloneVaryPath(original.parent, varyParams)
+  ) as VaryPath
 }
 
 export function getFulfilledSegmentVaryPath(
@@ -410,26 +385,11 @@ export function getFulfilledSegmentVaryPath(
   // depends on. Params that are NOT in the varyParams set are replaced with
   // Fallback, allowing the cache entry to be reused across different values of
   // those params.
-
+  //
   // This is called when a segment is fulfilled with data from the server. The
   // varyParams set comes from the server and indicates which params were
   // accessed during rendering.
-  const clone: VaryPathNode = {
-    id: original.id,
-    // If the id is null, this node is not a param (e.g., it's a request key).
-    // If the id is in the varyParams set, keep the original value.
-    // Otherwise, replace with Fallback to make it reusable.
-    value:
-      original.id === null || varyParams.has(original.id)
-        ? original.value
-        : Fallback,
-    isRootParam: original.isRootParam,
-    parent:
-      original.parent === null
-        ? null
-        : getFulfilledSegmentVaryPath(original.parent, varyParams),
-  }
-  return clone as VaryPath
+  return cloneVaryPath(original, varyParams)
 }
 
 export function getShellSegmentVaryPath(original: VaryPathNode): VaryPath {
@@ -441,17 +401,5 @@ export function getShellSegmentVaryPath(original: VaryPathNode): VaryPath {
   // them. Accordingly, we keep the concrete value of structural nodes (request
   // keys, etc.) and root param nodes, and replace every other param node (non-
   // root path params and search params) with Fallback.
-  const clone: VaryPathNode = {
-    id: original.id,
-    value:
-      original.id === null || original.isRootParam === true
-        ? original.value
-        : Fallback,
-    isRootParam: original.isRootParam,
-    parent:
-      original.parent === null
-        ? null
-        : getShellSegmentVaryPath(original.parent),
-  }
-  return clone as VaryPath
+  return cloneVaryPath(original, null)
 }

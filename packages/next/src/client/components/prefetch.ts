@@ -3,7 +3,7 @@ import type { CacheNode } from '../../shared/lib/app-router-types'
 import type { PrefetchOptions } from '../../shared/lib/app-router-context.shared-runtime'
 import { createPrefetchURL } from './app-router-utils'
 import { getCurrentAppRouterState } from './app-router-instance'
-import { isJavaScriptURLString } from '../lib/javascript-url'
+import { assertNotJavaScriptURL } from '../lib/javascript-url'
 import { createCacheKey } from './segment-cache/cache-key'
 import { schedulePrefetchTask } from './segment-cache/scheduler'
 import { AppStage, PrefetchPriority } from './segment-cache/types'
@@ -18,11 +18,7 @@ import { AppStage, PrefetchPriority } from './segment-cache/types'
  * don't need to dispatch an action.
  */
 export function prefetchRoute(href: string, options?: PrefetchOptions): void {
-  if (isJavaScriptURLString(href)) {
-    throw new Error(
-      'Next.js has blocked a javascript: URL as a security precaution.'
-    )
-  }
+  assertNotJavaScriptURL(href)
   const state = getCurrentAppRouterState()
   if (state === null) {
     throw new Error(

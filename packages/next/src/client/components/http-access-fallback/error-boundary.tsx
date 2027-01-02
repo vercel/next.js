@@ -15,7 +15,6 @@ import type React from 'react'
 import { Component, useContext } from 'react'
 import { useUntrackedPathname } from '../navigation-untracked'
 import {
-  HTTPAccessErrorStatus,
   getAccessFallbackHTTPStatus,
   getAccessFallbackErrorTypeByStatus,
   isHTTPAccessFallbackError,
@@ -114,22 +113,19 @@ class HTTPAccessFallbackErrorBoundary extends Component<
   render() {
     const { notFound, forbidden, unauthorized, children } = this.props
     const { triggeredStatus } = this.state
-    const errorComponents = {
-      [HTTPAccessErrorStatus.NOT_FOUND]: notFound,
-      [HTTPAccessErrorStatus.FORBIDDEN]: forbidden,
-      [HTTPAccessErrorStatus.UNAUTHORIZED]: unauthorized,
-    }
 
     if (triggeredStatus) {
-      const isNotFound =
-        triggeredStatus === HTTPAccessErrorStatus.NOT_FOUND && notFound
-      const isForbidden =
-        triggeredStatus === HTTPAccessErrorStatus.FORBIDDEN && forbidden
-      const isUnauthorized =
-        triggeredStatus === HTTPAccessErrorStatus.UNAUTHORIZED && unauthorized
+      const fallback =
+        triggeredStatus === 404
+          ? notFound
+          : triggeredStatus === 403
+            ? forbidden
+            : triggeredStatus === 401
+              ? unauthorized
+              : null
 
       // If there's no matched boundary in this layer, keep throwing the error by rendering the children
-      if (!(isNotFound || isForbidden || isUnauthorized)) {
+      if (!fallback) {
         return children
       }
 
@@ -142,7 +138,7 @@ class HTTPAccessFallbackErrorBoundary extends Component<
               content={getAccessFallbackErrorTypeByStatus(triggeredStatus)}
             />
           )}
-          {errorComponents[triggeredStatus]}
+          {fallback}
         </>
       )
     }
@@ -162,10 +158,13 @@ export function HTTPAccessFallbackBoundary({
   // boundaries for the missing params shell. When this runs on the client
   // (where these error can occur), we will get the correct pathname.
   const pathname = useUntrackedPathname()
-  const missingSlots = useContext(MissingSlotContext)
-  const hasErrorFallback = !!(notFound || forbidden || unauthorized)
+  const missingSlots =
+    process.env.NODE_ENV === 'development'
+      ? // eslint-disable-next-line react-hooks/rules-of-hooks
+        useContext(MissingSlotContext)
+      : undefined
 
-  if (hasErrorFallback) {
+  if (notFound || forbidden || unauthorized) {
     return (
       <HTTPAccessFallbackErrorBoundary
         pathname={pathname}

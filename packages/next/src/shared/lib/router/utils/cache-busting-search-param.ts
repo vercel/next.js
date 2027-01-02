@@ -9,38 +9,28 @@ import type {
 export const CACHE_BUSTING_SEARCH_PARAM_DIGEST_BYTES = 12
 const textEncoder = new TextEncoder()
 
-function encodeCacheBustingSearchParam(bytes: Uint8Array): string {
-  let binary = ''
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i])
-  }
+type PrefetchHeader =
+  | typeof NEXT_ROUTER_PREFETCH_STATIC
+  | typeof NEXT_ROUTER_PREFETCH_RUNTIME_PREFETCH
+  | typeof NEXT_ROUTER_PREFETCH_RUNTIME_SHELL
+  | typeof NEXT_ROUTER_PREFETCH_RUNTIME_NAVIGATION
+  | '0'
+  | undefined
 
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-}
+type HeaderVal = string | string[] | undefined
 
-function normalizeCacheBustingInput(
-  value: string | string[] | undefined
-): string {
-  if (value === undefined) {
-    return '0'
-  }
-  return Array.isArray(value) ? value.join(',') : value
+function norm(v: HeaderVal): string {
+  return v === undefined ? '0' : Array.isArray(v) ? v.join(',') : v
 }
 
 export function createCacheBustingSearchParamInput(
-  prefetchHeader:
-    | typeof NEXT_ROUTER_PREFETCH_STATIC
-    | typeof NEXT_ROUTER_PREFETCH_RUNTIME_PREFETCH
-    | typeof NEXT_ROUTER_PREFETCH_RUNTIME_SHELL
-    | typeof NEXT_ROUTER_PREFETCH_RUNTIME_NAVIGATION
-    | '0'
-    | undefined,
-  segmentPrefetchHeader: string | string[] | undefined,
-  stateTreeHeader: string | string[] | undefined,
-  nextUrlHeader: string | string[] | undefined
+  prefetchHeader: PrefetchHeader,
+  segmentPrefetchHeader: HeaderVal,
+  stateTreeHeader: HeaderVal,
+  nextUrlHeader: HeaderVal
 ): string | null {
   if (
-    (prefetchHeader === undefined || prefetchHeader === '0') &&
+    (!prefetchHeader || prefetchHeader === '0') &&
     segmentPrefetchHeader === undefined &&
     stateTreeHeader === undefined &&
     nextUrlHeader === undefined
@@ -48,38 +38,14 @@ export function createCacheBustingSearchParamInput(
     return null
   }
 
-  return [
-    prefetchHeader ?? '0',
-    normalizeCacheBustingInput(segmentPrefetchHeader),
-    normalizeCacheBustingInput(stateTreeHeader),
-    normalizeCacheBustingInput(nextUrlHeader),
-  ].join(',')
-}
-
-async function computeCacheBustingSearchParamFromInput(
-  input: string
-): Promise<string> {
-  // Truncate SHA-256 to 96 bits to keep `_rsc` compact
-  const digest = await globalThis.crypto.subtle.digest(
-    'SHA-256',
-    textEncoder.encode(input)
-  )
-  return encodeCacheBustingSearchParam(
-    new Uint8Array(digest).subarray(0, CACHE_BUSTING_SEARCH_PARAM_DIGEST_BYTES)
-  )
+  return `${prefetchHeader ?? '0'},${norm(segmentPrefetchHeader)},${norm(stateTreeHeader)},${norm(nextUrlHeader)}`
 }
 
 export async function computeCacheBustingSearchParam(
-  prefetchHeader:
-    | typeof NEXT_ROUTER_PREFETCH_STATIC
-    | typeof NEXT_ROUTER_PREFETCH_RUNTIME_PREFETCH
-    | typeof NEXT_ROUTER_PREFETCH_RUNTIME_SHELL
-    | typeof NEXT_ROUTER_PREFETCH_RUNTIME_NAVIGATION
-    | '0'
-    | undefined,
-  segmentPrefetchHeader: string | string[] | undefined,
-  stateTreeHeader: string | string[] | undefined,
-  nextUrlHeader: string | string[] | undefined
+  prefetchHeader: PrefetchHeader,
+  segmentPrefetchHeader: HeaderVal,
+  stateTreeHeader: HeaderVal,
+  nextUrlHeader: HeaderVal
 ): Promise<string> {
   const input = createCacheBustingSearchParamInput(
     prefetchHeader,
@@ -91,20 +57,27 @@ export async function computeCacheBustingSearchParam(
     return ''
   }
 
-  return computeCacheBustingSearchParamFromInput(input)
+  // Truncate SHA-256 to 96 bits to keep `_rsc` compact
+  const digest = await globalThis.crypto.subtle.digest(
+    'SHA-256',
+    textEncoder.encode(input)
+  )
+  const bytes = new Uint8Array(
+    digest,
+    0,
+    CACHE_BUSTING_SEARCH_PARAM_DIGEST_BYTES
+  )
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
 }
 
 export function computeLegacyCacheBustingSearchParam(
-  prefetchHeader:
-    | typeof NEXT_ROUTER_PREFETCH_STATIC
-    | typeof NEXT_ROUTER_PREFETCH_RUNTIME_PREFETCH
-    | typeof NEXT_ROUTER_PREFETCH_RUNTIME_SHELL
-    | typeof NEXT_ROUTER_PREFETCH_RUNTIME_NAVIGATION
-    | '0'
-    | undefined,
-  segmentPrefetchHeader: string | string[] | undefined,
-  stateTreeHeader: string | string[] | undefined,
-  nextUrlHeader: string | string[] | undefined
+  prefetchHeader: PrefetchHeader,
+  segmentPrefetchHeader: HeaderVal,
+  stateTreeHeader: HeaderVal,
+  nextUrlHeader: HeaderVal
 ): string {
   const input = createCacheBustingSearchParamInput(
     prefetchHeader,
@@ -112,9 +85,5 @@ export function computeLegacyCacheBustingSearchParam(
     stateTreeHeader,
     nextUrlHeader
   )
-  if (input === null) {
-    return ''
-  }
-
-  return hexHash(input)
+  return input === null ? '' : hexHash(input)
 }
