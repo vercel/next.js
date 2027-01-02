@@ -12,6 +12,10 @@ import type {
   TraceServerHandle,
   TraceQueryOptions,
   TraceQueryResult,
+  TraceFlatProfileOptions,
+  TraceFlatProfileResult,
+  TraceMemoryTimelineOptions,
+  TraceMemoryTimeline,
   MemoryEvictionMode,
   NapiTurbopackGcOptions,
   LockfileError,
@@ -19,7 +23,15 @@ import type {
 } from './generated-native'
 import type * as native from './generated-native'
 
-export type { TraceServerHandle, TraceQueryOptions, TraceQueryResult }
+export type {
+  TraceServerHandle,
+  TraceQueryOptions,
+  TraceQueryResult,
+  TraceFlatProfileOptions,
+  TraceFlatProfileResult,
+  TraceMemoryTimelineOptions,
+  TraceMemoryTimeline,
+}
 export type { LockfileError }
 
 export type { NapiTurboEngineOptions as TurboEngineOptions }
@@ -50,6 +62,14 @@ export interface Binding {
       handle: TraceServerHandle,
       options: TraceQueryOptions
     ): TraceQueryResult
+    queryTraceFlatProfile(
+      handle: TraceServerHandle,
+      options: TraceFlatProfileOptions
+    ): TraceFlatProfileResult
+    queryTraceMemoryTimeline(
+      handle: TraceServerHandle,
+      options: TraceMemoryTimelineOptions
+    ): TraceMemoryTimeline
     databaseCompact(path: string, nextVersion: string): Promise<void>
 
     nextBuild?: any
