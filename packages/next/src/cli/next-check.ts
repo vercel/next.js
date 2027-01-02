@@ -1790,8 +1790,24 @@ async function listRoutes(devServerUrl: URL): Promise<string[]> {
 /** The routes the Pages Router serves, known once the routes are listed. */
 const pagesRoutes = new Set<string>()
 
-/** Calls a tool of the dev server's MCP endpoint and parses its JSON text result. */
-async function callTool<T>(
+let lastToolCall: Promise<unknown> = Promise.resolve()
+
+/**
+ * Calls a tool of the dev server's MCP endpoint and parses its JSON text result.
+ * One call at a time: the endpoint shares one MCP server between requests, and
+ * when two overlap, the end of one can leave the other without an answer.
+ */
+function callTool<T>(
+  devServerUrl: URL,
+  name: string,
+  args: Record<string, unknown> = {}
+): Promise<T> {
+  const call = lastToolCall.then(() => callToolNow<T>(devServerUrl, name, args))
+  lastToolCall = call.catch(() => {})
+  return call
+}
+
+async function callToolNow<T>(
   devServerUrl: URL,
   name: string,
   args: Record<string, unknown> = {}
