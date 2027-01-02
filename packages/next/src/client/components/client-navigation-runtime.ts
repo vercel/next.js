@@ -48,7 +48,10 @@ function seedBFCacheSubtree(
   }
 }
 
-export let initialHydrationReady: Promise<void> | null = null
+// Populated only while an already-complete static prerender (`p == null && !isPartial`)
+// finishes decoding its in-memory initial chunks into the segment cache.
+// Never awaited by navigations or set for live streaming `p` payloads.
+export let initialStaticCacheReady: Promise<void> | null = null
 
 if (typeof window !== 'undefined') {
   registerInstrumentationInitializer(initializeRouterTransitionModules)
@@ -60,7 +63,9 @@ if (typeof window !== 'undefined') {
     seedBFCacheSubtree(seed.navigatedAt, seed.initialRoot.tree, dynamicStaleAt)
     seedBFCacheSubtree(seed.navigatedAt, seed.initialRoot.head, dynamicStaleAt)
 
-    const now = Date.now()
+    // Preserve the hydration timestamp so cache expiration is computed from
+    // when the initial payload arrived rather than when the lazy runtime loaded.
+    const now = seed.navigatedAt
     discoverKnownRoute(
       now,
       seed.pathname,
@@ -74,7 +79,7 @@ if (typeof window !== 'undefined') {
       seed.supportsPerSegmentPrefetching,
       false
     )
-    initialHydrationReady = bufferAndWriteNavigationResponse(
+    const cacheWrite = bufferAndWriteNavigationResponse(
       now,
       seed.payloadForCacheWrite,
       seed.isPartial,
@@ -83,6 +88,14 @@ if (typeof window !== 'undefined') {
       seed.renderedSearch,
       segmentCacheMap
     ).catch(() => {})
+    if (seed.payloadForCacheWrite.p == null && !seed.isPartial) {
+      const tracked = cacheWrite.finally(() => {
+        if (initialStaticCacheReady === tracked) {
+          initialStaticCacheReady = null
+        }
+      })
+      initialStaticCacheReady = tracked
+    }
   })
 }
 

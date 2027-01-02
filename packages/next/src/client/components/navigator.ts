@@ -13,18 +13,47 @@ import type {
 import type { LinkInstance } from './links'
 import type { RouterTransitionPrefetchIntent } from '../router-transition-types'
 import { assertNotJavaScriptURL } from '../lib/javascript-url'
+import { addBasePath } from '../add-base-path'
 import {
   type ClientNavigationRuntime,
   getLoadedNavigationRuntime,
   loadNavigationRuntime,
 } from './lazy-navigation-runtime'
 
-function runNav(fn: (nav: ClientNavigationRuntime) => void): void {
+function setPendingNavUrl(href: string): void {
+  if (process.env.__NEXT_APP_NAV_FAIL_HANDLING) {
+    try {
+      window.next.__pendingUrl = new URL(addBasePath(href), location.href)
+    } catch {}
+  }
+}
+
+function hardNavigate(href: string, replaceHistory: boolean): void {
+  const url = new URL(addBasePath(href), location.href)
+  window.location[replaceHistory ? 'replace' : 'assign'](url.href)
+}
+
+function runNav(
+  fn: (nav: ClientNavigationRuntime) => void,
+  onError?: () => void
+): void {
   const sync = getLoadedNavigationRuntime()
   if (sync !== null) {
     fn(sync)
   } else {
-    startTransition(async () => fn(await loadNavigationRuntime()))
+    startTransition(async () => {
+      let nav: ClientNavigationRuntime
+      try {
+        nav = await loadNavigationRuntime()
+      } catch (err) {
+        if (onError) {
+          onError()
+          return
+        }
+        throw err
+      }
+      fn(nav)
+    })
   }
 }
 
@@ -49,26 +78,41 @@ export function navigate(
     return
   }
   assertNotJavaScriptURL(href)
-  startTransition(async () =>
-    (await loadNavigationRuntime()).navigate(
-      href,
-      navigateType,
-      scrollBehavior,
-      linkInstanceRef,
-      transitionTypes,
-      prefetchIntent
-    )
+  setPendingNavUrl(href)
+  runNav(
+    (nav) =>
+      nav.navigate(
+        href,
+        navigateType,
+        scrollBehavior,
+        linkInstanceRef,
+        transitionTypes,
+        prefetchIntent
+      ),
+    () => hardNavigate(href, navigateType === 'replace')
   )
 }
 
 export function push(href: string, options?: NavigateOptions): void {
   assertNotJavaScriptURL(href)
-  runNav((nav) => nav.push(href, options))
+  if (getLoadedNavigationRuntime() === null) {
+    setPendingNavUrl(href)
+  }
+  runNav(
+    (nav) => nav.push(href, options),
+    () => hardNavigate(href, false)
+  )
 }
 
 export function replace(href: string, options?: NavigateOptions): void {
   assertNotJavaScriptURL(href)
-  runNav((nav) => nav.replace(href, options))
+  if (getLoadedNavigationRuntime() === null) {
+    setPendingNavUrl(href)
+  }
+  runNav(
+    (nav) => nav.replace(href, options),
+    () => hardNavigate(href, true)
+  )
 }
 
 export function prepare(href: string): PreparedNavigation {
@@ -83,18 +127,27 @@ export function traverse(
   href: string,
   historyState: AppHistoryState | undefined
 ): void {
-  runNav((nav) => nav.traverse(href, historyState))
+  runNav(
+    (nav) => nav.traverse(href, historyState),
+    () => window.location.reload()
+  )
 }
 
 export function restore(
   url: URL,
   historyState: AppHistoryState | undefined
 ): void {
-  runNav((nav) => nav.restore(url, historyState))
+  runNav(
+    (nav) => nav.restore(url, historyState),
+    () => {}
+  )
 }
 
 export function refresh(): void {
-  runNav((nav) => nav.refresh())
+  runNav(
+    (nav) => nav.refresh(),
+    () => window.location.reload()
+  )
 }
 
 export function hmrRefresh(): void {
