@@ -676,7 +676,7 @@ program
   )
   .argument(
     '[check]',
-    'Run one check only, to iterate on a finding. Without it, every check runs.'
+    'Run one check only, to iterate on a finding. Without it, every check runs except instant.'
   )
   .argument(
     '[paths...]',
@@ -693,6 +693,16 @@ program
         throw new InvalidArgumentError('Pass a width from 200 to 4000.')
       }
       return [...widths, width]
+    }
+  )
+  .option(
+    '--from <path>',
+    'Page the instant check follows a link from. By default, it looks for one.',
+    (value: string) => {
+      if (!value.startsWith('/')) {
+        throw new InvalidArgumentError('Pass a path, such as /dashboard.')
+      }
+      return value
     }
   )
   .option(
@@ -729,7 +739,7 @@ program
       const named = [...new Set(given.filter(isCheckName))]
       if (named.length > 1) {
         console.error(
-          `Name one check, or none to run them all: ${named.join(', ')}.`
+          `Name one check, or none to run the default checks: ${named.join(', ')}.`
         )
         process.exit(2)
       }
@@ -776,6 +786,10 @@ Checks:
   browser    Hydration errors, client errors and console warnings, in a headless browser.
   layout     What moves while a page loads, on a phone and on a laptop, and pages
              that show nothing until their data arrives.
+  instant    Only when named. The instant UI: what a person sees at a click on a link
+             to the page, with what the link prefetched, then what comes later and
+             what that waits for. It describes the page, and is never an error.
+             To keep it as a test, use instant() from @next/playwright.
   lint       The project's own ESLint, and the React and Next.js rules that comments
              turn off. By default on the files changed in git. Named, on every file.
 
@@ -783,6 +797,7 @@ Examples:
   next experimental-check /dashboard
   next experimental-check /dashboard "/search?q=shoes"
   next experimental-check layout /dashboard --width 768
+  next experimental-check instant /dashboard/settings --from /dashboard
   next experimental-check lint
   next experimental-check /account --cookie ./auth.json`
   )

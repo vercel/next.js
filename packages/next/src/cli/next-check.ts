@@ -18,6 +18,11 @@ import {
   LAYOUT_WIDTHS,
   type Moved,
 } from './next-check-layout'
+import {
+  checkInstant,
+  describeInstant,
+  type Instant,
+} from './next-check-instant'
 import { checkLint, describeLint, type Lint } from './next-check-lint'
 import {
   cookieHeader,
@@ -57,6 +62,8 @@ export type NextCheckOptions = {
   json?: boolean
   /** The window widths `layout` loads a page at, instead of its own two. */
   width?: number[]
+  /** The page `instant` follows a link from, instead of `/`. */
+  from?: string
   /** The cookies the paths are opened with: `name=value`, or a file of them. */
   cookie?: string[]
 }
@@ -67,6 +74,7 @@ export const CHECKS = {
   rendering: 'rendering',
   browser: 'browser',
   layout: 'layout',
+  instant: 'instant',
   lint: 'lint',
 } as const
 
@@ -168,8 +176,11 @@ type RouteResult = {
   /** Why the browser could not finish checking this page. */
   layoutError?: string
   browserCheckError?: string
+  instantError?: string
   /** Set when nothing of the page shows until its data arrives. */
   emptyShell?: true
+  /** What a navigation to the page shows right away, with Cache Components. */
+  instant?: Instant
 }
 
 export type CheckResult = {
@@ -226,6 +237,8 @@ const BROWSER_TIMEOUT_MS = 20_000
 // Routes checked at the same time: a route that waits on data
 // then costs the wait once for several, not once per route.
 const MAX_CONCURRENCY = 4
+/** How many pages `instant` looks at for a link, before it does without. */
+const MAX_SOURCES = 4
 // A check that takes longer than this says that it is still running.
 const PROGRESS_AFTER_MS = 5000
 
@@ -249,6 +262,12 @@ export async function nextCheck(
     return printAndExit(
       `Pass the paths your change affects: next experimental-check ${only ? only + ' ' : ''}/dashboard\nWhat is checked: next experimental-check --help`,
       // 2 is a mistake in the command, 1 is errors found in the application.
+      2
+    )
+  }
+  if (options.from !== undefined && only !== 'instant') {
+    return printAndExit(
+      `--from is the page the instant check follows a link from: next experimental-check instant ${routes.map(shellArg).join(' ')} --from ${shellArg(options.from)}`,
       2
     )
   }
@@ -316,6 +335,7 @@ export async function nextCheck(
           ? []
           : [
               ...(options.width ?? []).map((width) => `--width ${width}`),
+              options.from && `--from ${shellArg(options.from)}`,
               // Named without their values: the output of a check is kept in logs.
               ...(options.cookie ?? []).map((cookie) =>
                 isCookieFile(cookie)
@@ -446,7 +466,7 @@ async function checkPages(
       ? { url: existing, state: 'running' as const }
       : waitForDevServer(child!, config.lockfile)
     const executable =
-      runs(only, 'browser') || runs(only, 'layout')
+      runs(only, 'browser') || runs(only, 'layout') || runs(only, 'instant')
         ? findBrowser(projectDir)
         : null
     // Warm Chromium in parallel with startup and compilation.
@@ -469,6 +489,7 @@ async function checkPages(
       path.dirname(config.lockfile),
       executable === null ? null : chromium,
       options.width ?? LAYOUT_WIDTHS,
+      options.from,
       cookies,
       config.basePath,
       config.app
@@ -482,7 +503,8 @@ async function checkPages(
 }
 
 const runs = (only: CheckName | undefined, check: CheckName) =>
-  only === undefined || only === check
+  // `instant` describes a page more than it judges it.
+  only === undefined ? check !== 'instant' : only === check
 
 // A path as it can be pasted into a shell: `?`, `[` and `&` are quoted.
 function shellArg(value: string): string {
@@ -573,6 +595,8 @@ async function checkRoutes(
   /** `null`: not asked for. `undefined`: none found. */
   browser: ReturnType<typeof launchBrowser> | null | undefined,
   widths: number[],
+  /** The page `instant` follows a link from. Otherwise it looks for one. */
+  from: string | undefined,
   /** The cookies every request for a page is made with. */
   given: CheckCookie[],
   /** The app's `basePath`: routes are named without it. */
@@ -1098,6 +1122,41 @@ async function checkRoutes(
   for (const result of toOpen) watchLayout(result)
   // Both open the pages, and neither changes what the other sees.
   await Promise.all([openInBrowser(), ...layouts.values()])
+  // The pages to look for a link on: the one that was named, or the home page
+  // and the others that are checked.
+  const sources =
+    from !== undefined
+      ? [from]
+      : ['/', ...pages.map(({ path: at, route }) => at ?? route)].slice(
+          0,
+          MAX_SOURCES
+        )
+  // The shell is what Cache Components prerenders: without it there is none.
+  if (browser && runs(only, 'instant') && app.cacheComponents) {
+    await inPool(
+      toOpen,
+      async (result) => {
+        if (browserState.error !== undefined) return
+        try {
+          result.instant = await checkInstant(
+            browser,
+            new URL(withBasePath(result.path ?? result.route), devServerUrl),
+            sources.map(
+              (source) => new URL(withBasePath(source), devServerUrl)
+            ),
+            from !== undefined,
+            app.partialPrefetching === true,
+            path.join(distDir, 'next-check')
+          )
+        } catch (error) {
+          if (browser.failure) browserState.error = browser.failure.message
+          else result.instantError = reasonOf(error)
+        }
+      },
+      // Not two of one path at once: they would write the same screenshot.
+      (result) => new URL(result.path ?? result.route, devServerUrl).pathname
+    )
+  }
   doing = 'finishing'
   {
     const seen = new Set(errors.serverErrors?.map(errorKey))
@@ -1961,6 +2020,8 @@ type ProjectConfig = {
 /** What a check needs to know about how the app routes a path. */
 type AppConfig = {
   cacheComponents: boolean
+  /** Links prefetch what does not depend on their own URL. */
+  partialPrefetching?: boolean
   /** Pages Router locales: generated paths carry one as their first segment. */
   i18n?: { locales: readonly string[]; defaultLocale: string }
   /** The app's rewrites: a path one sends to a route is a path of the app. */
@@ -2039,6 +2100,7 @@ async function projectConfig(projectDir: string): Promise<ProjectConfig> {
     webpack,
     app: {
       cacheComponents: loaded.cacheComponents === true,
+      partialPrefetching: loaded.partialPrefetching === true,
       i18n: loaded.i18n
         ? {
             locales: loaded.i18n.locales,
@@ -2498,6 +2560,7 @@ function formatResult(
     for (const [check, reason] of [
       ['browser', r.browserCheckError],
       ['layout', r.layoutError],
+      ['instant', r.instantError],
     ] as const) {
       if (reason !== undefined)
         row(
@@ -2533,6 +2596,23 @@ function formatResult(
           : `Nothing moved while this check looked. ${unfinished}`,
         r.route
       )
+    }
+    if (r.instant) {
+      const { summary, lines } = describeInstant(r.instant, r.path ?? r.route)
+      const status =
+        r.instant.blocking === 'blocks' ||
+        (!r.instant.changed &&
+          r.instant.blocking === undefined &&
+          r.instant.ended === undefined &&
+          !r.instant.failed)
+          ? 'WARNING'
+          : 'INFO'
+      row(status, 'instant', summary, r.route)
+      for (const line of lines) {
+        if (/^(To show|Guide|Put what waits)/.test(line)) advice.add(line)
+        else print(line, 4)
+      }
+      if (status !== 'INFO') found('instant', r)
     }
     // What a visitor with cookies gets was not loaded.
     if (r.readsCookies && !withCookies) signedOut.push(r.path ?? r.route)
@@ -2665,6 +2745,15 @@ function formatResult(
     print(
       '\nStill to do: try clicks, forms and flows in a browser, or run your browser tests on next dev.'
     )
+    const clickable = opened.filter((r) => r.rendering !== 'static')
+    if (only === undefined && cacheComponents && clickable.length > 0) {
+      print(
+        `To see what a click on a link shows: ${command(
+          'instant',
+          clickable.slice(0, 5).map((r) => r.path ?? r.route)
+        )}`
+      )
+    }
   }
 
   // What to act on, in one place: a long result is often read from its end.
