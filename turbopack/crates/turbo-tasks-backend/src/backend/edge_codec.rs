@@ -14,7 +14,10 @@
 //!   neither can a codec.
 //! - `decode(decoder) -> Result<Field, DecodeError>` reads them back into the field's type.
 
+use std::collections::hash_map::Entry;
+
 use bincode::{Decode, de::Decoder, error::DecodeError};
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use turbo_bincode::{TurboBincodeEncoder, leb128};
 use turbo_tasks::{CellId, CellKey, TaskId, ValueTypeId};
@@ -428,73 +431,321 @@ pub mod keyed_cell_ref_set {
     const BY_CELL_KEY: u8 = 1;
 
     fn write_key(encoder: &mut TurboBincodeEncoder<'_>, key: CellKey) {
+        write_key_bits(encoder, key.to_bits());
+    }
+
+    fn write_key_bits(encoder: &mut TurboBincodeEncoder<'_>, bits: u32) {
         bincode::enc::Encoder::writer(encoder)
             .buffer
-            .extend_from_slice(&key.to_bits().to_le_bytes());
+            .extend_from_slice(&bits.to_le_bytes());
     }
 
     pub fn encode<'a>(
         entries: impl Iterator<Item = &'a (CellRef, CellKey)>,
         encoder: &mut TurboBincodeEncoder<'_>,
     ) -> usize {
-        let mut by_task_cell: SmallVec<[(u32, CellId, CellKey); SORT_INLINE]> =
+        let mut entries: SmallVec<[(u32, CellId, CellKey); SORT_INLINE]> =
             entries.map(|&(r, key)| (*r.task, r.cell, key)).collect();
-        let len = by_task_cell.len();
+        encode_entries(&mut entries, encoder, GROUP_WITH_HASH_MAPS_FROM)
+    }
+
+    /// Sets with at least this many entries are grouped with hash maps instead of sorting, see
+    /// [`encode_entries`]. Smaller sets are cheap to sort twice, and the hash maps would cost more
+    /// than they save.
+    const GROUP_WITH_HASH_MAPS_FROM: usize = 1024;
+
+    /// Encodes `entries`, `(task, cell, key)` tuples, which it may reorder.
+    ///
+    /// The grouping with fewer groups is written. Sorting a layout counts its groups, but the
+    /// largest sets (the dependents of a cell read by every module, with tens of millions of
+    /// entries) take seconds per sort, and only one layout is written. So from
+    /// `group_with_hash_maps_from` entries the entries of each group are counted in a hash map
+    /// per layout. Large sets have far fewer groups than entries, so the chosen layout is then
+    /// written by sorting the groups, placing the entries in their groups (a counting sort), and
+    /// sorting each group. Either way the grouping and the bytes are the same.
+    pub(super) fn encode_entries(
+        entries: &mut [(u32, CellId, CellKey)],
+        encoder: &mut TurboBincodeEncoder<'_>,
+        group_with_hash_maps_from: usize,
+    ) -> usize {
+        let len = entries.len();
         encode_count(encoder, len);
         if len <= 1 {
-            if let Some(&(task, cell, key)) = by_task_cell.first() {
+            if let Some(&(task, cell, key)) = entries.first() {
                 leb128::encode_u32(encoder, task);
                 CellIdWriter::default().write(cell, encoder);
                 write_key(encoder, key);
             }
             return len;
         }
-        by_task_cell.sort_unstable();
-        let mut by_cell_key: SmallVec<[(CellId, CellKey, u32); SORT_INLINE]> = by_task_cell
-            .iter()
-            .map(|&(task, cell, key)| (cell, key, task))
-            .collect();
-        by_cell_key.sort_unstable();
-        let task_cell_groups = by_task_cell
-            .chunk_by(|a, b| (a.0, a.1) == (b.0, b.1))
-            .count();
+        if len >= group_with_hash_maps_from
+            && let Some((layout, groups)) = count_groups(entries)
+        {
+            write_counted_groups(entries, layout, groups, encoder);
+            return len;
+        }
+        entries.sort_unstable_by_key(|&entry| pack(Layout::ByTaskCell, entry));
+        let task_cell_groups = entries.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)).count();
+        let mut by_cell_key: SmallVec<[(u32, CellId, CellKey); SORT_INLINE]> =
+            SmallVec::from_slice(entries);
+        by_cell_key.sort_unstable_by_key(|&entry| pack(Layout::ByCellKey, entry));
         let cell_key_groups = by_cell_key
-            .chunk_by(|a, b| (a.0, a.1) == (b.0, b.1))
+            .chunk_by(|a, b| (a.1, a.2) == (b.1, b.2))
             .count();
         if cell_key_groups < task_cell_groups {
-            bincode::enc::Encoder::writer(encoder)
-                .buffer
-                .push(BY_CELL_KEY);
-            let mut cells = CellIdWriter {
-                repeats: true,
-                ..Default::default()
-            };
-            for group in by_cell_key.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
-                cells.write(group[0].0, encoder);
-                write_key(encoder, group[0].1);
-                encode_sorted_ids(group.iter().map(|&(_, _, task)| task), encoder);
-            }
+            write_by_cell_key(
+                by_cell_key
+                    .chunk_by(|a, b| (a.1, a.2) == (b.1, b.2))
+                    .map(|group| {
+                        let (_, cell, key) = group[0];
+                        (cell, key.to_bits(), group.iter().map(|&(task, ..)| task))
+                    }),
+                encoder,
+            );
         } else {
-            bincode::enc::Encoder::writer(encoder)
-                .buffer
-                .push(BY_TASK_CELL);
-            let mut prev_task: Option<u32> = None;
-            let mut cells = CellIdWriter::default();
-            for group in by_task_cell.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
-                let task = group[0].0;
-                leb128::encode_u32(encoder, prev_task.map_or(task, |prev| task - prev));
-                if prev_task != Some(task) {
-                    cells = CellIdWriter::default();
+            write_by_task_cell(
+                entries
+                    .chunk_by(|a, b| (a.0, a.1) == (b.0, b.1))
+                    .map(|group| {
+                        let (task, cell, _) = group[0];
+                        (task, cell, group.iter().map(|&(.., key)| key.to_bits()))
+                    }),
+                encoder,
+            );
+        }
+        len
+    }
+
+    /// The two ways to group a set: by (task, cell) with keys as the members of a group, or by
+    /// (cell, key) with tasks as the members.
+    #[derive(Clone, Copy)]
+    enum Layout {
+        ByTaskCell,
+        ByCellKey,
+    }
+
+    /// A cell id as a `u32` with the same order: by value type, then by index.
+    fn cell_bits(cell: CellId) -> u32 {
+        ((*cell.type_id() as u32) << CellId::MAX_CELL_INDEX.count_ones()) | cell.index()
+    }
+
+    /// An entry's group in `layout`, as an integer with the same order as the group's tuple
+    /// (`CellKey` is ordered by its bits), and its member.
+    fn group_and_member(layout: Layout, (task, cell, key): (u32, CellId, CellKey)) -> (u64, u32) {
+        match layout {
+            Layout::ByTaskCell => (
+                ((task as u64) << 32) | cell_bits(cell) as u64,
+                key.to_bits(),
+            ),
+            Layout::ByCellKey => (
+                ((cell_bits(cell) as u64) << 32) | key.to_bits() as u64,
+                task,
+            ),
+        }
+    }
+
+    /// An entry as an integer ordered like its tuple in `layout`, group first, then member.
+    /// Integers compare faster than tuples.
+    fn pack(layout: Layout, entry: (u32, CellId, CellKey)) -> u128 {
+        let (group, member) = group_and_member(layout, entry);
+        ((group as u128) << 32) | member as u128
+    }
+
+    /// A group of a layout, counted by [`count_groups`].
+    struct Group {
+        /// The number of entries in the group, and while they're placed, the position of the
+        /// next one.
+        count: u32,
+        /// The index of an entry of the group, to recover the group's task, cell or key.
+        first: u32,
+    }
+
+    /// Counts the entries of each group in both layouts with hash maps. Returns the layout to
+    /// write (by cell and key iff it has fewer groups, as when both layouts are sorted) with its
+    /// groups.
+    ///
+    /// Only the smaller count is needed exactly, and large sets have far fewer groups than
+    /// entries in at least one layout. So a layout stops counting once it has more than an eighth
+    /// of the entries (or [`SORT_INLINE`]) groups, and the other layout is chosen. Returns `None`
+    /// when both stop, to count the groups by sorting instead.
+    fn count_groups(entries: &[(u32, CellId, CellKey)]) -> Option<(Layout, FxHashMap<u64, Group>)> {
+        let cap = (entries.len() / 8).max(SORT_INLINE);
+        let mut task_cells = Some(GroupCounter::default());
+        let mut cell_keys = Some(GroupCounter::default());
+        for (index, &entry) in entries.iter().enumerate() {
+            for (layout, counter) in [
+                (Layout::ByTaskCell, &mut task_cells),
+                (Layout::ByCellKey, &mut cell_keys),
+            ] {
+                if let Some(c) = counter
+                    && !c.add(group_and_member(layout, entry).0, index, cap)
+                {
+                    *counter = None;
                 }
-                prev_task = Some(task);
-                cells.write(group[0].1, encoder);
-                encode_count(encoder, group.len());
-                for &(_, _, key) in group {
-                    write_key(encoder, key);
+            }
+            if task_cells.is_none() && cell_keys.is_none() {
+                return None;
+            }
+        }
+        let task_cells = task_cells.and_then(|counter| counter.finish(cap));
+        let cell_keys = cell_keys.and_then(|counter| counter.finish(cap));
+        // A layout that stopped counting has more than `cap` groups, so more than the other one.
+        match (task_cells, cell_keys) {
+            (Some(task_cells), Some(cell_keys)) if cell_keys.len() < task_cells.len() => {
+                Some((Layout::ByCellKey, cell_keys))
+            }
+            (Some(task_cells), _) => Some((Layout::ByTaskCell, task_cells)),
+            (None, cell_keys) => Some((Layout::ByCellKey, cell_keys?)),
+        }
+    }
+
+    /// Counts the entries of the groups of one layout. Consecutive entries are often in the same
+    /// group (a task reads many keys of a cell at once), so a run of them is counted with one
+    /// lookup.
+    #[derive(Default)]
+    struct GroupCounter {
+        groups: FxHashMap<u64, Group>,
+        /// The group of the current run, its first entry and its length.
+        run: Option<(u64, u32, u32)>,
+    }
+
+    impl GroupCounter {
+        /// Adds the entry at `index` in `group`. Returns `false` if that would exceed `cap`
+        /// groups.
+        fn add(&mut self, group: u64, index: usize, cap: usize) -> bool {
+            match &mut self.run {
+                Some((run_group, _, count)) if *run_group == group => {
+                    *count += 1;
+                    true
+                }
+                _ => {
+                    let fits = self.flush(cap);
+                    self.run = Some((group, index as u32, 1));
+                    fits
                 }
             }
         }
-        len
+
+        /// Adds the current run to its group. Returns `false` if that would exceed `cap` groups.
+        fn flush(&mut self, cap: usize) -> bool {
+            let Some((group, first, count)) = self.run.take() else {
+                return true;
+            };
+            let full = self.groups.len() >= cap;
+            match self.groups.entry(group) {
+                Entry::Occupied(mut e) => e.get_mut().count += count,
+                Entry::Vacant(_) if full => return false,
+                Entry::Vacant(e) => {
+                    e.insert(Group { count, first });
+                }
+            }
+            true
+        }
+
+        /// Adds the last run. Returns the groups, or `None` if there are more than `cap`.
+        fn finish(mut self, cap: usize) -> Option<FxHashMap<u64, Group>> {
+            self.flush(cap).then_some(self.groups)
+        }
+    }
+
+    /// Writes `entries` in `layout`, given the entry counts of its `groups`: sorts the groups,
+    /// places the members of the entries in their groups, and sorts each group's members.
+    fn write_counted_groups(
+        entries: &[(u32, CellId, CellKey)],
+        layout: Layout,
+        mut groups: FxHashMap<u64, Group>,
+        encoder: &mut TurboBincodeEncoder<'_>,
+    ) {
+        let mut order: Vec<(u64, u32, u32)> = groups
+            .iter()
+            .map(|(&group, g)| (group, g.first, g.count))
+            .collect();
+        order.sort_unstable_by_key(|&(group, ..)| group);
+        // Turn each group's count into the position of its first member.
+        let mut start = 0;
+        for &(group, _, count) in &order {
+            groups.get_mut(&group).expect("counted group").count = start;
+            start += count;
+        }
+        // Consecutive entries are often in the same group, so the position of the next member of
+        // the current group is kept out of the map until the group changes.
+        let mut members = vec![0u32; entries.len()];
+        let mut run_group = None;
+        let mut next = 0;
+        for &entry in entries {
+            let (group, member) = group_and_member(layout, entry);
+            if run_group != Some(group) {
+                if let Some(run_group) = run_group {
+                    groups.get_mut(&run_group).expect("counted group").count = next;
+                }
+                run_group = Some(group);
+                next = groups.get(&group).expect("counted group").count;
+            }
+            members[next as usize] = member;
+            next += 1;
+        }
+        let mut rest: &mut [u32] = &mut members;
+        let groups = order.iter().map(move |&(_, first, count)| {
+            let (group, tail) = std::mem::take(&mut rest).split_at_mut(count as usize);
+            rest = tail;
+            group.sort_unstable();
+            (entries[first as usize], &*group)
+        });
+        match layout {
+            Layout::ByTaskCell => write_by_task_cell(
+                groups.map(|((task, cell, _), keys)| (task, cell, keys.iter().copied())),
+                encoder,
+            ),
+            Layout::ByCellKey => write_by_cell_key(
+                groups.map(|((_, cell, key), tasks)| (cell, key.to_bits(), tasks.iter().copied())),
+                encoder,
+            ),
+        }
+    }
+
+    /// Writes the grouping byte and the `(cell, key bits, sorted tasks)` groups, sorted by cell
+    /// and key.
+    fn write_by_cell_key<T: ExactSizeIterator<Item = u32>>(
+        groups: impl Iterator<Item = (CellId, u32, T)>,
+        encoder: &mut TurboBincodeEncoder<'_>,
+    ) {
+        bincode::enc::Encoder::writer(encoder)
+            .buffer
+            .push(BY_CELL_KEY);
+        let mut cells = CellIdWriter {
+            repeats: true,
+            ..Default::default()
+        };
+        for (cell, key, tasks) in groups {
+            cells.write(cell, encoder);
+            write_key_bits(encoder, key);
+            encode_sorted_ids(tasks, encoder);
+        }
+    }
+
+    /// Writes the grouping byte and the `(task, cell, sorted key bits)` groups, sorted by task
+    /// and cell.
+    fn write_by_task_cell<K: ExactSizeIterator<Item = u32>>(
+        groups: impl Iterator<Item = (u32, CellId, K)>,
+        encoder: &mut TurboBincodeEncoder<'_>,
+    ) {
+        bincode::enc::Encoder::writer(encoder)
+            .buffer
+            .push(BY_TASK_CELL);
+        let mut prev_task: Option<u32> = None;
+        let mut cells = CellIdWriter::default();
+        for (task, cell, keys) in groups {
+            leb128::encode_u32(encoder, prev_task.map_or(task, |prev| task - prev));
+            if prev_task != Some(task) {
+                cells = CellIdWriter::default();
+            }
+            prev_task = Some(task);
+            cells.write(cell, encoder);
+            encode_count(encoder, keys.len());
+            for key in keys {
+                write_key_bits(encoder, key);
+            }
+        }
     }
 
     pub fn decode<const INLINE: usize, D: Decoder>(
@@ -862,6 +1113,190 @@ mod tests {
             .map(|key| keyed(5, 2, key % 4, key * 7919))
             .collect();
         roundtrip_keyed(&lookups);
+    }
+
+    /// The encoding of a keyed cell ref set that sorts both layouts to count their groups, which
+    /// `keyed_cell_ref_set::encode` must reproduce byte for byte.
+    fn reference_keyed_encode(entries: &[(CellRef, CellKey)]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let encoder = &mut new_turbo_bincode_encoder(&mut buf);
+        let write_key = |encoder: &mut TurboBincodeEncoder<'_>, key: CellKey| {
+            bincode::enc::Encoder::writer(encoder)
+                .buffer
+                .extend_from_slice(&key.to_bits().to_le_bytes())
+        };
+        let mut by_task_cell: Vec<(u32, CellId, CellKey)> = entries
+            .iter()
+            .map(|&(r, key)| (*r.task, r.cell, key))
+            .collect();
+        let len = by_task_cell.len();
+        encode_count(encoder, len);
+        if len <= 1 {
+            if let Some(&(task, cell, key)) = by_task_cell.first() {
+                leb128::encode_u32(encoder, task);
+                CellIdWriter::default().write(cell, encoder);
+                write_key(encoder, key);
+            }
+            return buf;
+        }
+        by_task_cell.sort_unstable();
+        let mut by_cell_key: Vec<(CellId, CellKey, u32)> = by_task_cell
+            .iter()
+            .map(|&(task, cell, key)| (cell, key, task))
+            .collect();
+        by_cell_key.sort_unstable();
+        let task_cell_groups = by_task_cell
+            .chunk_by(|a, b| (a.0, a.1) == (b.0, b.1))
+            .count();
+        let cell_key_groups = by_cell_key
+            .chunk_by(|a, b| (a.0, a.1) == (b.0, b.1))
+            .count();
+        if cell_key_groups < task_cell_groups {
+            bincode::enc::Encoder::writer(encoder).buffer.push(1);
+            let mut cells = CellIdWriter {
+                repeats: true,
+                ..Default::default()
+            };
+            for group in by_cell_key.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+                cells.write(group[0].0, encoder);
+                write_key(encoder, group[0].1);
+                encode_sorted_ids(group.iter().map(|&(_, _, task)| task), encoder);
+            }
+        } else {
+            bincode::enc::Encoder::writer(encoder).buffer.push(0);
+            let mut prev_task: Option<u32> = None;
+            let mut cells = CellIdWriter::default();
+            for group in by_task_cell.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+                let task = group[0].0;
+                leb128::encode_u32(encoder, prev_task.map_or(task, |prev| task - prev));
+                if prev_task != Some(task) {
+                    cells = CellIdWriter::default();
+                }
+                prev_task = Some(task);
+                cells.write(group[0].1, encoder);
+                encode_count(encoder, group.len());
+                for &(_, _, key) in group {
+                    write_key(encoder, key);
+                }
+            }
+        }
+        buf
+    }
+
+    /// A small deterministic xorshift generator for test inputs.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 32) as u32
+        }
+
+        fn below(&mut self, n: u32) -> u32 {
+            self.next() % n
+        }
+    }
+
+    /// Distinct entries in the push order of a set of dependents: each (task, cell) pair's keys
+    /// are adjacent, in random order. `tasks` readers each read `keys_per_read` keys of one of
+    /// `cells` cells, drawn from a pool of `key_pool` keys per cell.
+    fn keyed_dependents(
+        rng: &mut Rng,
+        tasks: u32,
+        cells: u32,
+        key_pool: u32,
+        keys_per_read: u32,
+    ) -> Vec<(CellRef, CellKey)> {
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut entries = Vec::new();
+        for _ in 0..tasks {
+            let task = 1 + rng.below(0x3fff_fffe);
+            let cell = rng.below(cells);
+            let (ty, index) = (1 + (cell % 3) as u16, cell / 3);
+            for _ in 0..1 + rng.below(keys_per_read) {
+                let entry = keyed(
+                    task,
+                    ty,
+                    index,
+                    rng.below(key_pool).wrapping_mul(2_654_435_761),
+                );
+                if seen.insert(entry) {
+                    entries.push(entry);
+                }
+            }
+        }
+        entries
+    }
+
+    #[test]
+    fn keyed_cell_ref_set_matches_reference_encoding() {
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let mut inputs: Vec<Vec<(CellRef, CellKey)>> = vec![
+            vec![],
+            vec![keyed(9, 3, 2, 0x55)],
+            // Ties: 2 (task, cell) groups and 2 (cell, key) groups group by task and cell.
+            vec![keyed(1, 1, 0, 1), keyed(2, 1, 0, 2)],
+            vec![keyed(1, 1, 0, 1), keyed(1, 1, 0, 2), keyed(2, 1, 0, 1)],
+            // A repeated cell across tasks and value types, and extreme ids.
+            vec![
+                keyed(1, 1, 0, 1),
+                keyed(1, 2, 5, 1),
+                keyed(2, 1, 0, 1),
+                keyed(
+                    0x3fff_ffff,
+                    CellId::MAX_VALUE_TYPE_ID,
+                    CellId::MAX_CELL_INDEX,
+                    u32::MAX,
+                ),
+                keyed(0x3fff_ffff, 1, 0, 0),
+            ],
+        ];
+        for &(tasks, cells, key_pool, keys_per_read) in &[
+            // Many readers of a few keys: by cell and key.
+            (3000, 1, 20, 3),
+            // A few readers of many keys: by task and cell.
+            (20, 2, 1_000_000, 300),
+            // Close counts, and mostly distinct entries (both hash sets fill up).
+            (500, 7, 400, 8),
+            (4000, 50, 1_000_000_000, 2),
+            (2000, 1, 2000, 2),
+        ] {
+            inputs.push(keyed_dependents(
+                &mut rng,
+                tasks,
+                cells,
+                key_pool,
+                keys_per_read,
+            ));
+        }
+        for input in &inputs {
+            let expected = reference_keyed_encode(input);
+            // With the default threshold, with the hash sets for every set, and never with them.
+            for threshold in [None, Some(0), Some(usize::MAX)] {
+                let set: EdgeSet<(CellRef, CellKey), 1> = input.iter().copied().collect();
+                let (buf, count) = encode_with(|e| match threshold {
+                    None => keyed_cell_ref_set::encode(set.iter(), e),
+                    Some(threshold) => {
+                        let mut entries: Vec<_> = input
+                            .iter()
+                            .map(|&(r, key)| (*r.task, r.cell, key))
+                            .collect();
+                        keyed_cell_ref_set::encode_entries(&mut entries, e, threshold)
+                    }
+                });
+                assert_eq!(count, input.len());
+                assert!(
+                    buf == expected,
+                    "encoding of {} entries differs (threshold {threshold:?})",
+                    input.len()
+                );
+                let decoded: EdgeSet<(CellRef, CellKey), 1> =
+                    keyed_cell_ref_set::decode(&mut new_turbo_bincode_decoder(&buf)).unwrap();
+                assert_eq!(decoded, set);
+            }
+        }
     }
 
     #[test]
