@@ -269,6 +269,18 @@ function visitEntryConfig(
   }
 }
 
+/**
+ * Unwraps `value as T`, `<T>value` and `value satisfies T`, which `next build`
+ * also accepts around a config value. Nested assertions and parentheses are kept,
+ * as Turbopack rejects those.
+ */
+function unwrapTypeAssertion(node: tsModule.Expression): tsModule.Expression {
+  const ts = getTs()
+  return ts.isAssertionExpression(node) || ts.isSatisfiesExpression(node)
+    ? node.expression
+    : node
+}
+
 function createAutoCompletionOptionName(sort: number, name: string) {
   const ts = getTs()
 
@@ -363,7 +375,8 @@ const config = {
       if (!API_DOCS[entryConfig]) return
 
       const name = declaration.name
-      const value = declaration.initializer
+      const initializer = declaration.initializer
+      const value = initializer && unwrapTypeAssertion(initializer)
 
       const docsLink = {
         kind: 'text',
@@ -413,7 +426,11 @@ const config = {
       // option-specific docs. For function-valued configs (e.g. `generateMetadata`),
       // we let TypeScript handle hover anywhere in the initializer except for the
       // export identifier itself.
-      if (value && !isFunctionValue && isPositionInsideNode(position, value)) {
+      if (
+        value &&
+        !isFunctionValue &&
+        isPositionInsideNode(position, initializer)
+      ) {
         // Hovering the value of the config
         const text = removeStringQuotes(value.getText())
         const key = isString ? `"${text}"` : text
@@ -469,7 +486,7 @@ const config = {
         // (e.g. `generateMetadata`), not arbitrary tokens within the function.
         if (
           isFunctionValue &&
-          isPositionInsideNode(position, value) && // hover is somewhere within the function initializer
+          isPositionInsideNode(position, initializer) && // hover is somewhere within the function initializer
           !isPositionInsideNode(position, name) // ...but not on the export identifier itself
         ) {
           return
@@ -642,7 +659,9 @@ const config = {
             })
           } else if (API_DOCS[name.text]) {
             // Check if the value is valid
-            const value = declaration.initializer
+            const value =
+              declaration.initializer &&
+              unwrapTypeAssertion(declaration.initializer)
             const options = API_DOCS[name.text].options
 
             if (value && options) {
