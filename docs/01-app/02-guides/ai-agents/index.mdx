@@ -77,6 +77,8 @@ Next.js makes the bundled documentation discoverable through managed instruction
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 
+While editing, check changed pages with `next experimental-check /path` and run browser tests on `next dev`. Run `next build` once, when you're done.
+
 `next dev` restores this block if you remove it. Commit it with your changes to keep the working tree clean.
 
 <!-- END:nextjs-agent-rules -->
@@ -163,6 +165,10 @@ The experimental [`agentUpgrade`](/docs/app/api-reference/config/next-config-js/
 
 When upgrade reminders are enabled, `next dev` also creates or updates a separate managed upgrade block in `AGENTS.md`. Set `experimental.agentUpgrade: false` to disable reminders and remove this block. Documentation rules and feedback instructions have independent settings.
 
+## Verification instructions
+
+The [managed instructions](#managed-documentation-instructions) tell coding agents to check a change with [`next experimental-check`](/docs/app/api-reference/cli/next#next-experimental-check-options) on the development server and to build once at the end. When a coding agent runs `next build`, the build ends with a one-line reminder of this. Set [`agentRules: false`](/docs/app/api-reference/config/next-config-js/agentRules) to disable both.
+
 <span id="step-2-give-agents-runtime-visibility" />
 
 ## Runtime visibility
@@ -175,9 +181,23 @@ First, `next dev` forwards browser console errors and warnings to the terminal (
 
 The **framework's view** comes from the [Next.js MCP server](/docs/app/guides/mcp) at `/_next/mcp`, which exposes the running dev server's routes, server logs, and compilation issues. Its `get_compilation_issues` and `compile_route` tools report whether the code compiles straight from the dev server, so an agent doesn't have to run a full `next build` to find out.
 
-The [`next-dev-loop` skill](#next-dev-loop) adds the **browser's view** through [`agent-browser`](https://github.com/vercel-labs/agent-browser), a CLI that exposes the DOM, console, network, and Web Vitals as structured text. The skill opens the browser with React inspection enabled. Use [React introspection](/docs/app/guides/ai-agents/react-introspection) to inspect the component tree, list Suspense boundaries, or see which components rendered after an interaction.
+### Browser inspection
 
-Together with the Next.js MCP server, `next-dev-loop` combines the framework's and the browser's perspectives into one edit-and-verify loop.
+Open a route on your development server in a browser to check layout and reproduce interactions. An agent that has a browser of its own, built in or through browser automation, can use that one: whichever browser loads the page, `next dev` forwards the errors and warnings it reports to the terminal.
+
+[`agent-browser`](https://agent-browser.dev/) is an option when there is none. It exposes the DOM, console, network, and Web Vitals as structured text. For a narrow viewport, you can run `agent-browser set viewport 390 844`.
+
+Use [React introspection](/docs/app/guides/ai-agents/react-introspection) to inspect the component tree, list Suspense boundaries, or see which components rendered after an interaction.
+
+### Route checks with `next experimental-check`
+
+To check routes from the command line, run [`next experimental-check`](/docs/app/api-reference/cli/next#next-experimental-check-options) with their paths. It reports what Next.js knows about those pages on the development server. It does not replace a browser: use one to try interactions and to look at the page.
+
+<AgentsOnly>
+
+> **For coding agents**: After changing a route, run [`next experimental-check`](/docs/app/api-reference/cli/next#next-experimental-check-options) with its path, such as `next experimental-check /dashboard`. When it finds something, it ends with one command that checks the affected pages again. [Development or a production build](/docs/app/api-reference/cli/next#development-or-a-production-build) lists what works on the development server and what needs `next build`, with the reason for each.
+
+</AgentsOnly>
 
 <span id="inspecting-a-client-navigation" />
 

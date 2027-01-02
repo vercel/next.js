@@ -104,6 +104,7 @@ import { normalizePagePath } from '../shared/lib/page-path/normalize-page-path'
 import { getPrerenderManifestRoutePath } from '../shared/lib/page-path/prerender-manifest-route-path'
 import { getPagePath } from '../server/require'
 import * as ciEnvironment from '../server/ci-info'
+import { getAgentName } from '../telemetry/agent-name'
 import {
   turborepoTraceAccess,
   TurborepoAccessTraceResult,
@@ -5377,6 +5378,21 @@ export default async function build(
 
       if (process.env.NEXT_PRIVATE_DEBUG_PARAM_MATCHING) {
         printPrerenderMatchers(prerenderManifest, routesManifest.dynamicRoutes)
+      }
+
+      // An agent that tests each change on the production server pays for a
+      // build per edit. Said here because this is where that loop passes.
+      // An interactive terminal is taken as a person's, even when the
+      // environment looks like an agent's.
+      if (
+        config.agentRules !== false &&
+        !ciEnvironment.isCI &&
+        !process.stdout.isTTY &&
+        (await getAgentName()) !== null
+      ) {
+        console.log(
+          "Still editing? Don't rebuild the whole app. Run next experimental-check <path>: it finds hydration errors, console errors and layout shifts that a build does not.\n"
+        )
       }
 
       await nextBuildSpan
