@@ -1392,10 +1392,18 @@ function generateBFCacheId(freshness: FreshnessPolicy): number {
   return ++nextBFCacheId
 }
 
-// Represents whether the previuos navigation resulted in a route tree mismatch.
-// A mismatch results in a refresh of the page. If there are two successive
-// mismatches, we will fall back to an MPA navigation, to prevent a retry loop.
-let previousNavigationDidMismatch = false
+// The requested URL of the previous navigation that resulted in a route tree
+// mismatch. Two consecutive mismatches for the same requested URL fall back to
+// an MPA navigation. The canonical URL may differ after a redirect.
+let previousNavigationRequestedUrl: string | null = null
+
+export function didPreviousNavigationMismatch(requestedUrl: URL): boolean {
+  return previousNavigationRequestedUrl === requestedUrl.href
+}
+
+export function resetPreviousNavigationDidMismatch(): void {
+  previousNavigationRequestedUrl = null
+}
 
 // Writes a dynamic server response into the tree created by
 // updateRenderTreeOnNavigation. All pending promises that were spawned by the
@@ -1442,7 +1450,7 @@ export function spawnDynamicRequests(
     } else {
       // This navigation was fully cached. There are no dynamic requests to spawn.
       if (freshnessPolicy !== FreshnessPolicy.Prepare) {
-        previousNavigationDidMismatch = false
+        previousNavigationRequestedUrl = null
       }
       return
     }
@@ -1535,6 +1543,7 @@ export function spawnDynamicRequests(
   // discourage sequential network requests.
   const voidPromise = finishNavigationTask(
     navigation,
+    primaryUrl,
     nextUrl,
     primaryRequestPromise,
     refreshRequestPromises,
@@ -1549,6 +1558,7 @@ export function spawnDynamicRequests(
 
 async function finishNavigationTask(
   navigation: RootNavigationTask,
+  primaryUrl: URL,
   nextUrl: string | null,
   primaryRequestPromise: ReturnType<typeof fetchMissingDynamicData>,
   refreshRequestPromises: Array<
@@ -1616,7 +1626,7 @@ async function finishNavigationTask(
     }
     case NavigationTaskExitStatus.Done: {
       // The task has completely finished. There's no missing data. Exit.
-      previousNavigationDidMismatch = false
+      previousNavigationRequestedUrl = null
       return
     }
     case NavigationTaskExitStatus.SoftRetry: {
@@ -1630,6 +1640,7 @@ async function finishNavigationTask(
       dispatchRetryDueToTreeMismatch(
         isHardRetry,
         primaryRequestResult.url,
+        primaryUrl,
         nextUrl,
         primaryRequestResult.seed,
         navigation,
@@ -1649,6 +1660,7 @@ async function finishNavigationTask(
       dispatchRetryDueToTreeMismatch(
         isHardRetry,
         primaryRequestResult.url,
+        primaryUrl,
         nextUrl,
         primaryRequestResult.seed,
         navigation,
@@ -1672,6 +1684,7 @@ async function finishNavigationTask(
       dispatchRetryDueToTreeMismatch(
         isHardRetry,
         primaryRequestResult.url,
+        primaryUrl,
         nextUrl,
         primaryRequestResult.seed,
         navigation,
@@ -1739,6 +1752,7 @@ function waitForRequestsToFinish(
 function dispatchRetryDueToTreeMismatch(
   isHardRetry: boolean,
   retryUrl: URL,
+  requestedUrl: URL,
   retryNextUrl: string | null,
   seed: NavigationSeed | null,
   navigation: RootNavigationTask,
@@ -1795,10 +1809,10 @@ function dispatchRetryDueToTreeMismatch(
     head: navigation.head.node,
   })
 
-  // If this is the second time in a row that a navigation resulted in a
-  // mismatch, fall back to a hard (MPA) refresh.
-  isHardRetry = isHardRetry || previousNavigationDidMismatch
-  previousNavigationDidMismatch = true
+  // Compare requested URLs, not canonical URLs: a redirect may change the
+  // latter without starting a new navigation.
+  isHardRetry = isHardRetry || didPreviousNavigationMismatch(requestedUrl)
+  previousNavigationRequestedUrl = requestedUrl.href
 
   // If the original navigation hasn't committed to the browser history yet
   // (the transition suspended before React committed), inherit its push/replace
@@ -1825,6 +1839,7 @@ function dispatchRetryDueToTreeMismatch(
     type: ACTION_SERVER_PATCH,
     previousTree: baseTree,
     url: retryUrl,
+    requestedUrl,
     nextUrl: retryNextUrl,
     seed,
     mpa: isHardRetry,

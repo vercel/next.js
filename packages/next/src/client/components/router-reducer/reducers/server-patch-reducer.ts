@@ -12,7 +12,11 @@ import {
 } from '../../app-router-state'
 import { segmentCacheMap } from '../../segment-cache/cache'
 import { refreshReducer } from './refresh-reducer'
-import { getCurrentNavigationLock } from '../../render-tree'
+import {
+  didPreviousNavigationMismatch,
+  getCurrentNavigationLock,
+  resetPreviousNavigationDidMismatch,
+} from '../../render-tree'
 
 export function serverPatchReducer(
   state: ReadonlyReducerState,
@@ -34,6 +38,12 @@ export function serverPatchReducer(
   const currentUrl = new URL(state.canonicalUrl, location.origin)
   const currentRenderedSearch = state.renderedSearch
   if (action.previousTree !== state.tree) {
+    // Reset only when a newer request differs from the one that actually
+    // mismatched. A canonical URL may have changed after a redirect; neither
+    // it nor the current URL is the mismatch identity here.
+    if (!didPreviousNavigationMismatch(action.requestedUrl)) {
+      resetPreviousNavigationDidMismatch()
+    }
     // There was another, more recent navigation since the once that
     // mismatched. We can abort the retry, but we still need to refresh the
     // page to evict any stale dynamic data.
