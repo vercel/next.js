@@ -18,6 +18,10 @@ export type RequestInsight = {
   durationMs?: number
   completedAt?: number
   status: 'ok'
+  rscPayload?: {
+    status: 'complete' | 'incomplete' | 'unavailable'
+    boundaries?: Array<{ name: string; instances: number; bytes: number }>
+  }
   spans: Array<{
     name?: string
     traceId?: string
