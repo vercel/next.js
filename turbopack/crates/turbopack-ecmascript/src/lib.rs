@@ -116,7 +116,7 @@ use turbopack_core::{
 use crate::{
     analyzer::{
         graph::EvalContext, imports::ExportRegistrationMode,
-        side_effects::compute_module_evaluation_side_effects,
+        side_effects::compute_module_evaluation_side_effects_with_annotations,
     },
     ast_path_trie::AstPathTrie,
     chunk::{
@@ -839,7 +839,12 @@ async fn compute_ecmascript_module_side_effects(
         ModuleSideEffects::SideEffectFree
     } else if options.infer_module_side_effects {
         GLOBALS.set(globals, || {
-            compute_module_evaluation_side_effects(program, comments, eval_context.unresolved_mark)
+            compute_module_evaluation_side_effects_with_annotations(
+                program,
+                comments,
+                eval_context.unresolved_mark,
+                eval_context.imports.no_side_effects(),
+            )
         })
     } else {
         ModuleSideEffects::SideEffectful

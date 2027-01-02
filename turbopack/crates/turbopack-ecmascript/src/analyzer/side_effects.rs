@@ -50,9 +50,12 @@ use swc_core::{
 use turbopack_core::module::ModuleSideEffects;
 
 use crate::{
-    analyzer::cjs_ast::{
-        as_exports_define_property, is_cjs_export_member, is_global, is_module_dot_exports,
-        is_module_exports_chain,
+    analyzer::{
+        cjs_ast::{
+            as_exports_define_property, is_cjs_export_member, is_global, is_module_dot_exports,
+            is_module_exports_chain,
+        },
+        no_side_effects::{NoSideEffectsInfo, collect_no_side_effects},
     },
     utils::unparen,
 };
@@ -507,6 +510,22 @@ pub fn compute_module_evaluation_side_effects(
     comments: &dyn Comments,
     unresolved_mark: Mark,
 ) -> ModuleSideEffects {
+    let no_side_effects = collect_no_side_effects(program, Some(comments));
+    compute_module_evaluation_side_effects_with_annotations(
+        program,
+        comments,
+        unresolved_mark,
+        &no_side_effects,
+    )
+}
+
+/// `no_side_effects` must have been collected from this program and its comments.
+pub(crate) fn compute_module_evaluation_side_effects_with_annotations(
+    program: &Program,
+    comments: &dyn Comments,
+    unresolved_mark: Mark,
+    no_side_effects: &NoSideEffectsInfo,
+) -> ModuleSideEffects {
     let module_exports_tainted = module_exports_is_tainted(program, unresolved_mark);
     let module_exports_has_accessor = module_exports_has_accessor(program, unresolved_mark);
     let safe_assignment_constant_ids = collect_safe_assignment_constant_ids(program);
@@ -516,6 +535,7 @@ pub fn compute_module_evaluation_side_effects(
         module_exports_tainted,
         module_exports_has_accessor,
         safe_assignment_constant_ids,
+        no_side_effects,
     );
     program.visit_with(&mut visitor);
     if visitor.has_side_effects {
@@ -539,6 +559,8 @@ struct SideEffectVisitor<'a> {
     /// local `const` bindings initialized with a fresh object/array literal.
     /// Member mutations rooted at these are not module-evaluation side effects.
     safe_assignment_constant_ids: HashSet<Id>,
+    /// Local bindings whose calls are covered by `NO_SIDE_EFFECTS`.
+    no_side_effects: &'a NoSideEffectsInfo,
     has_side_effects: bool,
     will_invoke_fn_exprs: bool,
     has_imports: bool,
@@ -551,6 +573,7 @@ impl<'a> SideEffectVisitor<'a> {
         module_exports_tainted: bool,
         module_exports_has_accessor: bool,
         safe_assignment_constant_ids: HashSet<Id>,
+        no_side_effects: &'a NoSideEffectsInfo,
     ) -> Self {
         Self {
             comments,
@@ -558,6 +581,7 @@ impl<'a> SideEffectVisitor<'a> {
             module_exports_tainted,
             module_exports_has_accessor,
             safe_assignment_constant_ids,
+            no_side_effects,
             has_side_effects: false,
             will_invoke_fn_exprs: false,
             has_imports: false,
@@ -587,6 +611,20 @@ impl<'a> SideEffectVisitor<'a> {
     /// Check if a span has a `/*#__PURE__*/` or `/*@__PURE__*/` annotation.
     fn is_pure_annotated(&self, span: swc_core::common::Span) -> bool {
         self.comments.has_flag(span.lo, "PURE")
+    }
+
+    fn is_no_side_effects_expr(&self, expr: &Expr) -> bool {
+        let Expr::Ident(ident) = unparen(expr) else {
+            return false;
+        };
+        self.no_side_effects.contains(&ident.to_id())
+    }
+
+    fn is_no_side_effects_callee(&self, callee: &Callee) -> bool {
+        let Callee::Expr(callee) = callee else {
+            return false;
+        };
+        self.is_no_side_effects_expr(callee)
     }
 
     /// Check if a callee expression is a known pure built-in function.
@@ -1020,8 +1058,10 @@ impl<'a> Visit for SideEffectVisitor<'a> {
 
             // Impure expressions (conservative)
             Expr::Call(call) => {
-                // Check for /*#__PURE__*/ annotation or for a well known function
-                let is_pure_annotated = self.is_pure_annotated(call.span);
+                // A call-level PURE or binding-level NO_SIDE_EFFECTS annotation covers
+                // callback invocation effects as well as the callee's own effects.
+                let is_pure_annotated = self.is_pure_annotated(call.span)
+                    || self.is_no_side_effects_callee(&call.callee);
                 if is_pure_annotated || self.is_known_pure_builtin(&call.callee) {
                     // For known pure builtins, we need to check both:
                     // 1. The receiver (e.g., the array in [foo(), 2, 3].map(...))
@@ -1092,13 +1132,15 @@ impl<'a> Visit for SideEffectVisitor<'a> {
                 e.arg.visit_with(self);
             }
             Expr::TaggedTpl(tagged_tpl)
-                // Tagged template literals are function calls
-                // But some are known to be pure, like String.raw
-                if self.is_known_pure_builtin_function(&tagged_tpl.tag) => {
-                    for arg in &tagged_tpl.tpl.exprs {
-                        arg.visit_with(self);
-                    }
+                // Tagged template literals are function calls. Some are known to be pure, like
+                // String.raw, and NO_SIDE_EFFECTS applies to tags just like regular callees.
+                if self.is_known_pure_builtin_function(&tagged_tpl.tag)
+                    || self.is_no_side_effects_expr(&tagged_tpl.tag) =>
+            {
+                for arg in &tagged_tpl.tpl.exprs {
+                    arg.visit_with(self);
                 }
+            }
             Expr::OptChain(opt_chain) => {
                 // Optional chaining can be pure if it's just member access
                 // But if it's an optional call, it has side effects
@@ -1613,6 +1655,65 @@ mod tests {
         no_side_effects!(test_pure_annotation_with_at, "/*@__PURE__*/ foo();");
 
         no_side_effects!(test_pure_annotation_constructor, "/*#__PURE__*/ new Foo();");
+
+        no_side_effects!(
+            test_no_side_effects_annotation_variable,
+            "const fn = /*#__NO_SIDE_EFFECTS__*/ other; fn();"
+        );
+
+        no_side_effects!(
+            test_no_side_effects_annotation_function,
+            "/*@__NO_SIDE_EFFECTS__*/ function fn() {} fn();"
+        );
+
+        no_side_effects!(
+            test_no_side_effects_annotation_variable_declaration,
+            "/*#__NO_SIDE_EFFECTS__*/ const fn = other; fn();"
+        );
+
+        side_effects!(
+            test_no_side_effects_annotation_ignores_destructuring,
+            "const { fn } = /*#__NO_SIDE_EFFECTS__*/ other; fn();"
+        );
+
+        no_side_effects!(
+            test_no_side_effects_annotation_does_not_invoke_callbacks,
+            "const fn = /*#__NO_SIDE_EFFECTS__*/ other;
+             fn(() => console.log('arrow'), function () { console.log('function'); });"
+        );
+
+        side_effects!(
+            test_no_side_effects_annotation_still_checks_arguments,
+            "const fn = /*#__NO_SIDE_EFFECTS__*/ other; fn(sideEffect());"
+        );
+
+        side_effects!(
+            test_no_side_effects_annotation_callback_argument_evaluation,
+            "const fn = /*#__NO_SIDE_EFFECTS__*/ other;
+             fn(() => console.log('callback'), sideEffect());"
+        );
+
+        side_effects!(
+            test_no_side_effects_annotation_does_not_purify_initializer,
+            "const fn = /*#__NO_SIDE_EFFECTS__*/ getFn();"
+        );
+
+        side_effects!(test_unannotated_binding_call, "const fn = other; fn();");
+
+        no_side_effects!(
+            test_no_side_effects_annotation_tagged_template,
+            "const tag = /*#__NO_SIDE_EFFECTS__*/ other; tag`value`;"
+        );
+
+        side_effects!(
+            test_no_side_effects_annotation_tagged_template_substitution,
+            "const tag = /*#__NO_SIDE_EFFECTS__*/ other; tag`${sideEffect()}`;"
+        );
+
+        side_effects!(
+            test_unannotated_tagged_template,
+            "const tag = other; tag`value`;"
+        );
 
         no_side_effects!(
             test_pure_annotation_in_variable,
