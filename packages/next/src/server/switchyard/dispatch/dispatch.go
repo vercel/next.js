@@ -14,8 +14,8 @@ import (
 // straight to a route.go worker when Node's route table says Node would have
 // sent it there unchanged (see the router package).
 //
-//	client ──► dispatch ──► Node              (default)
-//	                  └───► route.go worker   (direct)
+//	client ──► dispatch ──► Node server
+//	                  └───► route.go worker
 type Dispatcher struct {
 	node http.Handler
 	// The current routing state, replaced whole by Update and read once per
@@ -58,16 +58,19 @@ func (s *state) choose(r *http.Request) http.Handler {
 		return nil
 	}
 	decision := s.table.Decide(router.Request{
-		Method:   r.Method,
-		Target:   r.RequestURI,
-		Proto:    r.Proto,
-		Host:     r.Host,
-		Header:   r.Header,
-		Chunked:  len(r.TransferEncoding) > 0,
-		Trailers: len(r.Trailer) > 0,
+		Method:     r.Method,
+		RequestURI: r.RequestURI,
+		Proto:      r.Proto,
+		Host:       r.Host,
+		Header:     r.Header,
+		Chunked:    len(r.TransferEncoding) > 0,
+		Trailers:   len(r.Trailer) > 0,
 	})
 	// A route's worker is missing until Node has started it: the first
 	// request to a route goes through Node, which starts it and then
 	// announces it.
-	return s.ready[decision.Route]
+	if decision.Target == router.GoWorker {
+		return s.ready[decision.Route]
+	}
+	return nil
 }
