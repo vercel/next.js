@@ -49,7 +49,7 @@ use service_worker::ServiceWorkerAssetReference;
 use swc_core::{
     atoms::{Atom, Wtf8Atom, atom},
     common::{
-        GLOBALS, Globals, Span, Spanned,
+        BytePos, GLOBALS, Globals, Span, Spanned,
         comments::{CommentKind, Comments},
         errors::{DiagnosticId, HANDLER, Handler, Level},
         source_map::SmallPos,
@@ -107,15 +107,19 @@ use crate::{
         JsValueUrlKind, Modified, ModuleValue, ObjectPart, RequireContextValue, ThreadLocal,
         WellKnownFunctionKind, WellKnownObjectKind,
         builtin::{early_replace_builtin, replace_builtin},
-        graph::{ConditionalKind, Effect, EffectArg, ValueUsage, VarGraph, create_graph},
-        imports::{ImportAnnotations, ImportAttributes, ImportMap},
+        cjs_ast::{ForwardingRequire, as_forwarding_module},
+        graph::{
+            CjsExportThisValue, ConditionalKind, Effect, EffectArg, ValueUsage, VarGraph,
+            create_graph,
+        },
+        imports::{ImportAnnotations, ImportAttributes, ImportMap, ThisUsage},
         linker::link,
         parse_require_context,
         top_level_await::has_top_level_await,
         well_known::{WellKnownEnvironment, replace_well_known, replace_well_known_global},
     },
     ast_path_trie::{AstPathId, AstPathTrieBuilder},
-    chunk::CjsStaticExports,
+    chunk::{CjsExportThisInfo, CjsStaticExports},
     code_gen::{CodeGen, CodeGens, IntoCodeGenReference},
     errors,
     module_fragments::{part_of_module, split_module},
@@ -183,6 +187,9 @@ pub struct AnalyzeEcmascriptModuleResult {
     /// Present when the module is a statically-analyzable CommonJS module;
     /// carries its named exports for scope hoisting.
     pub cjs_static_exports: Option<CjsStaticExports>,
+    /// What calls of this CommonJS module's exports can rely on about `this`. Read through
+    /// [`EcmascriptChunkPlaceable::cjs_export_this_info`](crate::chunk::EcmascriptChunkPlaceable::cjs_export_this_info).
+    pub cjs_export_this_info: Option<CjsExportThisInfo>,
     /// `true` when the module contains a direct `eval(...)` call, which can access bindings in
     /// its lexical scope by name. Such a module must not be merged with others.
     pub has_direct_eval: bool,
@@ -287,6 +294,10 @@ struct AnalyzeEcmascriptModuleResultBuilder {
     successful: bool,
     source_map: Option<ResolvedVc<Box<dyn GenerateSourceMap>>>,
     cjs_static_exports: Option<CjsStaticExports>,
+    cjs_export_this_info: Option<CjsExportThisInfo>,
+    /// Tracks a module shaped like `react/index.js` while its effects are processed, to find out
+    /// which `module.exports = require("…")` statement runs.
+    cjs_forwarding: Option<CjsForwardingState>,
     has_direct_eval: bool,
 
     env_var_info_runtime: FxIndexMap<RcStr, EnvVarAccessMode>,
@@ -315,6 +326,8 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             successful: false,
             source_map: None,
             cjs_static_exports: None,
+            cjs_export_this_info: None,
+            cjs_forwarding: None,
             has_direct_eval: false,
             env_var_info_runtime: Default::default(),
             env_var_info_runtime_all: false,
@@ -353,17 +366,50 @@ impl AnalyzeEcmascriptModuleResultBuilder {
         reference: R,
         path: AstPathId,
         link_context: ValueLinkContext,
-    ) {
+    ) -> ResolvedVc<Box<dyn ModuleReference>> {
         match link_context {
             ValueLinkContext::Default => {
                 let (reference, code_gen) =
                     reference.into_code_gen_reference(&self.ast_paths.borrow(), path);
                 self.references.insert(reference);
                 self.add_code_gen(code_gen);
+                reference
             }
             ValueLinkContext::InAlternative => {
-                self.references.insert(reference.into_reference());
+                let reference = reference.into_reference();
+                self.references.insert(reference);
+                reference
             }
+        }
+    }
+
+    /// Records how the test of the `if` statement starting at `if_start` evaluated, `None` when
+    /// it is not known at compile time. Only kept for a forwarding module, see
+    /// [`CjsForwardingState`].
+    fn record_if_condition(&mut self, if_start: BytePos, value: Option<bool>) {
+        if let Some(forwarding) = &mut self.cjs_forwarding {
+            forwarding.conditions.insert(if_start, value);
+        }
+    }
+
+    /// Records the reference created for the `require(…)` call starting at `call`, when it is one
+    /// of the calls of a forwarding module, see [`CjsForwardingState`].
+    fn record_require_reference(
+        &mut self,
+        call: BytePos,
+        reference: ResolvedVc<Box<dyn ModuleReference>>,
+    ) {
+        if let Some(forwarding) = &mut self.cjs_forwarding
+            && forwarding
+                .requires
+                .iter()
+                .any(|require| require.call == call)
+        {
+            forwarding
+                .references
+                .entry(call)
+                .or_default()
+                .push(reference);
         }
     }
 
@@ -626,6 +672,15 @@ impl AnalyzeEcmascriptModuleResultBuilder {
                 .resolved_cell()
             });
 
+        let cjs_export_this_info = match self
+            .cjs_forwarding
+            .as_ref()
+            .and_then(|forwarding| forwarding.forwarded_reference())
+        {
+            Some(reference) => Some(CjsExportThisInfo::Forward(reference)),
+            None => self.cjs_export_this_info,
+        };
+
         AnalyzeEcmascriptModuleResult::cell(AnalyzeEcmascriptModuleResult {
             references: self.references.into_iter().collect(),
             esm_references: ResolvedVc::cell(esm_references.into_boxed_slice()),
@@ -638,10 +693,99 @@ impl AnalyzeEcmascriptModuleResultBuilder {
             successful: self.successful,
             source_map: self.source_map,
             cjs_static_exports: self.cjs_static_exports,
+            cjs_export_this_info,
             has_direct_eval: self.has_direct_eval,
             env_var_info,
         })
     }
+}
+
+/// A CommonJS module shaped like `react/index.js`, see [`as_forwarding_module`]. Effect
+/// processing records how each `if` test evaluated and which `require(…)` calls created a
+/// reference, which tells which statement runs.
+struct CjsForwardingState {
+    requires: Vec<ForwardingRequire>,
+    /// How the test of each `if` statement evaluated, by the statement's start. An `if` whose
+    /// branches had no effects, or that is inside a branch that is never taken, is missing.
+    conditions: FxHashMap<BytePos, Option<bool>>,
+    /// The references created for the `require(…)` calls, by the call's start.
+    references: FxHashMap<BytePos, Vec<ResolvedVc<Box<dyn ModuleReference>>>>,
+}
+
+impl CjsForwardingState {
+    /// The reference of the `require(…)` that sets `module.exports`, when exactly one of the
+    /// statements runs and all others never do, as far as the evaluated tests tell. A statement
+    /// runs when every `if` around it is known to take its branch, and never runs when some `if`
+    /// around it is known to take the other branch.
+    fn forwarded_reference(&self) -> Option<ResolvedVc<Box<dyn ModuleReference>>> {
+        let condition = |start: &BytePos| self.conditions.get(start).copied().flatten();
+        let mut live = None;
+        for require in &self.requires {
+            let runs = require
+                .branches
+                .iter()
+                .all(|(start, branch)| condition(start) == Some(*branch));
+            let never_runs = require
+                .branches
+                .iter()
+                .any(|(start, branch)| condition(start) == Some(!*branch));
+            if runs {
+                if live.replace(require).is_some() {
+                    return None;
+                }
+            } else if !never_runs {
+                return None;
+            }
+        }
+        // The one reference of that call, created outside an alternative of several values.
+        match &self.references.get(&live?.call)?[..] {
+            [reference] => Some(*reference),
+            _ => None,
+        }
+    }
+}
+
+/// The names of a CommonJS module's exports for which every recognized write assigns a function
+/// that provably never observes `this`, sorted.
+///
+/// A name that is an `Object.prototype` property, `default` or `__esModule` never qualifies: a
+/// read of it can resolve to an inherited or interop-provided value that the module's own writes
+/// don't describe.
+fn this_free_cjs_export_names(
+    values: Vec<(RcStr, CjsExportThisValue)>,
+    imports: &ImportMap,
+) -> Vec<RcStr> {
+    const EXCLUDED_NAMES: &[&str] = &[
+        "__defineGetter__",
+        "__defineSetter__",
+        "__esModule",
+        "__lookupGetter__",
+        "__lookupSetter__",
+        "__proto__",
+        "constructor",
+        "default",
+        "hasOwnProperty",
+        "isPrototypeOf",
+        "propertyIsEnumerable",
+        "toLocaleString",
+        "toString",
+        "valueOf",
+    ];
+    let mut this_free: FxHashMap<RcStr, bool> = FxHashMap::default();
+    for (name, value) in values {
+        let value_is_this_free = match value {
+            CjsExportThisValue::Known(usage) => usage == ThisUsage::NotUsingThis,
+            CjsExportThisValue::Binding(id) => !imports.binding_maybe_uses_this(&id),
+        };
+        *this_free.entry(name).or_insert(true) &= value_is_this_free;
+    }
+    let mut names: Vec<RcStr> = this_free
+        .into_iter()
+        .filter(|(name, this_free)| *this_free && !EXCLUDED_NAMES.contains(&name.as_str()))
+        .map(|(name, _)| name)
+        .collect();
+    names.sort_unstable();
+    names
 }
 
 enum Action<'a> {
@@ -1023,6 +1167,25 @@ async fn analyze_ecmascript_module_internal(
         // The module's static CommonJS exports, if any, for scope hoisting.
         analysis.cjs_static_exports = take(&mut var_graph.cjs_static_exports);
         analysis.has_direct_eval = var_graph.has_direct_eval;
+        // A direct eval can write any export, unseen by the analysis.
+        if !var_graph.has_direct_eval {
+            if let Some(values) = take(&mut var_graph.cjs_export_this_values) {
+                analysis.cjs_export_this_info = Some(CjsExportThisInfo::ThisFree(
+                    this_free_cjs_export_names(values, &eval_context.imports),
+                ));
+            } else if analyze_mode.is_codegen
+                && eval_context.is_cjs(specified_type)
+                && let Some(requires) = set_handler_and_globals(&handler, globals, || {
+                    as_forwarding_module(program, eval_context.unresolved_mark)
+                })
+            {
+                analysis.cjs_forwarding = Some(CjsForwardingState {
+                    requires,
+                    conditions: Default::default(),
+                    references: Default::default(),
+                });
+            }
+        }
         let compile_time_info_ref = compile_time_info.await?;
 
         let mut analysis_state = AnalysisState {
@@ -1105,7 +1268,7 @@ async fn analyze_ecmascript_module_internal(
                     mut condition,
                     kind,
                     ast_path: condition_ast_path,
-                    span: _,
+                    span,
                 } => {
                     // Don't replace condition with it's truth-y value, if it has side effects
                     // (e.g. function calls)
@@ -1114,6 +1277,7 @@ async fn analyze_ecmascript_module_internal(
                     let condition = analysis_state
                         .link_value(take(&mut *condition), ImportAttributes::empty_ref())
                         .await?;
+                    analysis.record_if_condition(span.lo, condition.is_truthy());
 
                     macro_rules! inactive {
                         ($block:ident) => {
@@ -1614,7 +1778,7 @@ async fn analyze_ecmascript_module_internal(
                             EsmModuleIdAssetReference::new(*r, chunking_type),
                             analysis.intern_path(&ast_path),
                             ValueLinkContext::Default,
-                        )
+                        );
                     } else {
                         if options.follow_reexports || options.module_fragments_enabled {
                             // TODO move this logic into Effect creation itself and don't create new
@@ -2864,7 +3028,7 @@ where
                     None
                 };
 
-                analysis.add_reference_code_gen(
+                let reference = analysis.add_reference_code_gen(
                     CjsRequireAssetReference::new(
                         origin,
                         Request::parse(pat).to_resolved().await?,
@@ -2878,6 +3042,10 @@ where
                     analysis.intern_path(ast_path),
                     link_context,
                 );
+                // Inside an alternative, the callee may not be `require` at all.
+                if matches!(link_context, ValueLinkContext::Default) {
+                    analysis.record_require_reference(span.lo, reference);
+                }
                 return Ok(());
             }
             let (args, hints) = explain_args(args);

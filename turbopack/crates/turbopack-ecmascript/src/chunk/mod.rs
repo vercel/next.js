@@ -49,7 +49,10 @@ pub use self::{
         EcmascriptChunkItemExt, EcmascriptChunkItemOptions, EcmascriptChunkItemWithAsyncInfo,
         ecmascript_chunk_item,
     },
-    placeable::{CjsStaticExports, EcmascriptChunkPlaceable, EcmascriptExports},
+    placeable::{
+        CjsExportThisInfo, CjsStaticExports, EcmascriptChunkPlaceable, EcmascriptExports,
+        OptionCjsExportThisInfo,
+    },
 };
 
 #[turbo_tasks::value]

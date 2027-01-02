@@ -27,9 +27,10 @@ use crate::{
             define_property_sets_es_module, is_exports_object, is_global, is_module_exports_chain,
         },
         graph::{
-            ConditionalKind, Effect, EffectArg, EffectsBlock, EvalContext, NamespaceAccess,
-            ValueUsage, VarGraph,
+            CjsExportThisValue, ConditionalKind, Effect, EffectArg, EffectsBlock, EvalContext,
+            NamespaceAccess, ValueUsage, VarGraph,
         },
+        imports::ThisUsage,
         is_unresolved_id,
     },
     ast_path_trie::{AstPathId, AstPathTrieBuilder},
@@ -97,10 +98,15 @@ pub(super) struct Analyzer<'arena, 'eval> {
     pub(super) ast_paths: AstPathTrieBuilder,
 
     pub(super) eval_context: &'eval EvalContext,
+
+    /// Whether the CommonJS export analysis feeds CommonJS tree-shaking and scope hoisting, i.e.
+    /// whether its drop code-gen and static exports are emitted. The collector itself also runs
+    /// without them, for [`VarGraph::cjs_export_this_values`].
+    pub(super) emit_cjs_static_exports: bool,
 }
 
-/// Collects a static CommonJS module's droppable named exports during the main
-/// analyzer walk. Any `exports` / `module` use that isn't a recognized
+/// Collects a static CommonJS module's droppable named exports, and what each export write
+/// assigns, during the main analyzer walk. Any `exports` / `module` use that isn't a recognized
 /// `exports.NAME = …` write taints the module by dropping the collector,
 /// leaving the module opaque.
 #[derive(Default)]
@@ -118,6 +124,12 @@ struct CjsExportsCollector {
     has_top_level_return: bool,
     /// Whether any export is defined with `Object.defineProperty`.
     has_define_property_export: bool,
+    /// What each live recognized write assigns, for whether calling the export can observe
+    /// `this`. Writes made dead by a later `module.exports = { … }` are discarded with it.
+    this_values: Vec<(RcStr, CjsExportThisValue)>,
+    /// Whether a write may have given the exports object another prototype, whose accessors
+    /// could intercept the recognized writes. Then `this_values` describes nothing.
+    prototype_may_change: bool,
 }
 
 /// The removable writes, the always-removable ones, and whether the `__esModule`
@@ -127,6 +139,9 @@ type CjsExportDrops = (
     Vec<DroppableCjsExportAssignment>,
     bool,
 );
+
+/// What each live recognized export write assigns, see [`VarGraph::cjs_export_this_values`].
+type CjsExportThisValues = Vec<(RcStr, CjsExportThisValue)>;
 
 trait FunctionLike {
     fn is_async(&self) -> bool {
@@ -680,6 +695,7 @@ mod analyzer_state {
         pub(super) fn replace_cjs_exports_object(&mut self) {
             if let Some(c) = &mut self.state.cjs_exports {
                 c.dead_writes.append(&mut c.writes);
+                c.this_values.clear();
                 c.has_es_module = false;
                 c.exports_object_replaced = true;
             }
@@ -706,8 +722,29 @@ mod analyzer_state {
             }
         }
 
-        pub(super) fn record_cjs_export(&mut self, name: RcStr, path: AstPathId) {
+        pub(super) fn record_cjs_export(
+            &mut self,
+            name: RcStr,
+            path: AstPathId,
+            this_value: CjsExportThisValue,
+        ) {
+            self.record_cjs_export_this_value(name.clone(), this_value);
             self.push_cjs_export(DroppableCjsExportAssignment::Write { name, path });
+        }
+
+        /// Records what a write of the export `name` assigns, for whether calling the export
+        /// can observe `this`, without making the write droppable.
+        pub(super) fn record_cjs_export_this_value(
+            &mut self,
+            name: RcStr,
+            this_value: CjsExportThisValue,
+        ) {
+            if let Some(c) = &mut self.state.cjs_exports {
+                if &*name == "__proto__" {
+                    c.prototype_may_change = true;
+                }
+                c.this_values.push((name, this_value));
+            }
         }
 
         pub(super) fn record_dead_cjs_write(&mut self, name: RcStr, path: AstPathId) {
@@ -719,11 +756,19 @@ mod analyzer_state {
 
         /// Records the named exports of a `module.exports = { … }` object literal. They
         /// share `path` (the assignment); the code-gen removes each unused property.
+        /// `this_values` describes each property's value, see [`CjsExportThisValue`].
         pub(super) fn record_cjs_object_literal_exports(
             &mut self,
             names: Vec<RcStr>,
             path: AstPathId,
+            this_values: Vec<(RcStr, CjsExportThisValue)>,
         ) {
+            if let Some(c) = &mut self.state.cjs_exports {
+                if names.iter().any(|name| &**name == "__proto__") {
+                    c.prototype_may_change = true;
+                }
+                c.this_values.extend(this_values);
+            }
             self.push_cjs_export(DroppableCjsExportAssignment::ObjectLiteral { names, path });
         }
 
@@ -734,35 +779,41 @@ mod analyzer_state {
         }
 
         /// Returns the removable and always-removable writes and the `__esModule` flag,
-        /// plus the static-exports for scope hoisting.
+        /// the static-exports for scope hoisting, and what each live export write assigns.
         pub(super) fn cjs_exports_analysis(
             &mut self,
-        ) -> (Option<CjsExportDrops>, Option<CjsStaticExports>) {
+        ) -> (
+            Option<CjsExportDrops>,
+            Option<CjsStaticExports>,
+            Option<CjsExportThisValues>,
+        ) {
             let Some(c) = self.state.cjs_exports.take() else {
-                return (None, None);
+                return (None, None, None);
             };
             // A top-level `return` skips the writes after it, and would abandon the rest
             // of a merged factory. An `Object.defineProperty` export keeps its value in
             // the descriptor, which the merge has no local to bind it to.
-            let static_exports =
-                (!c.has_top_level_return && !c.has_define_property_export).then(|| {
-                    CjsStaticExports {
-                        export_names: c
-                            .writes
-                            .iter()
-                            .flat_map(|w| match w {
-                                DroppableCjsExportAssignment::Write { name, .. } => {
-                                    std::slice::from_ref(name)
-                                }
-                                DroppableCjsExportAssignment::ObjectLiteral { names, .. } => {
-                                    names.as_slice()
-                                }
-                            })
-                            .cloned()
-                            .collect(),
-                        has_es_module: c.has_es_module,
-                    }
-                });
+            let is_static = !c.has_top_level_return && !c.has_define_property_export;
+            let static_exports = is_static.then(|| CjsStaticExports {
+                export_names: c
+                    .writes
+                    .iter()
+                    .flat_map(|w| match w {
+                        DroppableCjsExportAssignment::Write { name, .. } => {
+                            std::slice::from_ref(name)
+                        }
+                        DroppableCjsExportAssignment::ObjectLiteral { names, .. } => {
+                            names.as_slice()
+                        }
+                    })
+                    .cloned()
+                    .collect(),
+                has_es_module: c.has_es_module,
+            });
+            // Like the static exports, the recognized writes only describe the module's exports
+            // when every write runs and none of them is a descriptor. A different prototype could
+            // also intercept them.
+            let this_values = (is_static && !c.prototype_may_change).then_some(c.this_values);
             // Dropping an unused write stays sound regardless of the `return`, but
             // `__esModule` may be set after it, so it can't be claimed.
             let has_es_module = c.has_es_module && !c.has_top_level_return;
@@ -771,7 +822,7 @@ mod analyzer_state {
                 c.dead_writes,
                 has_es_module,
             ));
-            (drops, static_exports)
+            (drops, static_exports, this_values)
         }
 
         /// Whether `target` is a static named CommonJS export write —
@@ -1708,6 +1759,16 @@ impl<'a> Analyzer<'a, '_> {
         ast_path: &AstNodePath<AstParentNodeRef<'_>>,
     ) {
         if n.op != AssignOp::Assign {
+            // A compound assignment such as `exports.f &&= g` isn't droppable, but it may replace
+            // the export with a value this analysis does not follow, wherever it is.
+            if let AssignTarget::Simple(SimpleAssignTarget::Member(member)) = &n.left
+                && let MemberProp::Ident(name) = &member.prop
+            {
+                self.record_cjs_export_this_value(
+                    RcStr::from(name.sym.as_str()),
+                    CjsExportThisValue::Known(ThisUsage::MaybeUsingThis),
+                );
+            }
             return;
         }
         // Only top-level writes can be dropped.
@@ -1736,13 +1797,20 @@ impl<'a> Analyzer<'a, '_> {
             return;
         }
 
-        // The RHS isn't inspected; the code-gen keeps it as `<value>`.
+        // The RHS isn't inspected for dropping; the code-gen keeps it as `<value>`.
         let name = RcStr::from(name.sym.as_str());
         let path = self.ast_paths.intern(ast_path.kinds().iter().copied());
         if dead {
             self.record_dead_cjs_write(name, path);
         } else {
-            self.record_cjs_export(name, path);
+            // Only a statement-position write is described by its value: elsewhere it may be
+            // part of a larger expression that doesn't always run.
+            let this_value = if is_expression_statement(ast_path) {
+                CjsExportThisValue::of_value(&n.right, self.eval_context.unresolved_mark)
+            } else {
+                CjsExportThisValue::Known(ThisUsage::MaybeUsingThis)
+            };
+            self.record_cjs_export(name, path, this_value);
         }
     }
 
@@ -1780,7 +1848,12 @@ impl<'a> Analyzer<'a, '_> {
             self.record_dead_cjs_write(name, path);
         } else {
             self.set_cjs_has_define_property_export();
-            self.record_cjs_export(name, path);
+            // The value is in a descriptor, which this analysis does not look into.
+            self.record_cjs_export(
+                name,
+                path,
+                CjsExportThisValue::Known(ThisUsage::MaybeUsingThis),
+            );
         }
     }
 
@@ -1808,6 +1881,8 @@ impl<'a> Analyzer<'a, '_> {
         // A statement-position assignment definitely runs.
         self.replace_cjs_exports_object();
         let mut names = Vec::new();
+        let mut this_values = Vec::new();
+        let unresolved_mark = self.eval_context.unresolved_mark;
         for prop in &obj.props {
             // A spread makes the export set unknowable.
             let PropOrSpread::Prop(prop) = prop else {
@@ -1845,11 +1920,15 @@ impl<'a> Analyzer<'a, '_> {
                 }
                 continue;
             }
+            this_values.push((
+                name.clone(),
+                CjsExportThisValue::of_prop(prop, unresolved_mark),
+            ));
             names.push(name);
         }
         if !names.is_empty() {
             let path = self.ast_paths.intern(ast_path.kinds().iter().copied());
-            self.record_cjs_object_literal_exports(names, path);
+            self.record_cjs_object_literal_exports(names, path, this_values);
         }
     }
 }
@@ -2861,13 +2940,16 @@ impl VisitAstPath for Analyzer<'_, '_> {
         self.data.effects = take(&mut self.effects);
 
         // Emit the CommonJS unused-export drop code-gen, if any, and surface the
-        // static-exports for scope hoisting.
-        let (drops, cjs_static_exports) = self.cjs_exports_analysis();
-        if let Some((drops, dead_writes, has_es_module)) = drops {
-            self.code_gens
-                .push(CjsExportsDropCodeGen::new(drops, dead_writes, has_es_module).into());
+        // static-exports for scope hoisting, when those consume the analysis.
+        let (drops, cjs_static_exports, cjs_export_this_values) = self.cjs_exports_analysis();
+        if self.emit_cjs_static_exports {
+            if let Some((drops, dead_writes, has_es_module)) = drops {
+                self.code_gens
+                    .push(CjsExportsDropCodeGen::new(drops, dead_writes, has_es_module).into());
+            }
+            self.data.cjs_static_exports = cjs_static_exports;
         }
-        self.data.cjs_static_exports = cjs_static_exports;
+        self.data.cjs_export_this_values = cjs_export_this_values;
 
         self.data.code_gens = take(&mut self.code_gens);
         self.data.ast_paths = take(&mut self.ast_paths);
