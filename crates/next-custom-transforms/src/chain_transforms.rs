@@ -1,4 +1,9 @@
-use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
+use std::{
+    cell::{LazyCell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+};
 
 use either::Either;
 use modularize_imports;
@@ -22,6 +27,7 @@ use swc_core::{
 use crate::{
     linter::linter,
     transforms::{
+        amd_finder::contains_amd,
         cjs_finder::contains_cjs,
         dynamic::{NextDynamicMode, next_dynamic},
         fonts::next_font_loaders,
@@ -389,18 +395,22 @@ impl TransformOptions {
     pub fn patch(mut self, fm: &SourceFile) -> Self {
         self.swc.swcrc = false;
 
+        let syntax = self.swc.config.jsc.syntax.unwrap_or_default();
+        let target = self.swc.config.jsc.target.unwrap_or_else(EsVersion::latest);
+        let module =
+            LazyCell::new(|| parse_file_as_module(fm, syntax, target, None, &mut vec![]).ok());
+
         let should_enable_commonjs = self.swc.config.module.is_none()
             && (fm.src.contains("module.exports")
                 || fm.src.contains("exports.")
                 || fm.src.contains("__esModule"))
-            && {
-                let syntax = self.swc.config.jsc.syntax.unwrap_or_default();
-                let target = self.swc.config.jsc.target.unwrap_or_else(EsVersion::latest);
+            && module.as_ref().is_some_and(contains_cjs);
 
-                parse_file_as_module(fm, syntax, target, None, &mut vec![])
-                    .map(|m| contains_cjs(&m))
-                    .unwrap_or_default()
-            };
+        if (fm.src.contains("define(") || fm.src.contains("define.amd"))
+            && module.as_ref().is_some_and(contains_amd)
+        {
+            self.swc.config.jsc.external_helpers = false.into();
+        }
 
         if should_enable_commonjs {
             self.swc.config.module = Some(

@@ -722,5 +722,11 @@
         "_": "readonly",
       },
     },
+    {
+      "files": ["test/production/amd-external-helpers/lib/amd.js"],
+      "globals": {
+        "define": "readonly",
+      },
+    },
   ],
 }
