@@ -33,6 +33,10 @@ export function createTieredCacheHandler(
   // Holds the in-flight (or chained) background sync per key, so a sync for a
   // key runs after any earlier one for that key rather than in parallel.
   const inFlightSyncs = new Map<string, Promise<void>>()
+  // Incremented whenever a write for a key starts. Background syncs capture
+  // the generation they started under and abandon any front update if a newer
+  // write has started since, so they can never overwrite a newer front entry.
+  const writeGenerations = new Map<string, number>()
 
   function scheduleBackgroundSync(
     cacheKey: string,
@@ -73,6 +77,7 @@ export function createTieredCacheHandler(
 
   return {
     async get(cacheKey, softTags) {
+      const generation = getWriteGeneration(writeGenerations, cacheKey)
       const frontEntry = await front.get(cacheKey, softTags)
 
       if (frontEntry) {
@@ -86,7 +91,9 @@ export function createTieredCacheHandler(
             backing,
             cacheKey,
             softTags,
-            frontEntry
+            frontEntry,
+            generation,
+            writeGenerations
           )
         )
 
@@ -109,13 +116,24 @@ export function createTieredCacheHandler(
       // if the backing changed since that sync started.
       const [servedEntry, mirroredEntry] = cloneCacheEntry(backingEntry)
       scheduleBackgroundSync(cacheKey, () =>
-        mirrorIntoFront(front, cacheKey, mirroredEntry)
+        mirrorIntoFront(
+          front,
+          cacheKey,
+          mirroredEntry,
+          generation,
+          writeGenerations
+        )
       )
 
       return servedEntry
     },
 
     async set(cacheKey, pendingEntry) {
+      writeGenerations.set(
+        cacheKey,
+        getWriteGeneration(writeGenerations, cacheKey) + 1
+      )
+
       // Write through to both tiers. The entry's value stream is single-use, so
       // tee it into one entry per tier.
       const entry = await pendingEntry
@@ -129,6 +147,24 @@ export function createTieredCacheHandler(
   }
 }
 
+function getWriteGeneration(
+  writeGenerations: Map<string, number>,
+  cacheKey: string
+): number {
+  return writeGenerations.get(cacheKey) ?? 0
+}
+
+/**
+ * Releases an unused backing entry's value stream without awaiting the result.
+ * The backing handler is user-configured, and it can return one branch of a
+ * teed stream. `cancel()` on such a branch settles only after the sibling
+ * branch is cancelled too, and the handler retains that sibling, so an await
+ * here would hang the reconcile.
+ */
+function releaseEntryValue(entry: CacheEntry): void {
+  void entry.value.cancel()
+}
+
 /**
  * After serving a cache hit from the front, consult the backing and mirror a
  * newer entry into the front for the next read. Runs in the background;
@@ -139,10 +175,22 @@ async function reconcileFrontFromBacking(
   backing: CacheHandler,
   cacheKey: string,
   softTags: string[],
-  frontEntry: CacheEntry
+  frontEntry: CacheEntry,
+  generation: number,
+  writeGenerations: Map<string, number>
 ): Promise<void> {
   try {
     const backingEntry = await backing.get(cacheKey, softTags)
+
+    if (getWriteGeneration(writeGenerations, cacheKey) !== generation) {
+      // A write started after this reconcile read the front. Its front entry
+      // is newer than both `frontEntry` and whatever the backing returned, so
+      // leave the front untouched and release the unused backing entry.
+      if (backingEntry) {
+        releaseEntryValue(backingEntry)
+      }
+      return
+    }
 
     if (!backingEntry) {
       // The backing no longer has this entry (it was purged out-of-band). The
@@ -158,13 +206,8 @@ async function reconcileFrontFromBacking(
     if (backingEntry.timestamp > frontEntry.timestamp) {
       await front.set(cacheKey, Promise.resolve(backingEntry))
     } else {
-      // The front is already up to date, so the backing entry goes unused. This
-      // code releases its stream and does not await the result. The backing
-      // handler is user-configured, and it can return one branch of a teed
-      // stream. `cancel()` on such a branch settles only after the sibling
-      // branch is cancelled too, and the handler retains that sibling, so an
-      // await here would hang the reconcile.
-      void backingEntry.value.cancel()
+      // The front is already up to date, so the backing entry goes unused.
+      releaseEntryValue(backingEntry)
     }
   } catch {
     // Background warming; failures are non-fatal.
@@ -177,9 +220,18 @@ async function reconcileFrontFromBacking(
 async function mirrorIntoFront(
   front: CacheHandler,
   cacheKey: string,
-  entry: CacheEntry
+  entry: CacheEntry,
+  generation: number,
+  writeGenerations: Map<string, number>
 ): Promise<void> {
   try {
+    if (getWriteGeneration(writeGenerations, cacheKey) !== generation) {
+      // A write started after the backing read began. It is newer than `entry`,
+      // so do not mirror the older backing entry over it.
+      releaseEntryValue(entry)
+      return
+    }
+
     await front.set(cacheKey, Promise.resolve(entry))
   } catch {
     // Background warming; failures are non-fatal.

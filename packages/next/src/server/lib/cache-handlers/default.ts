@@ -178,6 +178,15 @@ export function createDefaultCacheHandler(maxSize: number): CacheHandler {
         const value = await streamToBuffer(entry.value)
         const { value: _, ...entryMetadata } = entry
 
+        // A concurrent `set` with a newer timestamp may already have written
+        // this key. Don't let this older write overwrite it (and reset its
+        // error state) when it finishes later.
+        const existing = memoryCache.get(cacheKey)
+        if (existing && existing.entry.timestamp > entryMetadata.timestamp) {
+          debug?.('set', cacheKey, 'skipped older entry')
+          return
+        }
+
         memoryCache.set(cacheKey, {
           entry: entryMetadata,
           value,
@@ -192,7 +201,9 @@ export function createDefaultCacheHandler(maxSize: number): CacheHandler {
         debug?.('set', cacheKey, 'failed', err)
       } finally {
         resolvePending()
-        pendingSets.delete(cacheKey)
+        if (pendingSets.get(cacheKey) === pendingPromise) {
+          pendingSets.delete(cacheKey)
+        }
       }
     },
 
@@ -216,7 +227,7 @@ export function createDefaultCacheHandler(maxSize: number): CacheHandler {
     },
 
     async updateTags(tags, durations) {
-      const now = Math.round(performance.timeOrigin + performance.now())
+      const now = performance.timeOrigin + performance.now()
       debug?.('updateTags', { tags, timestamp: now })
 
       for (const tag of tags) {
