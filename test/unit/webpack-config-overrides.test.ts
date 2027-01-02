@@ -1,5 +1,8 @@
 /* eslint-env jest */
-import { attachReactRefresh } from 'next/dist/build/webpack-config'
+import {
+  attachReactRefresh,
+  watchIgnoreRegex,
+} from 'next/dist/build/webpack-config'
 import * as storybookPlugin from '../../packages/next-plugin-storybook/preset'
 
 describe('next-plugin-storybook filterModuleRules', () => {
@@ -12,6 +15,27 @@ describe('next-plugin-storybook filterModuleRules', () => {
     const output = storybookPlugin.filterModuleRules(input)
     expect(output).toEqual(expected)
   })
+})
+
+describe('webpack watch ignore pattern', () => {
+  it.each(['/', '\\'])(
+    'matches only complete directory names with %s separators',
+    (sep) => {
+      for (const dir of ['.git', '.next', 'node_modules']) {
+        expect(['project', dir, 'file.js'].join(sep)).toMatch(watchIgnoreRegex)
+        expect(['project', dir].join(sep)).toMatch(watchIgnoreRegex)
+      }
+      for (const dir of [
+        '.git-projects',
+        '.next-fixture',
+        'node_modules-cache',
+      ]) {
+        expect(['project', dir, 'file.js'].join(sep)).not.toMatch(
+          watchIgnoreRegex
+        )
+      }
+    }
+  )
 })
 
 describe('webpack-config attachReactRefresh', () => {
