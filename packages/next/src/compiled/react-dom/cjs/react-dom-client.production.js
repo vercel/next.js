@@ -455,13 +455,14 @@ function describeNativeComponentFrame(fn, construct) {
         DetermineComponentFrameRoot() {
           try {
             if (construct) {
-              var Fake = () => { throw Error(); };
+              function Fake() { throw Error(); }
               Object.defineProperty(Fake.prototype, "props", { set() { throw Error(); } });
               try { Reflect.construct(Fake, []); } catch (x) { var control = x; }
               Reflect.construct(fn, [], Fake);
             } else {
               try { throw Error(); } catch (x) { control = x; }
-              (Fake = fn()) && "function" === typeof Fake.catch && Fake.catch(() => {});
+              var ret = fn();
+              ret && "function" === typeof ret.catch && ret.catch(() => {});
             }
           } catch (sample) {
             if (sample && control && "string" === typeof sample.stack) return [sample.stack, control.stack];
