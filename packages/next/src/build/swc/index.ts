@@ -1586,6 +1586,9 @@ async function loadWasm(importPath = '') {
         '`lockfileUnlockSync` is not supported by the wasm bindings.'
       )
     },
+    getMemorySample() {
+      return null
+    },
   }
   return wasmBindings
 }
@@ -1826,6 +1829,9 @@ function loadNative(importPath?: string): Binding {
       },
       lockfileUnlockSync(lockfile: Lockfile) {
         return bindings.lockfileUnlockSync(lockfile)
+      },
+      getMemorySample() {
+        return bindings.getMemorySample() ?? null
       },
       codeFrameColumns(source, location, options) {
         // napi-rs translates Option::None as null but wasm-bindgen translates it to `null`

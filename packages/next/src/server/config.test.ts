@@ -353,6 +353,56 @@ describe('loadConfig', () => {
     })
   })
 
+  describe('experimental.adaptBuildToMemoryPressure', () => {
+    const envKeys = [
+      '__NEXT_VERSION',
+      '__NEXT_TEST_MODE',
+      'NEXT_PRIVATE_LOCAL_DEV',
+    ] as const
+    let savedEnv: Partial<Record<(typeof envKeys)[number], string>>
+
+    beforeEach(() => {
+      savedEnv = {}
+      for (const key of envKeys) {
+        savedEnv[key] = process.env[key]
+        delete process.env[key]
+      }
+    })
+
+    afterEach(() => {
+      for (const key of envKeys) {
+        if (savedEnv[key] === undefined) {
+          delete process.env[key]
+        } else {
+          process.env[key] = savedEnv[key]
+        }
+      }
+    })
+
+    const load = (experimental = {}) =>
+      loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
+        customConfig: { experimental },
+      })
+
+    it('defaults to true on canary', async () => {
+      process.env.__NEXT_VERSION = '16.6.0-canary.1'
+      const result = await load()
+      expect(result.experimental.adaptBuildToMemoryPressure).toBe(true)
+    })
+
+    it('defaults to false on stable', async () => {
+      process.env.__NEXT_VERSION = '16.6.0'
+      const result = await load()
+      expect(result.experimental.adaptBuildToMemoryPressure).toBe(false)
+    })
+
+    it('keeps an explicit value', async () => {
+      process.env.__NEXT_VERSION = '16.6.0-canary.1'
+      const result = await load({ adaptBuildToMemoryPressure: false })
+      expect(result.experimental.adaptBuildToMemoryPressure).toBe(false)
+    })
+  })
+
   describe('middleware to proxy config key rename backward/forward compatibility', () => {
     it('should copy `skipMiddlewareUrlNormalize value` to `skipProxyUrlNormalize`', async () => {
       const result = await loadConfig(PHASE_PRODUCTION_BUILD, __dirname, {
