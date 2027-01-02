@@ -16,6 +16,8 @@ describe('FileLogger', () => {
   })
 
   afterEach(() => {
+    // Write and cancel any pending flush so it can't recreate the directory.
+    fileLogger.destroy()
     // Clean up temporary directory
     if (fs.existsSync(tempDir)) {
       fs.rmSync(tempDir, { recursive: true, force: true })
@@ -169,40 +171,120 @@ describe('FileLogger', () => {
   })
 
   describe('batching behavior', () => {
-    it('flushes a browser warning on time while server logs keep arriving', () => {
-      jest.useFakeTimers()
-      const logPath = path.join(tempDir, 'logs', 'next-development.log')
-      const messages = () =>
-        fs
-          .readFileSync(logPath, 'utf8')
-          .trimEnd()
-          .split('\n')
-          .filter(Boolean)
-          .map((line) => JSON.parse(line).message)
+    const nextCheckPhase = () =>
+      new Promise<void>((resolve) => setImmediate(resolve))
 
+    const readMessages = () =>
+      fs
+        .readFileSync(
+          path.join(tempDir, 'logs', 'next-development.log'),
+          'utf8'
+        )
+        .trimEnd()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line).message)
+
+    it('writes a server log in the next check phase', async () => {
+      // Freeze timers so a delayed flush can't pass this test on a slow machine.
+      jest.useFakeTimers({
+        doNotFake: ['setImmediate', 'clearImmediate', 'performance'],
+      })
+      try {
+        fileLogger.logServer('LOG', 'server action marker')
+        expect(readMessages()).toEqual([])
+
+        // The logger scheduled its flush first, so this callback runs after it.
+        await nextCheckPhase()
+
+        expect(readMessages()).toEqual(['server action marker'])
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it('writes entries from the same tick in one append', async () => {
+      const appendSpy = jest.spyOn(fs, 'appendFileSync')
       try {
         fileLogger.logBrowser('WARN', 'first warning')
-        for (const message of ['request 1', 'request 2', 'request 3']) {
-          jest.advanceTimersByTime(25)
-          fileLogger.logServer('INFO', message)
-        }
+        fileLogger.logServer('INFO', 'request 1')
+        await Promise.resolve()
+        fileLogger.logServer('INFO', 'request 2')
 
-        // No quiet period: the last request arrived only 25 ms before the deadline.
-        jest.advanceTimersByTime(25)
-        const firstBatch = [
+        await nextCheckPhase()
+
+        expect(appendSpy).toHaveBeenCalledTimes(1)
+        expect(readMessages()).toEqual([
           'first warning',
           'request 1',
           'request 2',
-          'request 3',
-        ]
-        expect(messages()).toEqual(firstBatch)
-
-        fileLogger.logBrowser('WARN', 'next warning')
-        jest.advanceTimersByTime(100)
-        expect(messages()).toEqual([...firstBatch, 'next warning'])
+        ])
       } finally {
-        fileLogger.destroy()
-        jest.useRealTimers()
+        appendSpy.mockRestore()
+      }
+    })
+
+    it('does not postpone a pending flush when more logs arrive', async () => {
+      fileLogger.logBrowser('WARN', 'first warning')
+      // Scheduled after the logger's flush. If a later entry rescheduled the
+      // flush, it would run after this callback instead.
+      const checked = nextCheckPhase()
+      fileLogger.logServer('INFO', 'request 1')
+
+      await checked
+
+      expect(readMessages()).toEqual(['first warning', 'request 1'])
+
+      fileLogger.logBrowser('WARN', 'next warning')
+      await nextCheckPhase()
+      expect(readMessages()).toEqual([
+        'first warning',
+        'request 1',
+        'next warning',
+      ])
+    })
+
+    it('cancels the pending flush on forceFlush', async () => {
+      fileLogger.logServer('INFO', 'forced')
+      fileLogger.forceFlush()
+      expect(readMessages()).toEqual(['forced'])
+
+      // A flush left over from before forceFlush would run before this
+      // callback and write the next entry early.
+      const checked = nextCheckPhase()
+      fileLogger.logServer('INFO', 'later')
+      await checked
+      expect(readMessages()).toEqual(['forced'])
+
+      await nextCheckPhase()
+      expect(readMessages()).toEqual(['forced', 'later'])
+    })
+
+    it('does not retry a failed flush because of its error log', async () => {
+      const appendSpy = jest
+        .spyOn(fs, 'appendFileSync')
+        .mockImplementation(() => {
+          throw new Error('disk full')
+        })
+      // In dev, console output is mirrored into this logger.
+      const consoleSpy = jest
+        .spyOn(console, 'error')
+        .mockImplementation((...args: unknown[]) => {
+          fileLogger.logServer('ERROR', args.map(String).join(' '))
+        })
+      try {
+        fileLogger.logServer('INFO', 'request 1')
+
+        await nextCheckPhase()
+        await nextCheckPhase()
+        await nextCheckPhase()
+
+        expect(appendSpy).toHaveBeenCalledTimes(1)
+        expect(consoleSpy).toHaveBeenCalledTimes(1)
+        expect(fileLogger.getLogQueue()).toHaveLength(2)
+      } finally {
+        appendSpy.mockRestore()
+        consoleSpy.mockRestore()
       }
     })
 
@@ -231,30 +313,6 @@ describe('FileLogger', () => {
       expect(lines[0]).toContain('First batched message')
       expect(lines[1]).toContain('Second batched message')
       expect(lines[2]).toContain('Third batched message')
-    })
-
-    it('should flush automatically after flush interval', async () => {
-      // Log a message
-      fileLogger.logBrowser('LOG', 'Auto-flush test message')
-
-      // Initially, the log file should be empty
-      const logsDir = path.join(tempDir, 'logs')
-      const logFilePath = path.join(logsDir, 'next-development.log')
-
-      if (fs.existsSync(logFilePath)) {
-        const initialContent = fs.readFileSync(logFilePath, 'utf-8')
-        expect(initialContent.trim()).toBe('')
-      }
-
-      // Wait for the flush interval (1 second) plus a small buffer
-      await new Promise((resolve) => setTimeout(resolve, 1100))
-
-      // Now the log should be written
-      const logContent = fs.readFileSync(logFilePath, 'utf-8')
-      const lines = logContent.trim().split('\n')
-
-      expect(lines).toHaveLength(1)
-      expect(lines[0]).toContain('Auto-flush test message')
     })
 
     it('writes a large batch on forceFlush', () => {
