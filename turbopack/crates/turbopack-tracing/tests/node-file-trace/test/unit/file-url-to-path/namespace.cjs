@@ -1,0 +1,1 @@
+require('./namespace-dep.cjs')

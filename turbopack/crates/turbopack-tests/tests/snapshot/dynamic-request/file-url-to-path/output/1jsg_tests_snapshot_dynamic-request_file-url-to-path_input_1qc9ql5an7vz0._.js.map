@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 3, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/turbopack/crates/turbopack-tests/tests/snapshot/dynamic-request/file-url-to-path/input/index.js"],"sourcesContent":["import path from 'node:path'\nimport { createRequire } from 'node:module'\nimport { fileURLToPath } from 'node:url'\n\n// Bundled code keeps its current handling of computed glue paths. Only file tracing evaluates\n// `fileURLToPath()`.\nconst require = createRequire(import.meta.url)\nconsole.log(require(fileURLToPath(new URL('./glue.cjs', import.meta.url))))\nconsole.log(require(path.join(import.meta.dirname, 'glue.cjs')))\n"],"names":["require","url","console","log"],"mappings":";AAAA;AACA;AACA;;;;;;;;;;;;;;;;AAEA,8FAA8F;AAC9F,qBAAqB;AACrB,MAAMA,UAAU,IAAA,6DAAa,EAAC,8BAAYC,GAAG;AAC7CC,QAAQC,GAAG;;;;;AACXD,QAAQC,GAAG"}}]
+}

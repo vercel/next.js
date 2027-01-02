@@ -1,0 +1,1 @@
+require('./encoded-dep.cjs')

@@ -1,0 +1,22 @@
+suggestion - [analysis] /turbopack/crates/turbopack-tests/tests/snapshot/dynamic-request/file-url-to-path/input/index.js:8:13  lint TP1002 require(???*0*) is very dynamic
+  
+       4 | 
+       5 | // Bundled code keeps its current handling of computed glue paths. Only file tracing evaluates
+       6 | // `fileURLToPath()`.
+       7 | const require = createRequire(import.meta.url)
+         +             v------------------------------------------------------------v
+       8 + console.log(require(fileURLToPath(new URL('./glue.cjs', import.meta.url))))
+         +             ^------------------------------------------------------------^
+       9 | console.log(require(path.join(import.meta.dirname, 'glue.cjs')))
+      10 | 
+  
+  - *0* ???*1*(
+          new FreeVar(URL)("./glue.cjs", import.meta*3*["url"])
+      )
+    ⚠️  unknown callee
+    ⚠️  This value might have side effects
+  - *1* url*2*["fileURLToPath"]
+    ⚠️  unsupported property on Node.js url module
+    ⚠️  This value might have side effects
+  - *2* url: The Node.js url module: https://nodejs.org/api/url.html
+  - *3* import.meta: The import.meta object
