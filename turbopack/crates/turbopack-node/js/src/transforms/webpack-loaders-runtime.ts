@@ -29,6 +29,13 @@ export interface ImportModuleResult {
   }>
 }
 
+function toChunkKey(filePath: string): string {
+  if (path.sep === '/') return filePath
+  // On Windows, `path.resolve('/chunks/...', ...)` prepends the cwd drive
+  // letter and uses backslashes (e.g. `D:\chunks\foo.js`).
+  return filePath.replaceAll(path.sep, '/').replace(/^[a-zA-Z]:(?=\/)/, '')
+}
+
 export function evaluateBundle(result: ImportModuleResult): any {
   const chunkMap = new Map<string, string>()
   const binaryMap = new Map<string, Buffer>()
@@ -48,7 +55,11 @@ export function evaluateBundle(result: ImportModuleResult): any {
   if (binaryMap.size > 0) {
     patchedFs = Object.create(realFs)
     patchedFs!.createReadStream = ((filePath: string, ...args: any[]): any => {
-      const buf = binaryMap.get(filePath)
+      const buf =
+        binaryMap.get(filePath) ??
+        (path.sep !== '/' && typeof filePath === 'string'
+          ? binaryMap.get(toChunkKey(filePath))
+          : undefined)
       if (buf) {
         return Readable.from(buf)
       }
@@ -63,7 +74,12 @@ export function evaluateBundle(result: ImportModuleResult): any {
     if (request.startsWith('/')) {
       resolved = request
     } else if (request.startsWith('./') || request.startsWith('../')) {
-      resolved = path.resolve(path.dirname(fromPath), request)
+      resolved = path.posix.resolve(path.posix.dirname(fromPath), request)
+    } else if (path.sep !== '/' && chunkMap.has(toChunkKey(request))) {
+      // The embedded Node.js runtime resolves chunk paths with `path.resolve`,
+      // producing drive-prefixed backslash paths on Windows when loading
+      // dynamic or secondary chunks.
+      resolved = toChunkKey(request)
     } else {
       // Intercept 'fs' to return the patched version when binary
       // assets are present (needed for WASM loading)
@@ -94,7 +110,7 @@ export function evaluateBundle(result: ImportModuleResult): any {
       ['module', 'exports', 'require', '__filename', '__dirname'],
       { filename: resolved }
     )
-    fn(mod, mod.exports, localRequire, resolved, path.dirname(resolved))
+    fn(mod, mod.exports, localRequire, resolved, path.posix.dirname(resolved))
     return mod.exports
   }
 

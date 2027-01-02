@@ -628,6 +628,9 @@ const transform = (
                 ) {
                   actualRequest = './' + actualRequest
                 }
+                if (!path.isAbsolute(actualRequest) && path.sep !== '/') {
+                  actualRequest = actualRequest.replaceAll(path.sep, '/')
+                }
               }
 
               const result = (await ipc.sendRequest({
