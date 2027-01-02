@@ -411,6 +411,7 @@ export function createAppPageEntrypoint({
       previewProps,
     } = prepareResult
 
+    const isRequestOnDemandRevalidate = prepareResult.isOnDemandRevalidate
     let { isOnDemandRevalidate } = prepareResult
 
     // We use the resolvedPathname instead of the parsedUrl.pathname because it
@@ -1004,11 +1005,14 @@ export function createAppPageEntrypoint({
           supportsDynamicResponseForRender = supportsDynamicResponse,
         serveStreamingMetadata:
           serveStreamingMetadataForRender = serveStreamingMetadata,
+        isOnDemandRevalidate:
+          isOnDemandRevalidateForRender = isOnDemandRevalidate,
       }: {
         span?: Span
         allowEmptyStaticShell?: boolean
         supportsDynamicResponse?: boolean
         serveStreamingMetadata?: boolean
+        isOnDemandRevalidate?: boolean
 
         /**
          * The serialized postponed data includes the Resume Data Cache and,
@@ -1082,9 +1086,15 @@ export function createAppPageEntrypoint({
             // Shared prerenders always use streaming metadata (matching
             // `next build` export) so a bot-triggered cache fill or background
             // revalidation never writes a blocking-metadata shell into the
-            // shared cache.
+            // shared cache. HTML resumes of cached PPR shells must also match
+            // that streaming-metadata tree so React replays and hydrates
+            // cleanly in both `next start` and minimal mode.
             serveStreamingMetadata:
-              renderOperation === 'prerender'
+              renderOperation === 'prerender' ||
+              (typeof postponed === 'string' &&
+                !isRSCRequest &&
+                !isPossibleServerAction &&
+                !entryBase.isEmptyHTMLPrelude(postponed))
                 ? true
                 : serveStreamingMetadataForRender,
             supportsDynamicResponse:
@@ -1110,7 +1120,7 @@ export function createAppPageEntrypoint({
                 : `${process.cwd()}/${routeModule.relativeProjectDir}`,
             isDraftMode,
             botType,
-            isOnDemandRevalidate,
+            isOnDemandRevalidate: isOnDemandRevalidateForRender,
             assetPrefix: routeModule.getAssetPrefixForRender(
               routerServerContext,
               nextConfig.assetPrefix
@@ -1604,6 +1614,20 @@ export function createAppPageEntrypoint({
             !isOnDemandRevalidate && !isRevalidating && minimalPostponed
               ? minimalPostponed
               : undefined
+
+          // An empty HTML prelude has not flushed `<head>` yet, so an
+          // HTML-limited bot can render dynamically with blocking metadata
+          // instead of resuming a streaming-metadata postponed state.
+          if (
+            isMinimalMode &&
+            !isRSCRequest &&
+            !isPossibleServerAction &&
+            !serveStreamingMetadata &&
+            typeof postponed === 'string' &&
+            entryBase.isEmptyHTMLPrelude(postponed)
+          ) {
+            postponed = undefined
+          }
           let hasFullyStaticCacheEntry = false
 
           if (
@@ -2118,7 +2142,7 @@ export function createAppPageEntrypoint({
           !isDraftMode &&
           !isPossibleServerAction &&
           !isRSCRequest &&
-          !isOnDemandRevalidate &&
+          !isRequestOnDemandRevalidate &&
           !isDebugPrerender &&
           cacheEntry !== null &&
           !('error' in cacheEntry) &&
@@ -2144,6 +2168,7 @@ export function createAppPageEntrypoint({
               renderOperation: 'render',
               supportsDynamicResponse: true,
               serveStreamingMetadata: false,
+              isOnDemandRevalidate: false,
             })
             isDynamicBotResponse = true
           }
