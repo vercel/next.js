@@ -37,6 +37,17 @@ export interface InstallTemplateArgs {
   agentFeedback: boolean;
 }
 
+export interface GetTemplateEntriesArgs {
+  template: TemplateType;
+  mode: TemplateMode;
+  eslint: boolean;
+  biome: boolean;
+  tailwind: boolean;
+  bundler: Bundler;
+  srcDir: boolean;
+  agentsMd: boolean;
+}
+
 export enum Bundler {
   Turbopack = "turbopack",
   Rspack = "rspack",
