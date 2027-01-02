@@ -92,6 +92,7 @@ static ALLOC: turbo_tasks_malloc::TurboMalloc = turbo_tasks_malloc::TurboMalloc;
 // #[case::browserify_uglify("browserify-uglify")]
 #[case::class_static("class-static")]
 #[case::computed_object_key("computed-object-key")]
+#[case::computed_path_alternatives("computed-path-alternatives")]
 #[case::computed_path_requests("computed-path-requests")]
 // #[case::datadog_pprof_node_gyp("datadog-pprof-node-gyp")]
 // The `depth-*` cases rely on nft's `depth` option (from `test-opts.json`), which this harness
