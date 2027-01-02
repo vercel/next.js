@@ -62,6 +62,22 @@ In some cases, you may also need to configure this rule directly by providing a 
 }
 ```
 
+#### `pageExtensions`
+
+The rule can detect custom [`pageExtensions`](/docs/app/api-reference/config/next-config-js/pageExtensions) from your `next.config` file. If the rule cannot resolve your configuration, for example when an asynchronous config computes the extensions dynamically, set `settings.next.pageExtensions` in your ESLint config. This setting takes precedence over the extensions detected from `next.config`.
+
+```js filename="eslint.config.mjs"
+export default [
+  {
+    settings: {
+      next: {
+        pageExtensions: ['page.tsx', 'page.ts'],
+      },
+    },
+  },
+]
+```
+
 ## Useful Links
 
 - [next/link API Reference](/docs/pages/api-reference/components/link)
