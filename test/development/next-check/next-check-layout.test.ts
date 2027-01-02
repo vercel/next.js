@@ -222,10 +222,10 @@ describe('next experimental-check layout', () => {
     const result = await check('/moves', '/posts/other', '/posts/built')
 
     expect(result.cliOutput).toMatch(
-      /layout +Content moves while the page loads\.\n(?: {4,}.*\n)* {4}This happens in production too\.\n/
+      /layout +Content moves while the page loads\.\n(?: {4,}.*\n)* {4}This can happen in production too\.\n/
     )
     expect(result.cliOutput).toContain(
-      'This happens in production too, at least on the first visit to a URL that was not built ahead.'
+      'This can happen in production too, at least on the first visit to a URL that was not built ahead.'
     )
     // A page that was built ahead has its content from the start.
     expect(result.cliOutput).toMatch(

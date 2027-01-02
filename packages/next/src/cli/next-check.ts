@@ -2282,8 +2282,8 @@ function printResult(
         if (cacheComponents) {
           print(
             r.layoutHasParams
-              ? 'This happens in production too, at least on the first visit to a URL that was not built ahead.'
-              : 'This happens in production too.',
+              ? 'This can happen in production too, at least on the first visit to a URL that was not built ahead.'
+              : 'This can happen in production too.',
             4
           )
         }
