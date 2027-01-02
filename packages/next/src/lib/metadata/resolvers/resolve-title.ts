@@ -5,7 +5,7 @@ function resolveTitleTemplate(
   template: string | null | undefined,
   title: string
 ) {
-  return template ? template.replace(/%s/g, title) : title
+  return template ? template.replace(/%s/g, () => title) : title
 }
 
 export function resolveTitle(
