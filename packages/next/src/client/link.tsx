@@ -706,9 +706,24 @@ const Link = React.forwardRef<HTMLAnchorElement, LinkPropsReal>(
         router?.isLocaleDomain &&
         getDomainLocale(as, curLocale, router?.locales, router?.domainLocales)
 
-      childProps.href =
-        localeDomain ||
-        addBasePath(addLocale(as, curLocale, router?.defaultLocale))
+      // A prerendered page can only see the destination of a rewrite. Let the
+      // browser resolve fragment-only links against the public URL instead.
+      const fragment =
+        typeof hrefProp === 'string'
+          ? hrefProp
+          : hrefProp.hash && formatUrl(hrefProp)
+      if (
+        process.env.__NEXT_CONFIG_OUTPUT !== 'export' &&
+        asProp === undefined &&
+        locale === undefined &&
+        fragment?.startsWith('#')
+      ) {
+        childProps.href = fragment
+      } else {
+        childProps.href =
+          localeDomain ||
+          addBasePath(addLocale(as, curLocale, router?.defaultLocale))
+      }
     }
 
     if (legacyBehavior) {

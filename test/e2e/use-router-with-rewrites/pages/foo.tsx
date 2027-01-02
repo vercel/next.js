@@ -29,6 +29,16 @@ export default function Page() {
         router.replace
       </button>
       <Link href="?param=1">Link</Link>
+      <Link id="hash-link" href="#about">
+        About
+      </Link>
+      <Link id="object-hash-link" href={{ hash: 'about' }}>
+        About (object)
+      </Link>
+      <Link id="masked-hash-link" href="#about" as="/public#about">
+        About (masked)
+      </Link>
+      <section id="about">About</section>
     </>
   )
 }
