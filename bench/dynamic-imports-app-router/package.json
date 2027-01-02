@@ -1,0 +1,12 @@
+{
+  "name": "bench-dynamic-imports-app-router",
+  "private": true,
+  "scripts": {
+    "prepare-bench": "node scripts/generate.mjs",
+    "build-application": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "next": "workspace:*"
+  }
+}
