@@ -2250,9 +2250,9 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
         quote! { #ref_expr.contains(item) }
     };
 
-    // Only edge sets (flat arrays that can switch to a hash table) can be inflated. Inflating
-    // doesn't change the contents, so no modification is tracked. A lazy set is found without
-    // creating it.
+    // Only edge sets (flat arrays that can switch to a hash table, or to the double hashed form)
+    // can be inflated. Inflating doesn't change the contents, so no modification is tracked. A
+    // lazy set is found without creating it.
     let edge_set_fns = if is_edge_set(field_type) {
         let inflate_body = if is_option {
             let extractor = field.lazy_extractor_closure();
@@ -2265,8 +2265,9 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
             quote! { #mut_expr.inflate() }
         };
         quote! {
-            #[doc = "Switches a large set to a hash table ahead of a run of lookups. Inserts and"]
-            #[doc = "removals do this themselves. Untracked: the contents don't change."]
+            #[doc = "Switches a large set to a hash table (or the double hashed form) ahead of a"]
+            #[doc = "run of lookups. Inserts and removals do this themselves. Untracked: the"]
+            #[doc = "contents don't change."]
             fn #inflate_name(&mut self) {
                 #check_access
                 #inflate_body
@@ -2276,10 +2277,16 @@ fn generate_autoset_ops(field: &FieldInfo) -> TokenStream {
         quote! {}
     };
 
-    let iter_body = if is_option {
-        quote! { #ref_expr.into_iter().flat_map(|set| set.iter().copied()) }
+    // A `GroupedEdgeSet` yields its elements by value.
+    let copied = if is_grouped_edge_set(field_type) {
+        quote! {}
     } else {
-        quote! { #ref_expr.iter().copied() }
+        quote! { .copied() }
+    };
+    let iter_body = if is_option {
+        quote! { #ref_expr.into_iter().flat_map(|set| set.iter() #copied) }
+    } else {
+        quote! { #ref_expr.iter() #copied }
     };
 
     let len_body = if is_option {
@@ -3684,7 +3691,19 @@ fn is_edge_set(ty: &Type) -> bool {
     if let Type::Path(type_path) = ty
         && let Some(segment) = type_path.path.segments.last()
     {
-        segment.ident == "EdgeSet"
+        segment.ident == "EdgeSet" || segment.ident == "GroupedEdgeSet"
+    } else {
+        false
+    }
+}
+
+/// Whether the type is a `GroupedEdgeSet` (an edge set that can be grouped, and yields its elements
+/// by value).
+fn is_grouped_edge_set(ty: &Type) -> bool {
+    if let Type::Path(type_path) = ty
+        && let Some(segment) = type_path.path.segments.last()
+    {
+        segment.ident == "GroupedEdgeSet"
     } else {
         false
     }
@@ -3696,7 +3715,8 @@ fn extract_set_element_type(ty: &Type) -> Option<TokenStream> {
         && let Some(segment) = type_path.path.segments.last()
         && (segment.ident == "AutoSet"
             || segment.ident == "FxHashSet"
-            || segment.ident == "EdgeSet")
+            || segment.ident == "EdgeSet"
+            || segment.ident == "GroupedEdgeSet")
         && let syn::PathArguments::AngleBracketed(args) = &segment.arguments
         && let Some(syn::GenericArgument::Type(inner)) = args.args.first()
     {

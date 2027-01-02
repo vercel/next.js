@@ -47,12 +47,12 @@ use crate::{TinyVec, tiny_vec};
 type Table<T> = HashMap<T, (), BuildHasherDefault<FxHasher>>;
 
 /// The largest number of elements a set can hold.
-const MAX_LEN: usize = u32::MAX as usize - 1;
+pub(crate) const MAX_LEN: usize = u32::MAX as usize - 1;
 /// An array of at most this many elements is scanned rather than inflated.
-const MAX_SCANNED_LEN: usize = 32;
+pub(crate) const MAX_SCANNED_LEN: usize = 32;
 
 /// The flat form.
-type Array<T, const INLINE: usize> = TinyVec<T, INLINE, MAX_LEN, u32>;
+pub(crate) type Array<T, const INLINE: usize> = TinyVec<T, INLINE, MAX_LEN, u32>;
 
 /// A set of `Copy` values for a task's dependency edges, see the module docs.
 pub struct EdgeSet<T, const INLINE: usize = 0>(Repr<T, INLINE>);

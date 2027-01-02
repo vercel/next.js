@@ -190,6 +190,15 @@ impl<K, M: BackingMapStorage<K, ()>, L: BackingListStorage<(K, ())>> RawAutoSet<
     }
 }
 
+impl<K: Hash + Eq, H: BuildHasher, const I: usize> AutoSet<K, H, I> {
+    /// The bytes of the set's heap allocations, see [`AutoMap::allocation_size`].
+    ///
+    /// [`AutoMap::allocation_size`]: crate::AutoMap::allocation_size
+    pub fn allocation_size(&self) -> usize {
+        self.map.allocation_size()
+    }
+}
+
 impl<K, M: BackingMapStorage<K, ()>, L: BackingListStorage<(K, ())>> IntoIterator
     for RawAutoSet<K, M, L>
 {
