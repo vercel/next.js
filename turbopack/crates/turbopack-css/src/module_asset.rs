@@ -26,7 +26,8 @@ use turbopack_ecmascript::{
         EcmascriptExports, ecmascript_chunk_item,
     },
     parse::generate_js_source_map,
-    runtime_functions::TURBOPACK_EXPORT_VALUE,
+    references::esm::{EsmExport, EsmExports, Liveness, LocalBinding, generated_export_key},
+    runtime_functions::TURBOPACK_ESM,
     utils::StringifyJs,
 };
 
@@ -48,6 +49,9 @@ pub struct EcmascriptCssModule {
     /// The path of `source`, precomputed so that `ResolveOrigin::origin_path` is synchronous.
     origin_path: FileSystemPath,
     source_map_generation_options: SourceMapGenerationOptions,
+    /// Whether the keys the exports are emitted under may be shortened, see
+    /// [`EsmExports::mangle_export_names`].
+    mangle_export_names: bool,
 }
 
 #[turbo_tasks::value_impl]
@@ -57,14 +61,22 @@ impl EcmascriptCssModule {
         source: ResolvedVc<Box<dyn Source>>,
         asset_context: ResolvedVc<Box<dyn AssetContext>>,
         source_map_generation_options: SourceMapGenerationOptions,
+        mangle_export_names: bool,
     ) -> Result<Vc<Self>> {
         Ok(Self::cell(EcmascriptCssModule {
             origin_path: source.ident().await?.path.clone(),
             source,
             asset_context,
             source_map_generation_options,
+            mangle_export_names,
         }))
     }
+}
+
+/// Whether the class `name` is also exported as a named export. Every class is a key of the default
+/// export object, but `default` is that object itself and `__esModule` is defined by the runtime.
+fn is_named_export(name: &str) -> bool {
+    name != "default" && name != "__esModule"
 }
 
 #[turbo_tasks::value_impl]
@@ -272,9 +284,40 @@ impl ChunkableModule for EcmascriptCssModule {
 
 #[turbo_tasks::value_impl]
 impl EcmascriptChunkPlaceable for EcmascriptCssModule {
+    /// The default export is the object of all class names, and every class is also a named
+    /// export (except `default` and `__esModule`), including names that aren't identifiers, like
+    /// `foo-bar`.
     #[turbo_tasks::function]
-    fn get_exports(&self) -> Vc<EcmascriptExports> {
-        EcmascriptExports::Value.cell()
+    async fn get_exports(self: Vc<Self>) -> Result<Vc<EcmascriptExports>> {
+        let classes = self.classes().await?;
+        // `default` comes last, so a namespace object lists the class names first, like it did
+        // when the module exported a single value.
+        let exports = classes
+            .keys()
+            .filter(|name| is_named_export(name))
+            .map(|name| RcStr::from(name.as_str()))
+            .chain(std::iter::once(rcstr!("default")))
+            .map(|name| {
+                (
+                    name.clone(),
+                    EsmExport::LocalBinding(LocalBinding {
+                        name,
+                        liveness: Liveness::Constant,
+                        // Class names are strings, so nothing can observe `this`.
+                        maybe_uses_this: false,
+                    }),
+                )
+            })
+            .collect();
+        Ok(EcmascriptExports::EsmExports(
+            EsmExports {
+                exports,
+                star_exports: vec![],
+                mangle_export_names: self.await?.mangle_export_names,
+            }
+            .resolved_cell(),
+        )
+        .cell())
     }
 
     #[turbo_tasks::function]
@@ -289,18 +332,69 @@ impl EcmascriptChunkPlaceable for EcmascriptCssModule {
         // don't need to import other CSS modules at runtime.
         let classes = css_module_flattened_classes(*self, module_graph).await?;
 
-        let mut code = format!("{TURBOPACK_EXPORT_VALUE}({{\n");
+        // Like other ESM modules, only the used exports are emitted, under the keys their
+        // importers read (which are shortened when the exports are mangled). The generated code
+        // doesn't import anything at runtime (the `composes` references only order stylesheets),
+        // so it can't be part of an import cycle and its exports can be plain values.
+        let module = ResolvedVc::upcast::<Box<dyn EcmascriptChunkPlaceable>>(self);
+        let export_usage = chunking_context
+            .module_export_usage(*ResolvedVc::upcast(self))
+            .await?
+            .export_usage
+            .await?;
+        let default = rcstr!("default");
+        let default_used = export_usage.is_export_used(&default);
+
+        // The class strings as JS expressions, for the used named exports and (when it is used)
+        // the default object, in `classes` order. A class that is in both would otherwise be
+        // emitted twice, so its string is hoisted into a variable that both refer to.
+        let mut code = String::new();
+        let mut hoisted = 0;
+        let mut named_exports = Vec::new();
+        let mut default_values = Vec::new();
         for (export_name, class_names) in &classes.0 {
-            // Computed keys, because a plain `__proto__` key is a prototype setter, which would
-            // drop a `.__proto__` class.
-            writeln!(
-                code,
-                "  [{}]: {},",
-                StringifyJs(export_name),
-                StringifyJs(&class_names.join(" "))
-            )?;
+            let named_export = RcStr::from(export_name.as_str());
+            let named_used =
+                is_named_export(&named_export) && export_usage.is_export_used(&named_export);
+            if !named_used && !default_used {
+                continue;
+            }
+            let mut value = StringifyJs(&class_names.join(" ")).to_string();
+            if named_used && default_used {
+                let variable = format!("c{hoisted}");
+                code += if hoisted == 0 { "var " } else { ",\n  " };
+                write!(code, "{variable} = {value}")?;
+                hoisted += 1;
+                value = variable;
+            }
+            if named_used {
+                let key = generated_export_key(module, chunking_context, &named_export).await?;
+                named_exports.push((key, value.clone()));
+            }
+            if default_used {
+                default_values.push((export_name, value));
+            }
         }
-        code += "});\n";
+        if hoisted > 0 {
+            code += ";\n";
+        }
+
+        // The exports are registered in the order `get_exports` declares them, `default` last.
+        writeln!(code, "{TURBOPACK_ESM}([")?;
+        for (key, value) in &named_exports {
+            writeln!(code, "  {}, 0, {value},", StringifyJs(key))?;
+        }
+        if default_used {
+            let key = generated_export_key(module, chunking_context, &default).await?;
+            writeln!(code, "  {}, 0, {{", StringifyJs(&key))?;
+            for (export_name, value) in &default_values {
+                // Computed keys, because a plain `__proto__` key is a prototype setter, which
+                // would drop a `.__proto__` class.
+                writeln!(code, "    [{}]: {value},", StringifyJs(export_name))?;
+            }
+            code += "  },\n";
+        }
+        code += "]);\n";
         let generation = self.await?.source_map_generation_options;
         let map = if generation.should_generate_any_source_maps() {
             Some(generate_minimal_source_map(
